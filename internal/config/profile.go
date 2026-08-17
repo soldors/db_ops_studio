@@ -1,0 +1,227 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"sync"
+)
+
+// ProfileType 枚举 6 大模块中的连接类型。
+type ProfileType string
+
+const (
+	ProfileMSSQL  ProfileType = "mssql"
+	ProfileOracle ProfileType = "oracle"
+	ProfileAPI    ProfileType = "api"
+	ProfileSSH    ProfileType = "ssh"
+)
+
+// profileCache 是全局 Profile 缓存，供设置中心与其他模块共享已保存的资产。
+var profileCache struct {
+	mu       sync.RWMutex
+	profiles []ConnectionProfile
+	loaded   bool
+}
+
+// LoadProfiles 返回当前已保存的全部 Profile。
+// 首次调用会从 %APPDATA%\DBOpsStudio2026\app_config.enc 解密加载。
+func LoadProfiles() []ConnectionProfile {
+	profileCache.mu.RLock()
+	if profileCache.loaded {
+		out := profileCache.profiles
+		profileCache.mu.RUnlock()
+		return out
+	}
+	profileCache.mu.RUnlock()
+
+	key, err := LoadOrCreateMasterKey()
+	if err != nil {
+		return nil
+	}
+	store, err := NewProfileStore(key)
+	if err != nil {
+		return nil
+	}
+	profiles, err := store.Load()
+	if err != nil {
+		return nil
+	}
+	SetProfiles(profiles)
+	return profiles
+}
+
+// SetProfiles 更新全局 Profile 缓存。
+func SetProfiles(profiles []ConnectionProfile) {
+	profileCache.mu.Lock()
+	defer profileCache.mu.Unlock()
+	profileCache.profiles = append([]ConnectionProfile(nil), profiles...)
+	profileCache.loaded = true
+}
+
+// ProfilesByType 返回指定类型的 Profile 列表。
+func ProfilesByType(typ ProfileType) []ConnectionProfile {
+	return ProfilesByTypes(typ)
+}
+
+// ProfilesByTypes 返回匹配任意类型的 Profile 列表。
+func ProfilesByTypes(types ...ProfileType) []ConnectionProfile {
+	all := LoadProfiles()
+	if len(types) == 0 {
+		return all
+	}
+	want := make(map[ProfileType]bool, len(types))
+	for _, t := range types {
+		want[t] = true
+	}
+	var out []ConnectionProfile
+	for _, p := range all {
+		if want[p.Type] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ProfileNames 返回 Profile 名称列表，供各模块 SelectBox 使用。
+func ProfileNames(profiles []ConnectionProfile) []string {
+	names := make([]string, 0, len(profiles))
+	for _, p := range profiles {
+		if p.Name != "" {
+			names = append(names, p.Name)
+		}
+	}
+	return names
+}
+
+// ConnectionProfile 是保存在 app_config.enc 中的实例配置。
+// Password 仅在内存中明文存在；落盘前会经过 AES-256-GCM 加密。
+type ConnectionProfile struct {
+	ID       string            `json:"id"`
+	Name     string            `json:"name"`
+	Type     ProfileType       `json:"type"`
+	Host     string            `json:"host"`
+	Port     int               `json:"port"`
+	User     string            `json:"user,omitempty"`
+	Password string            `json:"password,omitempty"`
+	Database string            `json:"database,omitempty"`
+	Service  string            `json:"service,omitempty"`
+	BaseURL  string            `json:"base_url,omitempty"`
+	Token    string            `json:"token,omitempty"`
+	Options  map[string]string `json:"options,omitempty"`
+}
+
+// Validate 执行最小合法性校验。
+func (p *ConnectionProfile) Validate() error {
+	if p == nil {
+		return errors.New("config: profile 为空")
+	}
+	if p.ID == "" {
+		return errors.New("config: profile.id 不能为空")
+	}
+	if p.Name == "" {
+		return errors.New("config: profile.name 不能为空")
+	}
+	if p.Type == "" {
+		return errors.New("config: profile.type 不能为空")
+	}
+	return nil
+}
+
+// ProfileStore 负责 app_config.enc 的加密读写。
+type ProfileStore struct {
+	key []byte
+}
+
+// NewProfileStore 创建 ProfileStore；key 通常来自 LoadOrCreateMasterKey。
+func NewProfileStore(key []byte) (*ProfileStore, error) {
+	if len(key) != 32 {
+		return nil, errors.New("config: 主密钥必须为 32 字节")
+	}
+	return &ProfileStore{key: key}, nil
+}
+
+// Save 将 profiles 整体加密写入 app_config.enc。
+func (s *ProfileStore) Save(profiles []ConnectionProfile) error {
+	if s == nil || s.key == nil {
+		return errors.New("config: ProfileStore 未初始化")
+	}
+	path, err := EncFilePath()
+	if err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(profiles, "", "  ")
+	if err != nil {
+		return err
+	}
+	enc, err := EncryptSecret(s.key, raw)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, enc, 0o600)
+}
+
+// Load 从 app_config.enc 解密并反序列化全部 profiles。
+func (s *ProfileStore) Load() ([]ConnectionProfile, error) {
+	if s == nil || s.key == nil {
+		return nil, errors.New("config: ProfileStore 未初始化")
+	}
+	path, err := EncFilePath()
+	if err != nil {
+		return nil, err
+	}
+	enc, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []ConnectionProfile{}, nil
+		}
+		return nil, err
+	}
+	raw, err := DecryptSecret(s.key, enc)
+	if err != nil {
+		return nil, err
+	}
+	var profiles []ConnectionProfile
+	if err := json.Unmarshal(raw, &profiles); err != nil {
+		return nil, err
+	}
+	return profiles, nil
+}
+
+// Upsert 新增或按 ID 更新单个 profile 并保存。
+func (s *ProfileStore) Upsert(p ConnectionProfile) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	profiles, err := s.Load()
+	if err != nil {
+		return err
+	}
+	found := false
+	for i := range profiles {
+		if profiles[i].ID == p.ID {
+			profiles[i] = p
+			found = true
+			break
+		}
+	}
+	if !found {
+		profiles = append(profiles, p)
+	}
+	return s.Save(profiles)
+}
+
+// Delete 按 ID 删除 profile 并保存。
+func (s *ProfileStore) Delete(id string) error {
+	profiles, err := s.Load()
+	if err != nil {
+		return err
+	}
+	out := profiles[:0]
+	for _, p := range profiles {
+		if p.ID != id {
+			out = append(out, p)
+		}
+	}
+	return s.Save(out)
+}

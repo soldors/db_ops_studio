@@ -1,0 +1,885 @@
+// Package settings 实现模块 6：全局连接与环境配置中心。
+package settings
+
+import (
+	"context"
+	"crypto/tls"
+	"database/sql"
+	"fmt"
+	"image/color"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	_ "github.com/microsoft/go-mssqldb" // 纯 Go MSSQL 驱动
+	_ "github.com/sijms/go-ora/v2"      // 纯 Go Oracle 驱动
+	"golang.org/x/crypto/ssh"
+
+	"gioui.org/font"
+	gio "gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
+	"gioui.org/widget/material"
+
+	"db_ops_studio/internal/config"
+	"db_ops_studio/internal/ui/components"
+	"db_ops_studio/internal/ui/icons"
+	"db_ops_studio/internal/ui/theme"
+)
+
+type formField interface {
+	Layout(gio.Context, *theme.Theme) gio.Dimensions
+}
+
+// Category 是设置中心左侧的资产分类。
+type Category uint8
+
+const (
+	CategoryDB Category = iota
+	CategorySSH
+	CategoryAPI
+)
+
+// View 是模块 6 的 Gio 视图。
+type View struct {
+	category    Category
+	store       *config.ProfileStore
+	profiles    []config.ConnectionProfile
+	selected    int
+	status      string
+	statusSetAt time.Time
+
+	DBTab  *components.Chip
+	SSHTab *components.Chip
+	APITab *components.Chip
+
+	NewItem *components.Button
+	Delete  *components.Button
+	Test    *components.Button
+	Save    *components.Button
+
+	confirmDelete bool
+	confirmCancel *components.Button
+	confirmOK     *components.Button
+
+	Grid *components.DataGrid
+
+	Alias    components.TextField
+	Engine   *components.SelectBox
+	Host     components.TextField
+	Port     components.TextField
+	Username components.TextField
+	Password components.TextField
+	Database components.TextField
+	BaseURL  components.TextField
+	Token    components.TextField
+}
+
+// NewView 创建设置中心视图，并从 %APPDATA%\DBOpsStudio2026\app_config.enc 加载数据。
+func NewView() *View {
+	v := &View{
+		category: CategoryDB,
+
+		DBTab:  components.NewChip("数据库连接库", icons.IconNavQuery),
+		SSHTab: components.NewChip("SSH 主机凭据", icons.IconNavSsh),
+		APITab: components.NewChip("API 环境变量", icons.IconNavApi),
+
+		NewItem: components.NewButton("新建连接项", icons.IconPlus, components.ButtonFilled),
+		Delete:  components.NewButton("删除", icons.IconTrash, components.ButtonTonal),
+		Test:    components.NewButton("测试连接", icons.IconZap, components.ButtonTonal),
+		Save:    components.NewButton("保存配置", icons.IconSave, components.ButtonFilled),
+
+		confirmCancel: components.NewButton("取消", "", components.ButtonTonal),
+		confirmOK:     components.NewButton("确认删除", icons.IconTrash, components.ButtonFilled),
+
+		Engine: components.NewSelectBox([]string{
+			"Microsoft SQL Server (TDS / go-mssqldb)",
+			"Oracle Database (Pure Go / go-ora)",
+		}, ""),
+
+		Alias:    components.TextField{Placeholder: "例如：生产-ERP主库"},
+		Host:     components.TextField{Placeholder: "主机名或 IP"},
+		Port:     components.TextField{Placeholder: "端口"},
+		Username: components.TextField{Placeholder: "用户名"},
+		Password: components.TextField{Placeholder: "••••••••"},
+		Database: components.TextField{Placeholder: "数据库名 / Service Name"},
+		BaseURL:  components.TextField{Placeholder: "https://api.example.com"},
+		Token:    components.TextField{Placeholder: "Bearer Token / 环境令牌"},
+	}
+
+	v.Password.Editor.Mask = '●'
+	v.Token.Editor.Mask = '●'
+
+	v.initStore()
+
+	v.DBTab.OnClick = func() { v.switchCategory(CategoryDB) }
+	v.SSHTab.OnClick = func() { v.switchCategory(CategorySSH) }
+	v.APITab.OnClick = func() { v.switchCategory(CategoryAPI) }
+	v.NewItem.OnClick = v.newProfile
+	v.Delete.OnClick = v.askDelete
+	v.confirmCancel.OnClick = func() { v.confirmDelete = false }
+	v.confirmOK.OnClick = func() { v.confirmDelete = false; v.performDelete() }
+	v.Test.OnClick = v.testSelected
+	v.Save.OnClick = v.saveSelected
+
+	v.Grid = components.NewDataGrid(nil, nil)
+	v.Grid.OnRowClick = v.selectRow
+
+	v.switchCategory(CategoryDB)
+	return v
+}
+
+func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	// 所有按钮点击必须先于布局处理，避免弹窗/删除等状态变化延迟到下一帧才显示。
+	v.processButtons(gtx)
+
+	if v.confirmDelete {
+		// 遮罩层必须占满整个设置区，弹窗由 Stack 的 Center 对齐居中。
+		return gio.Stack{Alignment: gio.Center}.Layout(gtx,
+			gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+				return components.Background(gtx, color.NRGBA{R: 0, G: 0, B: 0, A: 0x80}, func(gtx gio.Context) gio.Dimensions {
+					return gio.Dimensions{Size: gtx.Constraints.Max}
+				})
+			}),
+			gio.Stacked(func(gtx gio.Context) gio.Dimensions { return v.layoutConfirmDialog(gtx, th) }),
+		)
+	}
+	return v.layoutMain(gtx, th)
+}
+
+func (v *View) processButtons(gtx gio.Context) {
+	if v.NewItem.Clicked().Clicked(gtx) {
+		v.newProfile()
+	}
+	if v.Delete.Clicked().Clicked(gtx) {
+		v.askDelete()
+	}
+	if v.Test.Clicked().Clicked(gtx) {
+		v.testSelected()
+	}
+	if v.Save.Clicked().Clicked(gtx) {
+		v.saveSelected()
+	}
+	if v.confirmCancel.Clicked().Clicked(gtx) {
+		v.confirmDelete = false
+	}
+	if v.confirmOK.Clicked().Clicked(gtx) {
+		v.confirmDelete = false
+		v.performDelete()
+	}
+}
+
+func (v *View) layoutMain(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutToolbar(gtx, th) }),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutBody(gtx, th) }),
+	)
+}
+
+func (v *View) layoutConfirmDialog(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		return components.Card(gtx, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+			return gio.UniformInset(unit.Dp(24)).Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						lbl := material.Body1(th.Theme, "确认删除")
+						lbl.Color = theme.ColorOnSurface
+						lbl.TextSize = unit.Sp(14)
+						lbl.Font.Weight = font.SemiBold
+						return lbl.Layout(gtx)
+					}),
+					gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						lbl := material.Body1(th.Theme, "删除后无法恢复，确定删除当前资产？")
+						lbl.Color = theme.ColorOnSurfaceVariant
+						lbl.TextSize = unit.Sp(12)
+						return lbl.Layout(gtx)
+					}),
+					gio.Rigid(gio.Spacer{Height: unit.Dp(16)}.Layout),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.confirmCancel.Layout(gtx, th) }),
+							gio.Rigid(gio.Spacer{Width: unit.Dp(12)}.Layout),
+							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.confirmOK.Layout(gtx, th) }),
+						)
+					}),
+				)
+			})
+		})
+	})
+}
+
+func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.DBTab.Layout(gtx, th) }),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.SSHTab.Layout(gtx, th) }),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.APITab.Layout(gtx, th) }),
+			)
+		}),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.NewItem.Layout(gtx, th) }),
+	)
+}
+
+func (v *View) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
+		gio.Flexed(0.35, func(gtx gio.Context) gio.Dimensions { return v.layoutProfiles(gtx, th) }),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(12)}.Layout),
+		gio.Flexed(0.65, func(gtx gio.Context) gio.Dimensions { return v.layoutForm(gtx, th) }),
+	)
+}
+
+func (v *View) layoutProfiles(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
+					return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+						lbl := material.Body1(th.Theme, v.listTitle())
+						lbl.Color = theme.ColorOnSurface
+						lbl.TextSize = unit.Sp(12)
+						lbl.Font.Weight = font.SemiBold
+						return lbl.Layout(gtx)
+					})
+				})
+			}),
+			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.Grid.Layout(gtx, th) }),
+		)
+	})
+}
+
+func (v *View) layoutForm(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: unit.Dp(16), Right: unit.Dp(16), Top: unit.Dp(16), Bottom: unit.Dp(16)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutFormHeader(gtx, th) }),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutFields(gtx, th) }),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutStatus(gtx, th) }),
+			)
+		})
+	})
+}
+
+func (v *View) layoutFormHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Body1(th.Theme, v.formTitle())
+			lbl.Color = theme.ColorPrimary
+			lbl.TextSize = unit.Sp(14)
+			lbl.Font.Weight = font.SemiBold
+			return lbl.Layout(gtx)
+		}),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Test.Layout(gtx, th) }),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Delete.Layout(gtx, th) }),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Save.Layout(gtx, th) }),
+			)
+		}),
+	)
+}
+
+func (v *View) layoutFields(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	switch v.category {
+	case CategoryDB:
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return v.formRow(gtx, th, "连接别名 (Profile Name)", &v.Alias, "数据库引擎驱动", v.Engine)
+			}),
+			gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return v.formRow(gtx, th, "主机地址 (Host / IP)", &v.Host, "端口号 (Port)", &v.Port)
+			}),
+			gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return v.formRow(gtx, th, "登录用户名 (Username)", &v.Username, "登录密码 (Password)", &v.Password)
+			}),
+			gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return v.formRow(gtx, th, "数据库名 / Service Name", &v.Database, "", nil)
+			}),
+		)
+	case CategorySSH:
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return v.formRow(gtx, th, "连接别名 (Profile Name)", &v.Alias, "主机地址 (Host / IP)", &v.Host)
+			}),
+			gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return v.formRow(gtx, th, "端口号 (Port)", &v.Port, "登录用户名 (Username)", &v.Username)
+			}),
+			gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return v.formRow(gtx, th, "登录密码 / 密钥口令", &v.Password, "", nil)
+			}),
+		)
+	default:
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return v.formRow(gtx, th, "环境名称 (Environment)", &v.Alias, "", nil)
+			}),
+			gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return v.formRow(gtx, th, "Base URL", &v.BaseURL, "", nil)
+			}),
+			gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return v.formRow(gtx, th, "Token / 环境令牌", &v.Token, "", nil)
+			}),
+		)
+	}
+}
+
+func (v *View) layoutStatus(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if v.status == "" {
+		return gio.Dimensions{}
+	}
+
+	// 状态文字默认显示 3 秒后自动消失。
+	const statusDuration = 3 * time.Second
+	if !v.statusSetAt.IsZero() {
+		deadline := v.statusSetAt.Add(statusDuration)
+		if !gtx.Now.Before(deadline) {
+			v.clearStatus()
+			return gio.Dimensions{}
+		}
+		gtx.Execute(op.InvalidateCmd{At: deadline})
+	}
+
+	col := theme.ColorInfo
+	if strings.Contains(v.status, "失败") || strings.Contains(v.status, "错误") || strings.Contains(v.status, "不可用") {
+		col = theme.ColorError
+	} else if strings.Contains(v.status, "成功") || strings.Contains(v.status, "已加密") {
+		col = theme.ColorSuccess
+	}
+	lbl := material.Body1(th.Theme, v.status)
+	lbl.Color = col
+	lbl.TextSize = unit.Sp(11)
+	return lbl.Layout(gtx)
+}
+
+func (v *View) formRow(gtx gio.Context, th *theme.Theme, label1 string, field1 formField, label2 string, field2 formField) gio.Dimensions {
+	if field2 == nil {
+		return v.formField(gtx, th, label1, field1)
+	}
+	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.formField(gtx, th, label1, field1) }),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(12)}.Layout),
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.formField(gtx, th, label2, field2) }),
+	)
+}
+
+func (v *View) formField(gtx gio.Context, th *theme.Theme, label string, field formField) gio.Dimensions {
+	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Body1(th.Theme, label)
+			lbl.Color = theme.ColorOnSurfaceVariant
+			lbl.TextSize = unit.Sp(11)
+			return lbl.Layout(gtx)
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return field.Layout(gtx, th) }),
+	)
+}
+
+// ---------- 数据逻辑 ----------
+
+func (v *View) initStore() {
+	key, err := config.LoadOrCreateMasterKey()
+	if err != nil {
+		v.setStatus("配置目录初始化失败: " + err.Error())
+		return
+	}
+	store, err := config.NewProfileStore(key)
+	if err != nil {
+		v.setStatus("加密存储初始化失败: " + err.Error())
+		return
+	}
+	v.store = store
+	profiles, err := store.Load()
+	if err != nil {
+		v.setStatus("读取 app_config.enc 失败: " + err.Error())
+		return
+	}
+	v.profiles = profiles
+	config.SetProfiles(v.profiles)
+}
+
+func (v *View) setStatus(msg string) {
+	v.status = msg
+	v.statusSetAt = time.Now()
+}
+
+func (v *View) clearStatus() {
+	v.status = ""
+	v.statusSetAt = time.Time{}
+}
+
+func (v *View) persist() {
+	if v.store == nil {
+		v.setStatus("加密存储不可用，本次修改仅保留在内存中")
+		return
+	}
+	if err := v.store.Save(v.profiles); err != nil {
+		v.setStatus("保存失败: " + err.Error())
+		return
+	}
+	config.SetProfiles(v.profiles)
+	v.setStatus("已加密保存到 app_config.enc")
+}
+
+func (v *View) switchCategory(c Category) {
+	v.category = c
+	v.DBTab.Selected = c == CategoryDB
+	v.SSHTab.Selected = c == CategorySSH
+	v.APITab.Selected = c == CategoryAPI
+	v.selected = 0
+	v.clearStatus()
+	v.refresh()
+	v.Grid.ScrollTo(0)
+	v.loadSelectedIntoForm()
+}
+
+func (v *View) refresh() {
+	v.updateTabLabels()
+
+	list := v.filtered()
+	if v.selected < 0 || v.selected >= len(list) {
+		v.selected = 0
+	}
+
+	cols := []components.Column{
+		{Title: "#", Width: unit.Dp(40)},
+		{Title: "名称", Flex: 1},
+		{Title: "类型", Width: unit.Dp(70)},
+		{Title: "目标地址", Flex: 1.2},
+	}
+	rows := make([]components.Row, 0, len(list))
+	for i, p := range list {
+		kind := components.BadgeInfo
+		switch p.Type {
+		case config.ProfileMSSQL, config.ProfileSSH:
+			kind = components.BadgeSuccess
+		case config.ProfileAPI:
+			kind = components.BadgeInfo
+		}
+		rows = append(rows, components.Row{
+			Cells:     []string{strconv.Itoa(i + 1), p.Name, strings.ToUpper(string(p.Type)), profileTarget(p)},
+			BadgeKind: []components.BadgeKind{components.BadgeNone, components.BadgeNone, kind, components.BadgeNone},
+			Selected:  i == v.selected,
+		})
+	}
+	v.Grid.Columns = cols
+	v.Grid.Rows = rows
+}
+
+func (v *View) updateTabLabels() {
+	db, ssh, api := 0, 0, 0
+	for _, p := range v.profiles {
+		switch p.Type {
+		case config.ProfileMSSQL, config.ProfileOracle:
+			db++
+		case config.ProfileSSH:
+			ssh++
+		case config.ProfileAPI:
+			api++
+		}
+	}
+	v.DBTab.Label = fmt.Sprintf("数据库连接库 (%d)", db)
+	v.SSHTab.Label = fmt.Sprintf("SSH 主机凭据 (%d)", ssh)
+	v.APITab.Label = fmt.Sprintf("API 环境变量 (%d)", api)
+}
+
+func (v *View) filtered() []config.ConnectionProfile {
+	typ := config.ProfileType("")
+	switch v.category {
+	case CategoryDB:
+		// 数据库分类包含 MSSQL 与 Oracle。
+		var out []config.ConnectionProfile
+		for _, p := range v.profiles {
+			if p.Type == config.ProfileMSSQL || p.Type == config.ProfileOracle {
+				out = append(out, p)
+			}
+		}
+		return out
+	case CategorySSH:
+		typ = config.ProfileSSH
+	case CategoryAPI:
+		typ = config.ProfileAPI
+	}
+	var out []config.ConnectionProfile
+	for _, p := range v.profiles {
+		if p.Type == typ {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (v *View) selectRow(index int) {
+	list := v.filtered()
+	if index < 0 || index >= len(list) {
+		return
+	}
+	v.selected = index
+	v.clearStatus()
+	v.loadSelectedIntoForm()
+	v.refresh()
+}
+
+func (v *View) loadSelectedIntoForm() {
+	list := v.filtered()
+	if len(list) == 0 {
+		v.clearForm()
+		return
+	}
+	if v.selected < 0 || v.selected >= len(list) {
+		v.selected = 0
+	}
+	v.fillForm(list[v.selected])
+}
+
+func (v *View) clearForm() {
+	v.Alias.Editor.SetText("")
+	v.Host.Editor.SetText("")
+	v.Port.Editor.SetText("")
+	v.Username.Editor.SetText("")
+	v.Password.Editor.SetText("")
+	v.Database.Editor.SetText("")
+	v.BaseURL.Editor.SetText("")
+	v.Token.Editor.SetText("")
+	v.Engine.Selected = 0
+}
+
+func (v *View) fillForm(p config.ConnectionProfile) {
+	v.Alias.Editor.SetText(p.Name)
+	v.Host.Editor.SetText(p.Host)
+	if p.Port != 0 {
+		v.Port.Editor.SetText(strconv.Itoa(p.Port))
+	} else {
+		v.Port.Editor.SetText("")
+	}
+	v.Username.Editor.SetText(p.User)
+	v.Password.Editor.SetText(p.Password)
+	dbText := p.Database
+	if dbText == "" && p.Type == config.ProfileOracle {
+		dbText = p.Service
+	}
+	v.Database.Editor.SetText(dbText)
+	v.BaseURL.Editor.SetText(p.BaseURL)
+	v.Token.Editor.SetText(p.Token)
+	if p.Type == config.ProfileOracle {
+		v.Engine.Selected = 1
+	} else {
+		v.Engine.Selected = 0
+	}
+}
+
+func (v *View) formTitle() string {
+	prefix := "新建"
+	switch v.category {
+	case CategoryDB:
+		prefix += "数据库连接"
+	case CategorySSH:
+		prefix += "SSH 主机凭据"
+	case CategoryAPI:
+		prefix += "API 环境"
+	}
+	if list := v.filtered(); v.selected >= 0 && v.selected < len(list) {
+		return "编辑" + strings.TrimPrefix(prefix, "新建") + ": " + list[v.selected].Name
+	}
+	return prefix
+}
+
+func (v *View) listTitle() string {
+	switch v.category {
+	case CategoryDB:
+		return "已保存的数据库资产 (Profiles)"
+	case CategorySSH:
+		return "已保存的 SSH 主机凭据 (Profiles)"
+	default:
+		return "已保存的 API 环境 (Environments)"
+	}
+}
+
+func (v *View) newProfile() {
+	p := config.ConnectionProfile{ID: fmt.Sprintf("prof_%d", time.Now().UnixNano())}
+	switch v.category {
+	case CategoryDB:
+		p.Type = config.ProfileMSSQL
+		p.Name = "新建数据库连接"
+		// 默认值全部留空，统一使用输入框 placeholder 提示。
+	case CategorySSH:
+		p.Type = config.ProfileSSH
+		p.Name = "新建 SSH 主机"
+	case CategoryAPI:
+		p.Type = config.ProfileAPI
+		p.Name = "新建 API 环境"
+	}
+	v.profiles = append([]config.ConnectionProfile{p}, v.profiles...)
+	v.selected = 0
+	v.fillForm(p)
+	v.refresh()
+	// 新资产固定插入列表最上方，并滚动到顶部展示。
+	v.Grid.ScrollTo(0)
+	v.setStatus("已新建配置项，填写后点击保存")
+}
+
+func (v *View) askDelete() {
+	list := v.filtered()
+	if v.selected < 0 || v.selected >= len(list) {
+		v.setStatus("没有可删除的配置项")
+		return
+	}
+	v.confirmDelete = true
+}
+
+func (v *View) performDelete() {
+	list := v.filtered()
+	if v.selected < 0 || v.selected >= len(list) {
+		v.setStatus("没有可删除的配置项")
+		return
+	}
+	id := list[v.selected].ID
+	out := v.profiles[:0]
+	for _, p := range v.profiles {
+		if p.ID != id {
+			out = append(out, p)
+		}
+	}
+	v.profiles = out
+	if v.selected >= len(v.filtered()) {
+		v.selected = len(v.filtered()) - 1
+	}
+	v.persist()
+	v.setStatus("已删除配置项")
+	v.refresh()
+	v.loadSelectedIntoForm()
+}
+
+func (v *View) saveSelected() {
+	p, err := v.collectForm()
+	if err != nil {
+		v.setStatus("保存失败: " + err.Error())
+		return
+	}
+	found := false
+	for i := range v.profiles {
+		if v.profiles[i].ID == p.ID {
+			v.profiles[i] = p
+			found = true
+			break
+		}
+	}
+	if !found {
+		v.profiles = append(v.profiles, p)
+	}
+	v.persist()
+	v.refresh()
+	v.loadSelectedIntoForm()
+}
+
+func (v *View) collectForm() (config.ConnectionProfile, error) {
+	list := v.filtered()
+	id := ""
+	if v.selected >= 0 && v.selected < len(list) {
+		id = list[v.selected].ID
+	}
+
+	p := config.ConnectionProfile{ID: id}
+	switch v.category {
+	case CategoryDB:
+		if v.Engine.Selected == 1 {
+			p.Type = config.ProfileOracle
+		} else {
+			p.Type = config.ProfileMSSQL
+		}
+		p.Name = strings.TrimSpace(v.Alias.Editor.Text())
+		p.Host = strings.TrimSpace(v.Host.Editor.Text())
+		p.User = strings.TrimSpace(v.Username.Editor.Text())
+		p.Password = v.Password.Editor.Text()
+		p.Database = strings.TrimSpace(v.Database.Editor.Text())
+		if p.Type == config.ProfileOracle {
+			if p.Database != "" {
+				p.Service = p.Database
+			} else {
+				p.Database = p.Service
+			}
+		}
+		port, err := parsePort(v.Port.Editor.Text())
+		if err != nil {
+			return p, err
+		}
+		p.Port = port
+	case CategorySSH:
+		p.Type = config.ProfileSSH
+		p.Name = strings.TrimSpace(v.Alias.Editor.Text())
+		p.Host = strings.TrimSpace(v.Host.Editor.Text())
+		p.User = strings.TrimSpace(v.Username.Editor.Text())
+		p.Password = v.Password.Editor.Text()
+		port, err := parsePort(v.Port.Editor.Text())
+		if err != nil {
+			return p, err
+		}
+		p.Port = port
+	case CategoryAPI:
+		p.Type = config.ProfileAPI
+		p.Name = strings.TrimSpace(v.Alias.Editor.Text())
+		p.BaseURL = strings.TrimSpace(v.BaseURL.Editor.Text())
+		p.Token = v.Token.Editor.Text()
+	}
+	if p.ID == "" {
+		p.ID = fmt.Sprintf("prof_%d", time.Now().UnixNano())
+	}
+	return p, p.Validate()
+}
+
+func (v *View) testSelected() {
+	p, err := v.collectForm()
+	if err != nil {
+		v.setStatus("测试失败: " + err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	if err := testProfile(ctx, p); err != nil {
+		v.setStatus("测试失败: " + err.Error())
+		return
+	}
+	v.setStatus("测试成功: " + profileTarget(p))
+}
+
+func testProfile(ctx context.Context, p config.ConnectionProfile) error {
+	switch p.Type {
+	case config.ProfileMSSQL:
+		return testDatabase(ctx, "sqlserver", mssqlDSN(p))
+	case config.ProfileOracle:
+		return testDatabase(ctx, "oracle", oracleDSN(p))
+	case config.ProfileSSH:
+		return testSSH(ctx, p)
+	case config.ProfileAPI:
+		return testAPI(ctx, p)
+	default:
+		return fmt.Errorf("未知连接类型 %q", p.Type)
+	}
+}
+
+func testDatabase(ctx context.Context, driver, dsn string) error {
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return db.PingContext(ctx)
+}
+
+func testSSH(ctx context.Context, p config.ConnectionProfile) error {
+	addr := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	cfg := &ssh.ClientConfig{
+		User:            p.User,
+		Auth:            []ssh.AuthMethod{ssh.Password(p.Password)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // 设置中心“测试连接”场景
+		Timeout:         3 * time.Second,
+	}
+	client, err := ssh.Dial("tcp", addr, cfg)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	return nil
+}
+
+func testAPI(ctx context.Context, p config.ConnectionProfile) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.BaseURL, nil)
+	if err != nil {
+		return err
+	}
+	if p.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.Token)
+	}
+	hc := &http.Client{
+		Timeout: 3 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // 内网自签名环境
+		},
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("HTTP %s", resp.Status)
+	}
+	return nil
+}
+
+func mssqlDSN(p config.ConnectionProfile) string {
+	u := &url.URL{Scheme: "sqlserver"}
+	host := p.Host
+	if p.Port != 0 {
+		host = net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	}
+	if p.User != "" {
+		u.User = url.UserPassword(p.User, p.Password)
+	}
+	u.Host = host
+	q := url.Values{}
+	if p.Database != "" {
+		q.Set("database", p.Database)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func oracleDSN(p config.ConnectionProfile) string {
+	u := &url.URL{Scheme: "oracle"}
+	host := p.Host
+	if p.Port != 0 {
+		host = net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	}
+	if p.User != "" {
+		u.User = url.UserPassword(p.User, p.Password)
+	}
+	u.Host = host
+	u.Path = p.Service
+	return u.String()
+}
+
+func parsePort(s string) (int, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	port, err := strconv.Atoi(s)
+	if err != nil || port <= 0 || port > 65535 {
+		return 0, fmt.Errorf("端口号非法: %q", s)
+	}
+	return port, nil
+}
+
+func profileTarget(p config.ConnectionProfile) string {
+	switch p.Type {
+	case config.ProfileAPI:
+		return p.BaseURL
+	case config.ProfileSSH:
+		if p.User != "" {
+			return p.User + "@" + net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+		}
+		return net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	default:
+		return net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	}
+}
