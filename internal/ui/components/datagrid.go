@@ -33,7 +33,7 @@ type DataGrid struct {
 	// OnRowClick 设置后，表格行变为可点击行。
 	OnRowClick func(index int)
 
-	list      gio.List
+	list      widget.List
 	rowClicks []widget.Clickable
 }
 
@@ -41,7 +41,7 @@ func NewDataGrid(columns []Column, rows []Row) *DataGrid {
 	return &DataGrid{
 		Columns: columns,
 		Rows:    rows,
-		list:    gio.List{Axis: gio.Vertical},
+		list:    widget.List{List: gio.List{Axis: gio.Vertical}},
 	}
 }
 
@@ -59,10 +59,16 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		}
 	}
 
+	listStyle := material.List(th.Theme, &g.list)
+	listStyle.AnchorStrategy = material.Overlay
+	listStyle.Track.Color = theme.ColorSurfaceContainerHigh
+	listStyle.Indicator.Color = theme.ColorPrimary
+	listStyle.Indicator.HoverColor = theme.ColorOnPrimaryContainer
+
 	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return g.layoutHeader(gtx, th) }),
 		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-			return g.list.Layout(gtx, len(g.Rows), func(gtx gio.Context, index int) gio.Dimensions {
+			return listStyle.Layout(gtx, len(g.Rows), func(gtx gio.Context, index int) gio.Dimensions {
 				return g.layoutRow(gtx, th, index)
 			})
 		}),

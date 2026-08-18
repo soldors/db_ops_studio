@@ -1,5 +1,10 @@
 package sql_query
 
+import (
+	"fmt"
+	"strings"
+)
+
 // SchemaKind 是对象浏览器节点类型。
 type SchemaKind uint8
 
@@ -7,37 +12,59 @@ const (
 	SchemaFolder SchemaKind = iota
 	SchemaTable
 	SchemaView
+	SchemaFunction
 	SchemaProcedure
 )
 
-// SchemaNode 是延迟加载对象树节点。
+// SchemaNode 是 Navicat 风格的折叠式对象树节点。
 type SchemaNode struct {
 	Name     string
 	Kind     SchemaKind
 	Count    int
 	Loaded   bool
+	Expanded bool
+	// Payload 保存节点对应的数据库名 / Schema 名 / 对象类型。
+	Payload string
+	// NodeType: database / schema / tables / views。
+	NodeType string
 	Children []*SchemaNode
 }
 
-// LazyLoad 异步延迟加载子节点；当前返回示例树。
-func (n *SchemaNode) LazyLoad() {
-	if n.Loaded {
-		return
+// NewSchemaTree 创建空的对象浏览器根节点。
+func NewSchemaTree() *SchemaNode {
+	return &SchemaNode{
+		Name: "对象浏览器", Kind: SchemaFolder, Loaded: true, Expanded: true,
 	}
-	n.Loaded = true
 }
 
-// SampleSchemaTree 返回 /doc/index.html 中的对象浏览器示例树。
-func SampleSchemaTree() *SchemaNode {
-	return &SchemaNode{
-		Name: "根", Kind: SchemaFolder, Loaded: true,
-		Children: []*SchemaNode{
-			{Name: "表 (Tables - 42)", Kind: SchemaFolder, Loaded: true, Count: 42, Children: []*SchemaNode{
-				{Name: "app_users", Kind: SchemaTable},
-				{Name: "app_orders", Kind: SchemaTable},
-				{Name: "sys_config", Kind: SchemaTable},
-			}},
-			{Name: "视图 (Views - 12)", Kind: SchemaFolder, Count: 12},
-		},
+// AddFolder 在当前节点下新增一个文件夹。
+func (n *SchemaNode) AddFolder(name string, expanded bool) *SchemaNode {
+	folder := &SchemaNode{Name: name, Kind: SchemaFolder, Loaded: true, Expanded: expanded}
+	n.Children = append(n.Children, folder)
+	return folder
+}
+
+// AddTable 在当前节点下追加表，并自动维护“表 (Tables - N)”文件夹。
+func (n *SchemaNode) AddTable(name string) {
+	folder := n.ensureFolder("表 (Tables", "表 (Tables)")
+	folder.Children = append(folder.Children, &SchemaNode{Name: name, Kind: SchemaTable})
+	folder.Count++
+	folder.Name = fmt.Sprintf("表 (Tables - %d)", folder.Count)
+}
+
+// AddView 在当前节点下追加视图，并自动维护“视图 (Views - N)”文件夹。
+func (n *SchemaNode) AddView(name string) {
+	folder := n.ensureFolder("视图 (Views", "视图 (Views)")
+	folder.Children = append(folder.Children, &SchemaNode{Name: name, Kind: SchemaView})
+	folder.Count++
+	folder.Name = fmt.Sprintf("视图 (Views - %d)", folder.Count)
+}
+
+func (n *SchemaNode) ensureFolder(prefix, baseName string) *SchemaNode {
+	for _, child := range n.Children {
+		if strings.HasPrefix(child.Name, prefix) {
+			return child
+		}
 	}
+	return n.AddFolder(baseName, false)
 }

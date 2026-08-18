@@ -274,8 +274,8 @@ GOOS=windows GOARCH=386 CGO_ENABLED=0 go vet ./...
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/studio.exe` | x64 | 25,778,176 字节 | `837f03b3256617ba6f848d1fe7d834a927303d36bac850cce419bebe40058dc7` |
-| `bin/studio-x86.exe` | x86 | 18,634,752 字节 | `7ac8b5c5b88d50c9c0c1d5bfabc15b4d4322a90d059a4b102319b2a3935b5ec3` |
+| `bin/studio.exe` | x64 | 28,482,048 字节 | `cc8fed26e1b577cdc4b3b48e0f4f29ac3dd741307a6a1463d962dc4b8c6e35fb` |
+| `bin/studio-x86.exe` | x86 | 21,150,208 字节 | `e83f0df0c8bf4ea0f70dec6c2cf4e32c64b486d1d312c66a72937bdb38a099c0` |
 
 ---
 
@@ -295,7 +295,7 @@ GOOS=windows GOARCH=386 CGO_ENABLED=0 go vet ./...
 - SelectBox 目前为点击循环切换，Popup 下拉菜单待实现。
 - DataGrid 垂直虚拟滚动已修复；横向滚动待实现。
 - SelectBox 已改为下拉覆盖层菜单，不再挤动下方字段。
-- SQL 编辑器暂无语法高亮。
+- SQL 编辑器暂无语法高亮；查询为同步执行，后续可改为异步 + 取消。
 - 内置 JetBrains Mono / Segoe UI / CJK 字体资源尚未嵌入，当前依赖 Gio 系统字体扫描。
 - SFTP 抽屉文件列表为示例数据，尚未接 SFTP List。
 
@@ -322,6 +322,7 @@ GOOS=windows GOARCH=386 CGO_ENABLED=0 go vet ./...
 | 08-17 | 设置中心由静态原型升级为完整 CRUD + 加密持久化 + 测试连接 |
 | 08-17 | 修复 `DataGrid` 的 `gio.List` 未设置 `Axis: Vertical`，导致资产列表只显示一行的问题 |
 | 08-17 | 设置中心新增：删除确认弹窗（居中+50%遮罩）、资产序号、行文本垂直居中、类型徽章间距、新建默认值移除、SelectBox 下拉覆盖层（op.Defer 置于顶层）、移除首次运行示例资产；新建资产插入列表顶部；按钮点击提前处理消除弹窗延迟；修复 SelectBox 下拉项点击闪退（op.Defer 宏内变换未闭合）；修复下拉框宽度与主框不一致、选项背景未铺满；设置资产同步到 MSSQL/Oracle/SQL 查询/API/SSH 模块 SelectBox；测试/保存状态文字 3 秒自动消失，切换分类/选择行时清空状态；顶部工具栏与内容区统一增加 8dp 间距（设置 + 5 个业务模块） |
+| 08-17 | SQL 查询模块实现真实执行：从设置资产读取连接、执行 SQL、动态结果集表格、MSSQL/Oracle 对象树加载、查询状态与耗时显示；对象浏览器改为 Navicat 风格折叠树：全部数据库/Schema 列表 + Tables/Views/Functions/Stored Procedures 文件夹懒加载，双击异步展开并显示 loading；切换数据源自动刷新数据库列表；MSSQL 对象改用 sys 目录视图提升展开速度；数据源框与对象浏览器同宽；修复表/视图/函数/存储过程加载后不显示数据的问题（slice 传值丢失）；复用 Schema 连接避免每次双击重复握手；对象浏览器支持滚动；树节点增加悬停背景；新增可拖动垂直/水平滚动条、节点选中固定背景；移除数据库展开时全量预加载，改为按需双击加载；悬停/选中背景铺满整行；滚动条改为 Overlay 贴合边框并调亮颜色；刷新按钮仅在手动刷新/加载时旋转，平时静态；SQL 查询增加多页签/新建/关闭确认、编辑器结果区可拖拽分隔条、动态行号、数据库选择器、执行消息页、CSV/XLS/XLSX 导出；XLSX 使用 excelize 生成真实文件；查询改为异步执行并支持停止；MSSQL 直接连接所选数据库修复结果只有序号问题；关闭确认仅在有文本时弹出，遮罩半透明；新增页签默认不选中 |
 
 ---
 
