@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,8 +21,13 @@ import (
 
 	"gioui.org/f32"
 	"gioui.org/font"
+	"gioui.org/gesture"
+	"gioui.org/io/event"
+	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 	gio "gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -51,6 +57,7 @@ type QueryPage struct {
 	Database    string
 	ShowMessage bool
 	Grid        *components.DataGrid
+	Completion  completionState
 }
 
 type View struct {
@@ -77,30 +84,50 @@ type View struct {
 	ExportResult *components.Button
 	ExportFormat *components.SelectBox
 
-	tab              *QueryTab
-	schemaRoot       *SchemaNode
-	schemaRefresh    widget.Clickable
-	treeClicks       map[string]*widget.Clickable
-	lastProfileName  string
-	refreshing       bool
-	queryRunning     bool
-	queryCancel      context.CancelFunc
-	selectedTreePath string
-	loading          map[string]bool
-	loadResults      chan func()
+	tab                *QueryTab
+	schemaRoot         *SchemaNode
+	schemaRefresh      widget.Clickable
+	treeClicks         map[string]*widget.Clickable
+	lastProfileName    string
+	refreshing         bool
+	queryRunning       bool
+	exportRunning      bool
+	queryCancel        context.CancelFunc
+	selectedTreePath   string
+	loading            map[string]bool
+	loadResults        chan func()
+	exportResults      chan exportCompletion
+	completionCatalogs map[string]*completionCatalog
+	aliasRequests      chan aliasParseRequest
+	aliasResults       chan aliasParseResult
 
-	schemaDB       *sql.DB
-	schemaRows     []schemaRow
-	schemaList     widget.List
-	schemaHList    widget.List
-	schemaHScroll  widget.Scrollbar
-	schemaHOffset  float32
-	schemaMaxWidth int
-	splitter       widget.Float
-	status         string
-	statusSetAt    time.Time
-	lastDuration   time.Duration
-	Grid           *components.DataGrid
+	schemaDB             *sql.DB
+	schemaRows           []schemaRow
+	schemaList           widget.List
+	schemaHList          widget.List
+	schemaHScroll        widget.Scrollbar
+	schemaHOffset        float32
+	schemaMaxWidth       int
+	splitterDrag         gesture.Drag
+	splitterValue        float32
+	splitterStartValue   float32
+	splitterStartY       float32
+	splitterTotalH       float32
+	splitterActive       bool
+	splitterHover        bool
+	splitterTag          int
+	dismissTag           int
+	completionDismissTag int
+	status               string
+	statusSetAt          time.Time
+	lastDuration         time.Duration
+	Grid                 *components.DataGrid
+}
+
+type exportCompletion struct {
+	page *QueryPage
+	path string
+	err  error
 }
 
 // NewView 创建带原型示例数据的模块视图。
@@ -132,17 +159,20 @@ func NewView() *View {
 
 	v.pageChips = make(map[string]*components.Chip)
 
-	v.newPage("Query1.sql", `SELECT
-  TABLE_SCHEMA,
-  TABLE_NAME,
-  TABLE_TYPE
-FROM INFORMATION_SCHEMA.TABLES
-ORDER BY TABLE_NAME`)
+	v.newPage("Query1.sql", "")
 	v.NewTab.OnClick = v.addPage
-	v.splitter.Value = 0.35
+	// Give the SQL editor the larger initial area; the result pane remains
+	// available below and can still be resized with the divider.
+	v.splitterValue = 0.55
 	v.Schema.OnChange = func(i int) {
 		if len(v.Schema.Options) > i {
-			v.currentPage().Database = v.Schema.Options[i]
+			page := v.currentPage()
+			page.Database = v.Schema.Options[i]
+			page.Completion.visible = false
+			page.Completion.count = 0
+			if p := v.selectedProfile(); p != nil {
+				v.startCompletionColumnLoad(p, page.Database, v.completionCatalog(p, page.Database))
+			}
 		}
 	}
 	v.ResultTab.OnClick = func() { v.currentPage().ShowMessage = false }
@@ -155,8 +185,13 @@ ORDER BY TABLE_NAME`)
 	v.treeClicks = make(map[string]*widget.Clickable)
 	v.loading = make(map[string]bool)
 	v.loadResults = make(chan func(), 16)
+	v.exportResults = make(chan exportCompletion, 4)
+	v.completionCatalogs = make(map[string]*completionCatalog)
+	v.aliasRequests = make(chan aliasParseRequest, 1)
+	v.aliasResults = make(chan aliasParseResult, 4)
 	v.schemaList.Axis = gio.Vertical
 	v.schemaHList.Axis = gio.Horizontal
+	go v.runAliasParser()
 
 	return v
 }
@@ -303,21 +338,28 @@ func (v *View) runQuery() {
 	if v.queryRunning {
 		return
 	}
+	page := v.currentPage()
 	p := v.selectedProfile()
 	if p == nil {
 		v.setStatus("请先在设置中维护数据库资产")
 		return
 	}
-	sqlText := strings.TrimSpace(v.currentPage().Editor.Text())
+	sqlText := strings.TrimSpace(page.Editor.Text())
 	if sqlText == "" {
 		v.setStatus("请输入 SQL 语句")
 		return
 	}
-	// MSSQL 直接连接所选数据库，避免 USE 产生空结果集。
-	if p.Type == config.ProfileMSSQL && v.currentPage().Database != "" {
-		p.Database = v.currentPage().Database
+	databaseName := page.Database
+	queryProfile := *p
+	if p.Type == config.ProfileMSSQL {
+		// SQL Server 的 database 参数属于登录阶段目标库；部分账号
+		// 只能登录默认库，目标查询库应在同一连接内用 USE 切换。
+		if databaseName == "" {
+			databaseName = p.Database
+		}
+		queryProfile.Database = ""
 	}
-	driver, dsn, err := v.buildDSN(p)
+	driver, dsn, err := v.buildDSN(&queryProfile)
 	if err != nil {
 		v.setStatus("连接信息错误: " + err.Error())
 		return
@@ -325,24 +367,25 @@ func (v *View) runQuery() {
 	ctx, cancel := context.WithCancel(context.Background())
 	v.queryCancel = cancel
 	v.queryRunning = true
-	v.currentPage().Status = "查询执行中..."
+	page.Status = "查询执行中..."
 	start := time.Now()
 
-	go func() {
-		rs, err := v.executeQuery(ctx, driver, dsn, sqlText, p)
-		v.lastDuration = time.Since(start)
+	go func(page *QueryPage, profile *config.ConnectionProfile, databaseName string) {
+		rs, err := v.executeQuery(ctx, driver, dsn, sqlText, profile, databaseName)
+		duration := time.Since(start)
 		v.loadResults <- func() {
 			v.queryRunning = false
+			page.Duration = duration
 			if err != nil {
 				v.setStatus("查询失败: " + err.Error())
-				v.currentPage().Status = v.status
+				page.Status = v.status
 				return
 			}
-			v.applyResult(rs)
-			v.setStatus(fmt.Sprintf("查询成功: %d 行，耗时 %d ms", len(rs.Rows), v.lastDuration.Milliseconds()))
-			v.currentPage().Status = v.status
+			v.applyResult(page, rs)
+			v.setStatus(fmt.Sprintf("查询成功: %d 行，%d 列，耗时 %d ms", len(rs.Rows), len(rs.Columns), duration.Milliseconds()))
+			page.Status = v.status
 		}
-	}()
+	}(page, &queryProfile, databaseName)
 }
 
 func (v *View) cancelQuery() {
@@ -351,66 +394,60 @@ func (v *View) cancelQuery() {
 	}
 }
 
-func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p *config.ConnectionProfile) (ResultSet, error) {
+func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p *config.ConnectionProfile, databaseName string) (ResultSet, error) {
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
 		return ResultSet{}, err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return ResultSet{}, err
+	}
+	defer conn.Close()
 
-	// Oracle 切换当前 Schema，避免影响查询结果。
-	if p.Type == config.ProfileOracle && v.currentPage().Database != "" {
-		schema := strings.ReplaceAll(v.currentPage().Database, "\"", "\"\"")
-		if _, err := db.ExecContext(ctx, "ALTER SESSION SET CURRENT_SCHEMA = \""+schema+"\""); err != nil {
+	// SQL Server 登录时不能保证目标数据库对当前账号可直接打开。
+	// 先连接用户默认库，再在同一连接上切换到查询页选择的数据库，
+	// 避免登录阶段因目标库权限/默认库配置导致查询根本没有结果。
+	if p.Type == config.ProfileMSSQL && databaseName != "" {
+		if _, err := conn.ExecContext(ctx, mssqlUseDatabaseSQL(databaseName)); err != nil {
 			return ResultSet{}, err
 		}
 	}
 
-	rows, err := db.QueryContext(ctx, sqlText)
+	// Oracle 切换当前 Schema，避免影响查询结果。
+	if p.Type == config.ProfileOracle && databaseName != "" {
+		schema := strings.ReplaceAll(databaseName, "\"", "\"\"")
+		if _, err := conn.ExecContext(ctx, "ALTER SESSION SET CURRENT_SCHEMA = \""+schema+"\""); err != nil {
+			return ResultSet{}, err
+		}
+	}
+
+	rows, err := conn.QueryContext(ctx, sqlText)
 	if err != nil {
 		return ResultSet{}, err
 	}
 	defer rows.Close()
-
-	cols, err := rows.ColumnTypes()
-	if err != nil {
-		return ResultSet{}, err
-	}
-	rs := ResultSet{Columns: make([]ResultColumn, len(cols))}
-	for i, c := range cols {
-		rs.Columns[i] = ResultColumn{Name: c.Name(), Type: c.DatabaseTypeName()}
-	}
-	raw := make([]any, len(cols))
-	scan := make([]any, len(cols))
-	for i := range raw {
-		scan[i] = &raw[i]
-	}
-	for rows.Next() {
-		if err := rows.Scan(scan...); err != nil {
-			return ResultSet{}, err
-		}
-		line := make([]string, len(cols))
-		for i, v := range raw {
-			line[i] = sqlValueString(v)
-		}
-		rs.Rows = append(rs.Rows, line)
-	}
-	return rs, rows.Err()
+	return readSQLResult(rows)
 }
 
-func (v *View) applyResult(rs ResultSet) {
+func mssqlUseDatabaseSQL(databaseName string) string {
+	return "USE [" + strings.ReplaceAll(databaseName, "]", "]]") + "];"
+}
+
+func (v *View) applyResult(page *QueryPage, rs ResultSet) {
+	rs = normalizeResultSet(rs)
 	cols := make([]components.Column, 0, len(rs.Columns)+1)
 	cols = append(cols, components.Column{Title: "#", Width: unit.Dp(40)})
 	for _, c := range rs.Columns {
-		cols = append(cols, components.Column{Title: fmt.Sprintf("%s (%s)", c.Name, c.Type), Flex: 1})
+		cols = append(cols, components.Column{Title: c.Name, Flex: 1})
 	}
 	rows := make([]components.Row, 0, len(rs.Rows))
 	for i, line := range rs.Rows {
 		cells := append([]string{strconv.Itoa(i + 1)}, line...)
 		rows = append(rows, components.Row{Cells: cells})
 	}
-	page := v.currentPage()
 	page.Result = rs
 	page.Grid.Columns = cols
 	page.Grid.Rows = rows
@@ -525,13 +562,15 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 	}
 	v.loading[path] = true
 	node.Expanded = true
+	profile := *p
 
 	go func() {
-		children, ok := v.loadNodeChildrenData(node, p)
+		children, ok := v.loadNodeChildrenData(node, &profile)
 		v.loadResults <- func() {
 			if ok {
 				node.Children = children
 				node.Loaded = true
+				v.registerCompletionEntities(&profile, node, children)
 			} else {
 				node.Children = nil
 			}
@@ -539,6 +578,134 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 			delete(v.loading, path)
 		}
 	}()
+}
+
+func completionCatalogKey(profile *config.ConnectionProfile, database string) string {
+	if profile == nil {
+		return database
+	}
+	return profile.Name + "\x00" + normalizeIdentifier(database)
+}
+
+func (v *View) completionCatalog(profile *config.ConnectionProfile, database string) *completionCatalog {
+	key := completionCatalogKey(profile, database)
+	catalog := v.completionCatalogs[key]
+	if catalog == nil {
+		catalog = newCompletionCatalog()
+		v.completionCatalogs[key] = catalog
+	}
+	return catalog
+}
+
+func (v *View) currentCompletionCatalog(page *QueryPage) *completionCatalog {
+	if page == nil {
+		return newCompletionCatalog()
+	}
+	return v.completionCatalog(v.selectedProfile(), page.Database)
+}
+
+func (v *View) registerCompletionEntities(profile *config.ConnectionProfile, node *SchemaNode, children []*SchemaNode) {
+	if node == nil || (node.NodeType != "tables" && node.NodeType != "views") {
+		return
+	}
+	names := make([]string, 0, len(children))
+	for _, child := range children {
+		if child != nil && child.Name != "" {
+			names = append(names, child.Name)
+		}
+	}
+	catalog := v.completionCatalog(profile, node.Payload)
+	catalog.addEntities(names)
+	v.startCompletionColumnLoad(profile, node.Payload, catalog)
+}
+
+func (v *View) startCompletionColumnLoad(profile *config.ConnectionProfile, database string, catalog *completionCatalog) {
+	if profile == nil || catalog == nil || catalog.loading || catalog.loaded || time.Now().Before(catalog.retryAt) {
+		return
+	}
+	catalog.loading = true
+	profileCopy := *profile
+	go func() {
+		columns, err := v.loadCompletionColumns(&profileCopy, database)
+		v.loadResults <- func() {
+			catalog.loading = false
+			if err != nil {
+				// A temporary connection or metadata permission failure must not
+				// permanently disable object completion for this database.
+				catalog.retryAt = time.Now().Add(3 * time.Second)
+				return
+			}
+			catalog.loaded = true
+			names := make([]string, 0, len(columns))
+			for name := range columns {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			catalog.addEntities(names)
+			catalog.addColumns(columns)
+		}
+	}()
+}
+
+func (v *View) loadCompletionColumns(profile *config.ConnectionProfile, database string) (map[string][]string, error) {
+	if profile == nil {
+		return nil, fmt.Errorf("missing connection profile")
+	}
+	connectionProfile := *profile
+	if connectionProfile.Type == config.ProfileMSSQL {
+		// Keep the login on the user's default database; the metadata query below
+		// qualifies the selected catalog explicitly.
+		connectionProfile.Database = ""
+	}
+	driver, dsn, err := v.buildDSN(&connectionProfile)
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	columns := make(map[string][]string)
+	var rows *sql.Rows
+	switch profile.Type {
+	case config.ProfileMSSQL:
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer conn.Close()
+		if database != "" {
+			if _, err := conn.ExecContext(ctx, mssqlUseDatabaseSQL(database)); err != nil {
+				return nil, err
+			}
+		}
+		rows, err = conn.QueryContext(ctx, `SELECT s.name + '.' + o.name, c.name
+FROM sys.objects o
+INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
+INNER JOIN sys.columns c ON c.object_id = o.object_id
+WHERE o.type IN ('U', 'V')
+ORDER BY s.name, o.name, c.column_id`)
+	case config.ProfileOracle:
+		rows, err = db.QueryContext(ctx, `SELECT TABLE_NAME, COLUMN_NAME FROM ALL_TAB_COLUMNS WHERE OWNER = :1 ORDER BY TABLE_NAME, COLUMN_ID`, database)
+	default:
+		return nil, fmt.Errorf("unsupported database type")
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var table, column string
+		if err := rows.Scan(&table, &column); err != nil {
+			return nil, err
+		}
+		columns[table] = append(columns[table], column)
+	}
+	return columns, rows.Err()
 }
 
 func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfile) ([]*SchemaNode, bool) {
@@ -616,6 +783,62 @@ func (v *View) drainLoadResults() {
 			return
 		}
 	}
+}
+
+func (v *View) runAliasParser() {
+	for request := range v.aliasRequests {
+		v.aliasResults <- aliasParseResult{
+			page:    request.page,
+			version: request.version,
+			aliases: parseSQLAliases(request.text),
+		}
+	}
+}
+
+func (v *View) scheduleAliasParse(page *QueryPage, text string) {
+	if page == nil {
+		return
+	}
+	page.Completion.aliasVersion++
+	request := aliasParseRequest{page: page, version: page.Completion.aliasVersion, text: text}
+	// Keep only the newest editor snapshot. Alias extraction is advisory and a
+	// stale intermediate document should never hold up the input frame.
+	select {
+	case <-v.aliasRequests:
+	default:
+	}
+	select {
+	case v.aliasRequests <- request:
+	default:
+	}
+}
+
+func (v *View) drainAliasResults() {
+	for {
+		select {
+		case result := <-v.aliasResults:
+			if result.page != nil && result.page.Completion.aliasVersion == result.version {
+				result.page.Completion.aliases = result.aliases
+				result.page.Completion.aliasApplied = result.version
+			}
+		default:
+			return
+		}
+	}
+}
+
+func (v *View) completionWorkPending() bool {
+	for _, page := range v.pages {
+		if page != nil && page.Completion.aliasApplied != page.Completion.aliasVersion {
+			return true
+		}
+	}
+	for _, catalog := range v.completionCatalogs {
+		if catalog != nil && catalog.loading {
+			return true
+		}
+	}
+	return false
 }
 
 func loadMSSQLTables(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
@@ -778,6 +1001,10 @@ func (v *View) newPage(title, sqlText string) *QueryPage {
 		Title: title,
 		Grid:  components.NewDataGrid(nil, nil),
 	}
+	page.Grid.OnCellCopy = func(string) {
+		v.setStatus("已复制字段结果")
+		page.Status = v.status
+	}
 	page.Editor = widget.Editor{SingleLine: false}
 	page.Editor.SetText(sqlText)
 	v.pages = append(v.pages, page)
@@ -862,9 +1089,13 @@ func (v *View) closePage(id string) {
 }
 
 func (v *View) exportResult() {
+	if v.exportRunning {
+		return
+	}
 	page := v.currentPage()
 	if len(page.Grid.Rows) == 0 {
 		v.setStatus("没有可导出的结果")
+		page.Status = v.status
 		return
 	}
 	format := v.ExportFormat.Current()
@@ -878,22 +1109,61 @@ func (v *View) exportResult() {
 	dir := filepath.Join(home, "Downloads")
 	_ = os.MkdirAll(dir, 0o700)
 	path := filepath.Join(dir, fmt.Sprintf("query_%d.%s", time.Now().Unix(), strings.ToLower(format)))
-	var err error
-	switch format {
-	case "CSV":
-		err = exportResultCSV(path, page)
-	case "XLS":
-		err = exportResultXLS(path, page)
-	case "XLSX":
-		err = exportResultXLSX(path, page)
-	default:
-		err = exportResultCSV(path, page)
+	exportPage := snapshotExportPage(page)
+	targetPage := page
+	v.exportRunning = true
+	v.setStatus("正在导出...")
+	page.Status = v.status
+	go func(page, target *QueryPage, format, path string) {
+		var err error
+		switch format {
+		case "CSV":
+			err = exportResultCSV(path, page)
+		case "XLS":
+			err = exportResultXLS(path, page)
+		case "XLSX":
+			err = exportResultXLSX(path, page)
+		default:
+			err = exportResultCSV(path, page)
+		}
+		v.exportResults <- exportCompletion{page: target, path: path, err: err}
+	}(exportPage, targetPage, format, path)
+}
+
+func (v *View) drainExportResults() {
+	for {
+		select {
+		case result := <-v.exportResults:
+			v.exportRunning = false
+			if result.err != nil {
+				v.setStatus("导出失败: " + result.err.Error())
+			} else {
+				v.setStatus("已导出: " + result.path)
+			}
+			if result.page != nil {
+				result.page.Status = v.status
+			}
+		default:
+			return
+		}
 	}
-	if err != nil {
-		v.setStatus("导出失败: " + err.Error())
-		return
+}
+
+func snapshotExportPage(page *QueryPage) *QueryPage {
+	snapshot := &QueryPage{Grid: components.NewDataGrid(nil, nil)}
+	if page == nil || page.Grid == nil {
+		return snapshot
 	}
-	v.setStatus("已导出: " + path)
+	snapshot.Grid.Columns = append([]components.Column(nil), page.Grid.Columns...)
+	snapshot.Grid.Rows = make([]components.Row, len(page.Grid.Rows))
+	for i, row := range page.Grid.Rows {
+		snapshot.Grid.Rows[i] = components.Row{
+			Cells:     append([]string(nil), row.Cells...),
+			BadgeKind: append([]components.BadgeKind(nil), row.BadgeKind...),
+			Selected:  row.Selected,
+		}
+	}
+	return snapshot
 }
 
 func exportResultXLSX(path string, page *QueryPage) error {
@@ -977,6 +1247,10 @@ func (v *View) syncDatabaseOptions() {
 	} else {
 		page.Database = ""
 	}
+	if p := v.selectedProfile(); p != nil && page.Database != "" {
+		catalog := v.completionCatalog(p, page.Database)
+		v.startCompletionColumnLoad(p, page.Database, catalog)
+	}
 }
 
 func containsString(list []string, s string) bool {
@@ -1002,8 +1276,26 @@ func (v *View) syncProfiles() {
 }
 
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	// A SelectBox is rendered in a local overlay, so it cannot observe a
+	// pointer press outside its own bounds. The page-level pass-through target
+	// closes the export menu whenever another control receives a press.
+	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+	event.Op(gtx.Ops, &v.dismissTag)
+	if v.ExportFormat.Open() {
+		for {
+			e, ok := gtx.Event(pointer.Filter{Target: &v.dismissTag, Kinds: pointer.Press})
+			if !ok {
+				break
+			}
+			if _, ok := e.(pointer.Event); ok {
+				v.ExportFormat.Close()
+			}
+		}
+	}
 	v.processButtons(gtx)
 	v.drainLoadResults()
+	v.drainExportResults()
+	v.drainAliasResults()
 	v.syncProfiles()
 	if v.confirmClose {
 		return gio.Stack{Alignment: gio.Center}.Layout(gtx,
@@ -1016,7 +1308,7 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		)
 	}
 	// 有异步加载任务时持续刷新，以便加载完成后立即显示结果并隐藏 loading。
-	if len(v.loading) > 0 {
+	if v.queryRunning || v.exportRunning || len(v.loading) > 0 || v.completionWorkPending() {
 		gtx.Execute(op.InvalidateCmd{At: time.Now().Add(100 * time.Millisecond)})
 	}
 	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
@@ -1376,17 +1668,26 @@ func schemaNodeColor(active bool) color.NRGBA {
 }
 
 func (v *View) layoutEditorAndResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	ratio := v.splitter.Value
+	v.splitterTotalH = float32(gtx.Constraints.Max.Y)
+	if v.splitterTotalH <= 0 {
+		v.splitterTotalH = 1
+	}
+	ratio := v.splitterValue
 	if ratio < 0.1 {
 		ratio = 0.1
 	}
 	if ratio > 0.9 {
 		ratio = 0.9
 	}
-	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-		gio.Flexed(ratio, func(gtx gio.Context) gio.Dimensions { return v.layoutEditor(gtx, th) }),
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSplitter(gtx, th) }),
-		gio.Flexed(1-ratio, func(gtx gio.Context) gio.Dimensions { return v.layoutResult(gtx, th) }),
+	return gio.Stack{}.Layout(gtx,
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+				gio.Flexed(ratio, func(gtx gio.Context) gio.Dimensions { return v.layoutEditor(gtx, th) }),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSplitter(gtx, th) }),
+				gio.Flexed(1-ratio, func(gtx gio.Context) gio.Dimensions { return v.layoutResult(gtx, th) }),
+			)
+		}),
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions { return v.layoutSplitterOverlay(gtx, th) }),
 	)
 }
 
@@ -1394,8 +1695,72 @@ func (v *View) layoutSplitter(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	gtx.Constraints.Min.Y = gtx.Dp(20)
 	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
 	return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
-		return v.splitter.Layout(gtx, gio.Vertical, unit.Dp(30))
+		return gio.Dimensions{Size: gtx.Constraints.Min}
 	})
+}
+
+func (v *View) layoutSplitterOverlay(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	lineY := v.splitterValue * v.splitterTotalH
+	// The overlay is only a hit target for the splitter itself. Keeping it
+	// full-size would sit above the editor and steal its text cursor/clicks.
+	half := gtx.Dp(15)
+	minY := int(lineY) - half
+	maxY := int(lineY) + half
+	if minY < 0 {
+		minY = 0
+	}
+	if maxY > gtx.Constraints.Max.Y {
+		maxY = gtx.Constraints.Max.Y
+	}
+	if maxY <= minY {
+		return gio.Dimensions{Size: gtx.Constraints.Max}
+	}
+
+	defer clip.Rect{Min: image.Pt(0, minY), Max: image.Pt(gtx.Constraints.Max.X, maxY)}.Push(gtx.Ops).Pop()
+	pointer.CursorRowResize.Add(gtx.Ops)
+	event.Op(gtx.Ops, &v.splitterTag)
+	v.splitterDrag.Add(gtx.Ops)
+
+	// 鼠标悬停跟踪。
+	for {
+		e, ok := gtx.Event(pointer.Filter{Target: &v.splitterTag, Kinds: pointer.Move})
+		if !ok {
+			break
+		}
+		if pe, ok := e.(pointer.Event); ok {
+			v.splitterHover = pe.Position.Y >= lineY-10 && pe.Position.Y <= lineY+10
+		}
+	}
+
+	for {
+		e, ok := v.splitterDrag.Update(gtx.Metric, gtx.Source, gesture.Vertical)
+		if !ok {
+			break
+		}
+		switch e.Kind {
+		case pointer.Press:
+			if e.Position.Y >= lineY-15 && e.Position.Y <= lineY+15 {
+				v.splitterActive = true
+				v.splitterStartValue = v.splitterValue
+				v.splitterStartY = e.Position.Y
+			}
+		case pointer.Drag:
+			if v.splitterActive {
+				delta := e.Position.Y - v.splitterStartY
+				v.splitterValue = v.splitterStartValue + delta/v.splitterTotalH
+				if v.splitterValue < 0.1 {
+					v.splitterValue = 0.1
+				}
+				if v.splitterValue > 0.9 {
+					v.splitterValue = 0.9
+				}
+			}
+		case pointer.Release, pointer.Cancel:
+			v.splitterActive = false
+		}
+	}
+
+	return gio.Dimensions{Size: gtx.Constraints.Max}
 }
 
 func (v *View) lineNumberText() string {
@@ -1410,7 +1775,242 @@ func (v *View) lineNumberText() string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+func (v *View) processCompletionKeys(gtx gio.Context, page *QueryPage) {
+	if page == nil {
+		return
+	}
+	state := &page.Completion
+	filters := []event.Filter{
+		key.Filter{Focus: &page.Editor, Name: key.NameSpace, Required: key.ModShortcut},
+	}
+	if state.visible {
+		filters = append(filters,
+			key.Filter{Focus: &page.Editor, Name: key.NameUpArrow},
+			key.Filter{Focus: &page.Editor, Name: key.NameDownArrow},
+			key.Filter{Focus: &page.Editor, Name: key.NameTab},
+			key.Filter{Focus: &page.Editor, Name: key.NameEnter},
+			key.Filter{Focus: &page.Editor, Name: key.NameReturn},
+			key.Filter{Focus: &page.Editor, Name: key.NameEscape},
+		)
+	}
+	for {
+		e, ok := gtx.Event(filters...)
+		if !ok {
+			return
+		}
+		ke, ok := e.(key.Event)
+		if !ok || ke.State != key.Press {
+			continue
+		}
+		switch ke.Name {
+		case key.NameUpArrow:
+			state.moveActive(-1)
+		case key.NameDownArrow:
+			state.moveActive(1)
+		case key.NameTab, key.NameEnter, key.NameReturn:
+			v.acceptCompletion(page, state.active)
+		case key.NameEscape:
+			state.visible = false
+			state.count = 0
+			state.suppressed = true
+			state.lastText = page.Editor.Text()
+			state.lastCaret, _ = page.Editor.Selection()
+		case key.NameSpace:
+			if ke.Modifiers.Contain(key.ModShortcut) {
+				state.manual = true
+				state.suppressed = false
+				state.visible = true
+			}
+		}
+	}
+}
+
+func (v *View) acceptCompletion(page *QueryPage, index int) {
+	if page == nil || index < 0 || index >= page.Completion.count {
+		return
+	}
+	state := &page.Completion
+	item := state.items[index]
+	caret, _ := page.Editor.Selection()
+	start := state.context.StartRune
+	if start < 0 || start > caret {
+		start = caret
+	}
+	page.Editor.SetCaret(start, caret)
+	page.Editor.Insert(item.Text)
+	if item.Kind == completionFunction && strings.HasSuffix(item.Text, "()") {
+		page.Editor.MoveCaret(-1, -1)
+	}
+	state.visible = false
+	state.count = 0
+	state.suppressed = true
+	state.lastText = page.Editor.Text()
+	state.lastCaret, _ = page.Editor.Selection()
+	v.scheduleAliasParse(page, state.lastText)
+}
+
+func completionKindText(kind completionKind) string {
+	switch kind {
+	case completionKeyword:
+		return "关键字"
+	case completionFunction:
+		return "函数"
+	case completionTableKind:
+		return "表"
+	case completionColumnKind:
+		return "字段"
+	default:
+		return ""
+	}
+}
+
+func (v *View) refreshCompletion(page *QueryPage) {
+	if page == nil {
+		return
+	}
+	text := page.Editor.Text()
+	caret, _ := page.Editor.Selection()
+	textChanged := text != page.Completion.lastText
+	if page.Completion.refresh(text, caret, v.currentCompletionCatalog(page)) && textChanged {
+		v.scheduleAliasParse(page, text)
+	}
+}
+
+func (v *View) layoutCompletionPopup(gtx gio.Context, th *theme.Theme, page *QueryPage) gio.Dimensions {
+	if page == nil || !page.Completion.visible || page.Completion.count == 0 {
+		return gio.Dimensions{}
+	}
+	state := &page.Completion
+	visibleRows := state.count - state.first
+	if visibleRows > completionPopupRows {
+		visibleRows = completionPopupRows
+	}
+	if visibleRows <= 0 {
+		return gio.Dimensions{}
+	}
+	for i := 0; i < visibleRows; i++ {
+		index := state.first + i
+		if state.clicks[index].Clicked(gtx) {
+			v.acceptCompletion(page, index)
+			return gio.Dimensions{}
+		}
+	}
+
+	caret := page.Editor.CaretCoords()
+	// Anchor the popup at the beginning of the identifier being completed,
+	// matching SSMS where the candidate list starts beneath the typed token.
+	x := int(caret.X) - completionPrefixWidth(gtx, state.context.Prefix)
+	if x < 0 {
+		x = 0
+	}
+	// CaretCoords is on the text baseline. Place the popup just below that
+	// baseline so it never covers the current SQL line.
+	y := int(caret.Y) + gtx.Dp(6)
+	if y < 0 {
+		y = 0
+	}
+	width := gtx.Dp(320)
+	if maxWidth := gtx.Constraints.Max.X - x - gtx.Dp(4); maxWidth < width {
+		width = maxWidth
+	}
+	if width < gtx.Dp(160) {
+		x = gtx.Constraints.Max.X - gtx.Dp(160) - gtx.Dp(4)
+		if x < 0 {
+			x = 0
+		}
+		width = gtx.Dp(320)
+		if available := gtx.Constraints.Max.X - x - gtx.Dp(4); available < width {
+			width = available
+		}
+	}
+	popupRowsHeight := gtx.Dp(unit.Dp(24 * visibleRows))
+	if y+popupRowsHeight > gtx.Constraints.Max.Y {
+		y = int(caret.Y) - popupRowsHeight - gtx.Dp(4)
+		if y < 0 {
+			y = 0
+		}
+	}
+	if width <= 0 {
+		return gio.Dimensions{}
+	}
+
+	popupGtx := gtx
+	popupGtx.Constraints.Min = image.Pt(width, 0)
+	height := gtx.Dp(unit.Dp(24*visibleRows + 4))
+	if available := gtx.Constraints.Max.Y - y; available < height {
+		height = available
+	}
+	popupGtx.Constraints.Max = image.Pt(width, height)
+	defer op.Offset(image.Pt(x, y)).Push(gtx.Ops).Pop()
+	components.Card(popupGtx, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+		var children [completionPopupRows]gio.FlexChild
+		for i := 0; i < visibleRows; i++ {
+			index := state.first + i
+			children[i] = gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				gtx.Constraints.Min.Y = gtx.Dp(24)
+				gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
+				bg := theme.ColorSurfaceContainerHigh
+				if index == state.active {
+					bg = theme.ColorSecondaryContainer
+				}
+				return state.clicks[index].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
+						return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+							item := state.items[index]
+							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+									label := material.Body1(th.Theme, item.Text)
+									label.Color = theme.ColorOnSurface
+									label.TextSize = unit.Sp(11.5)
+									label.MaxLines = 1
+									return label.Layout(gtx)
+								}),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+									detail := item.Detail
+									if detail == "" {
+										detail = completionKindText(item.Kind)
+									}
+									label := material.Body1(th.Theme, detail)
+									label.Color = theme.ColorOutline
+									label.TextSize = unit.Sp(10)
+									label.MaxLines = 1
+									return label.Layout(gtx)
+								}),
+							)
+						})
+					})
+				})
+			})
+		}
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children[:visibleRows]...)
+	})
+	return gio.Dimensions{}
+}
+
+func completionPrefixWidth(gtx gio.Context, prefix string) int {
+	if prefix == "" {
+		return 0
+	}
+	latin := gtx.Sp(unit.Sp(7.2))
+	wide := gtx.Sp(unit.Sp(12.5))
+	width := 0
+	for _, r := range prefix {
+		if r < 0x80 {
+			width += latin
+		} else {
+			width += wide
+		}
+	}
+	return width
+}
+
 func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	page := v.currentPage()
+	v.processCompletionKeys(gtx, page)
+	if !gtx.Focused(&page.Editor) {
+		page.Completion.visible = false
+		page.Completion.count = 0
+	}
 	return components.Card(gtx, color.NRGBA{R: 0x0D, G: 0x0C, B: 0x11, A: 0xFF}, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -1425,10 +2025,41 @@ func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			}),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 				return gio.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-					ed := material.Editor(th.Theme, &v.currentPage().Editor, "")
-					ed.TextSize = unit.Sp(12.5)
-					ed.Color = theme.ColorOnSurface
-					return ed.Layout(gtx)
+					return gio.Stack{}.Layout(gtx,
+						gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+							// An empty widget.Editor reports its natural width as one
+							// pixel. In a Stack that would shrink its hit area to 1x24,
+							// so give the editor the full available surface explicitly.
+							gtx.Constraints.Min = gtx.Constraints.Max
+							ed := material.Editor(th.Theme, &page.Editor, "")
+							ed.TextSize = unit.Sp(12.5)
+							ed.Color = theme.ColorOnSurface
+							return ed.Layout(gtx)
+						}),
+						gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+							v.refreshCompletion(page)
+							return v.layoutCompletionPopup(gtx, th, page)
+						}),
+						gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+							if !page.Completion.visible {
+								return gio.Dimensions{}
+							}
+							defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+							defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+							event.Op(gtx.Ops, &v.completionDismissTag)
+							for {
+								e, ok := gtx.Event(pointer.Filter{Target: &v.completionDismissTag, Kinds: pointer.Press})
+								if !ok {
+									break
+								}
+								if _, ok := e.(pointer.Event); ok {
+									page.Completion.visible = false
+									page.Completion.count = 0
+								}
+							}
+							return gio.Dimensions{Size: gtx.Constraints.Max}
+						}),
+					)
 				})
 			}),
 		)
@@ -1436,6 +2067,14 @@ func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 }
 
 func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	// 垂直 Flex 默认会按子内容的自然宽度计算横向尺寸。
+	// 结果工具栏内容较窄时，结果卡片会被压缩到左侧，剩余区域无法显示结果表格。
+	// 强制使用父容器的可用宽度，让结果窗口与编辑器保持同宽。
+	if gtx.Constraints.Max.X > 0 {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	}
+	page := v.currentPage()
+	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", len(page.Result.Rows))
 	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -1453,10 +2092,10 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 								return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 										text := "就绪"
-										if v.currentPage().Status != "" {
-											text = v.currentPage().Status
-										} else if v.lastDuration > 0 {
-											text = fmt.Sprintf("耗时: %d ms", v.lastDuration.Milliseconds())
+										if page.Status != "" {
+											text = page.Status
+										} else if page.Duration > 0 {
+											text = fmt.Sprintf("耗时: %d ms", page.Duration.Milliseconds())
 										}
 										lbl := material.Body1(th.Theme, text)
 										lbl.Color = theme.ColorOutline

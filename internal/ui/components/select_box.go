@@ -1,6 +1,8 @@
 package components
 
 import (
+	"gioui.org/io/event"
+	"gioui.org/io/pointer"
 	"gioui.org/op"
 	"image"
 
@@ -26,6 +28,7 @@ type SelectBox struct {
 	OnChange     func(index int)
 	open         bool
 	optionClicks []widget.Clickable
+	dismissTag   int
 }
 
 func NewSelectBox(options []string, icon string) *SelectBox {
@@ -42,7 +45,25 @@ func (s *SelectBox) Current() string {
 	return s.Options[s.Selected]
 }
 
+// Close closes the option popup. The owning view can call it when another
+// control receives focus or a pointer press occurs outside this SelectBox.
+func (s *SelectBox) Close() { s.open = false }
+
+// Open reports whether the option popup is currently visible.
+func (s *SelectBox) Open() bool { return s.open }
+
 func (s *SelectBox) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if s.open {
+		for {
+			e, ok := gtx.Event(pointer.Filter{Target: &s.dismissTag, Kinds: pointer.Press})
+			if !ok {
+				break
+			}
+			if _, ok := e.(pointer.Event); ok {
+				s.open = false
+			}
+		}
+	}
 	// 先处理下拉项点击，再处理主区域点击，避免同帧状态不一致。
 	s.ensureOptionClicks(len(s.Options))
 	for i := range s.Options {
@@ -140,6 +161,10 @@ func (s *SelectBox) layoutDropdownOverlay(gtx gio.Context, th *theme.Theme, offs
 	if !s.open {
 		return gio.Dimensions{}
 	}
+	// Register a pass-through full-area listener so a click elsewhere closes
+	// the menu without preventing the underlying button or editor from acting.
+	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+	event.Op(gtx.Ops, &s.dismissTag)
 	// 下拉列表宽度与主选择框保持一致。
 	if mainWidth > 0 {
 		gtx.Constraints.Min.X = mainWidth

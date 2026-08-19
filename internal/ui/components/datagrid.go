@@ -2,7 +2,18 @@ package components
 
 import (
 	"gioui.org/font"
+	"gioui.org/gesture"
+	"gioui.org/io/clipboard"
+	"gioui.org/io/event"
+	"gioui.org/io/key"
+	"gioui.org/io/pointer"
+	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
+	"image"
 	"image/color"
+	"io"
+	"strings"
 
 	gio "gioui.org/layout"
 	"gioui.org/unit"
@@ -32,16 +43,59 @@ type DataGrid struct {
 	Rows    []Row
 	// OnRowClick 设置后，表格行变为可点击行。
 	OnRowClick func(index int)
+	// OnCellCopy 在用户选中单元格并按 Ctrl+C 后回调。
+	OnCellCopy func(value string)
 
-	list      widget.List
-	rowClicks []widget.Clickable
+	list             widget.List
+	hScroll          widget.Scrollbar
+	hOffset          float32
+	contentW         int
+	viewportW        int
+	rowClicks        []widget.Clickable
+	cellGestures     [][]gesture.Click
+	gridTag          int
+	selectedRow      int
+	selectedCol      int
+	selectedWholeRow bool
+	headerTag        int
+	headerDrag       gesture.Drag
+	resizeCol        int
+	resizeStartX     float32
+	resizeStartW     unit.Dp
+}
+
+// centeredCell keeps the full grid-cell bounds while laying out its content
+// with unconstrained vertical minimums, then centers that content explicitly.
+// Gio labels otherwise honor the row's exact height constraint as their own
+// text box, which makes the glyphs appear top-aligned in compact rows.
+func centeredCell(gtx gio.Context, w gio.Widget) gio.Dimensions {
+	width, height := gtx.Constraints.Max.X, gtx.Constraints.Max.Y
+	childGtx := gtx
+	childGtx.Constraints.Min.X = 0
+	childGtx.Constraints.Min.Y = 0
+	macro := op.Record(gtx.Ops)
+	dims := w(childGtx)
+	call := macro.Stop()
+	y := (height - dims.Size.Y) / 2
+	if y < 0 {
+		y = 0
+	}
+	defer op.Offset(image.Pt(0, y)).Push(gtx.Ops).Pop()
+	call.Add(gtx.Ops)
+	return gio.Dimensions{
+		Size:     image.Pt(width, height),
+		Baseline: dims.Baseline + y,
+	}
 }
 
 func NewDataGrid(columns []Column, rows []Row) *DataGrid {
 	return &DataGrid{
-		Columns: columns,
-		Rows:    rows,
-		list:    widget.List{List: gio.List{Axis: gio.Vertical}},
+		Columns:     columns,
+		Rows:        rows,
+		list:        widget.List{List: gio.List{Axis: gio.Vertical}},
+		selectedRow: -1,
+		selectedCol: -1,
+		resizeCol:   -1,
 	}
 }
 
@@ -58,6 +112,8 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			}
 		}
 	}
+	event.Op(gtx.Ops, &g.gridTag)
+	g.processKeyboard(gtx)
 
 	listStyle := material.List(th.Theme, &g.list)
 	listStyle.AnchorStrategy = material.Overlay
@@ -65,36 +121,241 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	listStyle.Indicator.Color = theme.ColorPrimary
 	listStyle.Indicator.HoverColor = theme.ColorOnPrimaryContainer
 
-	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return g.layoutHeader(gtx, th) }),
+	g.viewportW = gtx.Constraints.Max.X
+	if g.viewportW < 1 {
+		g.viewportW = gtx.Constraints.Min.X
+	}
+	g.contentW = g.gridContentWidth(gtx)
+	if g.contentW < g.viewportW {
+		g.contentW = g.viewportW
+	}
+	if g.contentW <= g.viewportW {
+		g.hOffset = 0
+	}
+	maxOffset := float32(g.contentW - g.viewportW)
+	if g.hOffset > maxOffset {
+		g.hOffset = maxOffset
+	}
+	if g.hOffset < 0 {
+		g.hOffset = 0
+	}
+
+	start, end := float32(0), float32(1)
+	if g.contentW > g.viewportW {
+		start = g.hOffset / float32(g.contentW)
+		end = (g.hOffset + float32(g.viewportW)) / float32(g.contentW)
+		if end > 1 {
+			end = 1
+		}
+	}
+	hScrollStyle := material.Scrollbar(th.Theme, &g.hScroll)
+	hScrollStyle.Track.Color = theme.ColorSurfaceContainerHigh
+	hScrollStyle.Indicator.Color = theme.ColorPrimary
+	hScrollStyle.Indicator.HoverColor = theme.ColorOnPrimaryContainer
+	var hDistance float32
+	dims := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return g.layoutHorizontal(gtx, func(gtx gio.Context) gio.Dimensions {
+				return g.layoutHeader(gtx, th)
+			}, g.viewportW, g.contentW)
+		}),
 		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 			return listStyle.Layout(gtx, len(g.Rows), func(gtx gio.Context, index int) gio.Dimensions {
-				return g.layoutRow(gtx, th, index)
+				return g.layoutHorizontal(gtx, func(gtx gio.Context) gio.Dimensions {
+					return g.layoutRow(gtx, th, index)
+				}, g.viewportW, g.contentW)
 			})
 		}),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			if g.contentW <= g.viewportW {
+				return gio.Dimensions{}
+			}
+			dims := hScrollStyle.Layout(gtx, gio.Horizontal, start, end)
+			hDistance = g.hScroll.ScrollDistance()
+			return dims
+		}),
 	)
+	if hDistance != 0 {
+		g.hOffset += hDistance * float32(g.contentW)
+		if g.hOffset < 0 {
+			g.hOffset = 0
+		}
+		if g.hOffset > maxOffset {
+			g.hOffset = maxOffset
+		}
+	}
+	return dims
 }
 
 func (g *DataGrid) layoutHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
 		return gio.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-				return g.layoutCells(gtx, th, func(gtx gio.Context, i int) gio.Dimensions {
-					lbl := material.Body1(th.Theme, g.Columns[i].Title)
-					lbl.Color = theme.ColorOnSurfaceVariant
-					lbl.TextSize = unit.Sp(11)
-					lbl.Font.Weight = font.SemiBold
-					lbl.MaxLines = 1
-					return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, lbl.Layout)
-				})
+			g.processHeaderResize(gtx)
+			// 不能用 gio.Center 包裹整行，否则 Flex 列会按自然宽度布局，
+			// 结果集的弹性列会被压成 0，只剩固定的序号列可见。
+			if gtx.Constraints.Max.X > 0 {
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			}
+			return g.layoutCells(gtx, th, func(gtx gio.Context, i int) gio.Dimensions {
+				lbl := material.Body1(th.Theme, g.Columns[i].Title)
+				lbl.Color = theme.ColorOnSurfaceVariant
+				lbl.TextSize = unit.Sp(11)
+				lbl.Font.Weight = font.SemiBold
+				lbl.MaxLines = 1
+				return g.gridCell(gtx, i, gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, lbl.Layout))
 			})
 		})
 	})
 }
 
+func (g *DataGrid) processHeaderResize(gtx gio.Context) {
+	for {
+		e, ok := g.headerDrag.Update(gtx.Metric, gtx.Source, gesture.Horizontal)
+		if !ok {
+			break
+		}
+		switch e.Kind {
+		case pointer.Press:
+			col, ok := g.boundaryAt(gtx, e.Position.X)
+			if ok {
+				g.resizeCol = col
+				g.resizeStartX = e.Position.X
+				g.resizeStartW = g.Columns[col].Width
+				if g.resizeStartW <= 0 {
+					g.resizeStartW = unit.Dp(140)
+				}
+			}
+		case pointer.Drag:
+			if g.resizeCol >= 0 && g.resizeCol < len(g.Columns) {
+				width := float32(gtx.Dp(g.resizeStartW)) + e.Position.X - g.resizeStartX
+				minWidth := float32(gtx.Dp(56))
+				if width < minWidth {
+					width = minWidth
+				}
+				g.Columns[g.resizeCol].Width = unit.Dp(width / gtx.Metric.PxPerDp)
+				g.Columns[g.resizeCol].Flex = 0
+			}
+		case pointer.Release, pointer.Cancel:
+			g.resizeCol = -1
+		}
+	}
+	event.Op(gtx.Ops, &g.headerTag)
+	g.headerDrag.Add(gtx.Ops)
+	if g.resizeCol >= 0 {
+		pointer.CursorEastWestResize.Add(gtx.Ops)
+	}
+}
+
+func (g *DataGrid) boundaryAt(gtx gio.Context, x float32) (int, bool) {
+	widths := g.columnPixelWidths(gtx)
+	position := float32(0)
+	for i, width := range widths[:len(widths)-1] {
+		position += float32(width)
+		if x >= position-6 && x <= position+6 {
+			return i, true
+		}
+	}
+	return -1, false
+}
+
+func (g *DataGrid) processKeyboard(gtx gio.Context) {
+	for {
+		e, ok := gtx.Event(
+			key.FocusFilter{Target: &g.gridTag},
+			key.Filter{Focus: &g.gridTag, Name: "C", Required: key.ModShortcut},
+		)
+		if !ok {
+			break
+		}
+		ke, ok := e.(key.Event)
+		if !ok || ke.State != key.Press || g.selectedRow < 0 || g.selectedCol < 0 || g.selectedRow >= len(g.Rows) {
+			continue
+		}
+		if ke.Modifiers.Contain(key.ModShortcut) && ke.Name == "C" {
+			value := copySelectionText(g.Rows[g.selectedRow], g.selectedCol, g.selectedWholeRow)
+			gtx.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(value))})
+			if g.OnCellCopy != nil {
+				g.OnCellCopy(value)
+			}
+		}
+	}
+}
+
+func copySelectionText(row Row, col int, wholeRow bool) string {
+	if wholeRow {
+		return strings.Join(row.Cells, " ")
+	}
+	return row.Cell(col)
+}
+
+func (g *DataGrid) layoutHorizontal(gtx gio.Context, w gio.Widget, viewportWidth, contentWidth int) gio.Dimensions {
+	if viewportWidth <= 0 || contentWidth <= 0 {
+		return w(gtx)
+	}
+	childGtx := gtx
+	childGtx.Constraints.Min.X = contentWidth
+	childGtx.Constraints.Max.X = contentWidth
+	macro := op.Record(gtx.Ops)
+	dims := w(childGtx)
+	call := macro.Stop()
+	defer clip.Rect{Max: image.Pt(viewportWidth, dims.Size.Y)}.Push(gtx.Ops).Pop()
+	defer op.Offset(image.Pt(-int(g.hOffset), 0)).Push(gtx.Ops).Pop()
+	call.Add(gtx.Ops)
+	return gio.Dimensions{Size: image.Pt(viewportWidth, dims.Size.Y), Baseline: dims.Baseline}
+}
+
+func (g *DataGrid) gridContentWidth(gtx gio.Context) int {
+	width := 0
+	hasFlex := false
+	for _, col := range g.Columns {
+		if col.Width > 0 {
+			width += gtx.Dp(col.Width)
+			continue
+		}
+		if col.Flex > 0 {
+			hasFlex = true
+			// Flex columns need a real minimum width. Without this, a wide
+			// result set (for example SELECT *) compresses every field into
+			// the row-number column's remaining pixels.
+			width += gtx.Dp(unit.Dp(140))
+		}
+	}
+	if hasFlex && width == 0 {
+		return gtx.Constraints.Max.X
+	}
+	if width == 0 {
+		return gtx.Constraints.Max.X
+	}
+	return width
+}
+
+func (g *DataGrid) columnPixelWidths(gtx gio.Context) []int {
+	widths := make([]int, len(g.Columns))
+	totalFixed := 0
+	totalFlex := float32(0)
+	for i, col := range g.Columns {
+		if col.Width > 0 {
+			widths[i] = gtx.Dp(col.Width)
+			totalFixed += widths[i]
+		} else if col.Flex > 0 {
+			totalFlex += col.Flex
+		}
+	}
+	remaining := g.contentW - totalFixed
+	if remaining < 0 {
+		remaining = 0
+	}
+	for i, col := range g.Columns {
+		if col.Width <= 0 && col.Flex > 0 && totalFlex > 0 {
+			widths[i] = int(float32(remaining) * col.Flex / totalFlex)
+		}
+	}
+	return widths
+}
+
 func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, index int) gio.Dimensions {
 	row := g.Rows[index]
-	gtx.Constraints.Min.Y = gtx.Dp(34)
+	gtx.Constraints.Min.Y = gtx.Dp(28)
 	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
 
 	bg := theme.ColorSurfaceContainer
@@ -103,22 +364,38 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, index int) gio.Di
 	}
 
 	rowWidget := func(gtx gio.Context) gio.Dimensions {
+		if g.OnRowClick == nil {
+			g.ensureCellGestures(len(g.Rows), len(g.Columns))
+		}
 		return Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
-			return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-				return g.layoutCells(gtx, th, func(gtx gio.Context, i int) gio.Dimensions {
-					return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						if len(row.BadgeKind) > i && row.BadgeKind[i] != BadgeNone {
-							return gio.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-								return (Badge{Text: row.Cell(i), Kind: row.BadgeKind[i]}).Layout(gtx, th)
-							})
-						}
-						lbl := material.Body1(th.Theme, row.Cell(i))
-						lbl.Color = theme.ColorOnSurface
-						lbl.TextSize = unit.Sp(11.5)
-						lbl.MaxLines = 1
-						return lbl.Layout(gtx)
+			// 与表头保持同一横向约束，让每个结果列参与剩余空间分配。
+			if gtx.Constraints.Max.X > 0 {
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			}
+			return g.layoutCells(gtx, th, func(gtx gio.Context, i int) gio.Dimensions {
+				if g.OnRowClick == nil {
+					g.processCellGesture(gtx, index, i)
+				}
+				cell := func(gtx gio.Context) gio.Dimensions {
+					return centeredCell(gtx, func(gtx gio.Context) gio.Dimensions {
+						return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+							if len(row.BadgeKind) > i && row.BadgeKind[i] != BadgeNone {
+								return gio.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+									return (Badge{Text: row.Cell(i), Kind: row.BadgeKind[i]}).Layout(gtx, th)
+								})
+							}
+							lbl := material.Body1(th.Theme, row.Cell(i))
+							lbl.Color = theme.ColorOnSurface
+							lbl.TextSize = unit.Sp(11.5)
+							lbl.MaxLines = 1
+							return lbl.Layout(gtx)
+						})
 					})
-				})
+				}
+				if g.selectedRow == index && (g.selectedWholeRow || g.selectedCol == i) {
+					return g.gridCell(gtx, i, Background(gtx, color.NRGBA{R: 0xD0, G: 0xBC, B: 0xFF, A: 0x38}, cell))
+				}
+				return g.gridCell(gtx, i, cell(gtx))
 			})
 		})
 	}
@@ -128,6 +405,27 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, index int) gio.Di
 	}
 	g.ensureRowClicks(len(g.Rows))
 	return g.rowClicks[index].Layout(gtx, rowWidget)
+}
+
+// gridCell adds the restrained separators used by SSMS-style result grids.
+// The content is already laid out before the lines are painted, so the lines
+// never affect column sizing or text alignment.
+func (g *DataGrid) gridCell(gtx gio.Context, column int, dims gio.Dimensions) gio.Dimensions {
+	line := theme.ColorOutlineVariant
+	line.A = 0x58
+	if column < len(g.Columns)-1 && dims.Size.X > 0 {
+		paint.FillShape(gtx.Ops, line, clip.Rect{
+			Min: image.Pt(dims.Size.X-1, 0),
+			Max: image.Pt(dims.Size.X, dims.Size.Y),
+		}.Op())
+	}
+	if dims.Size.Y > 0 {
+		paint.FillShape(gtx.Ops, line, clip.Rect{
+			Min: image.Pt(0, dims.Size.Y-1),
+			Max: image.Pt(dims.Size.X, dims.Size.Y),
+		}.Op())
+	}
+	return dims
 }
 
 // ScrollTo 将指定行滚动到可视区域顶部。
@@ -148,16 +446,59 @@ func (g *DataGrid) ensureRowClicks(n int) {
 	g.rowClicks = append(g.rowClicks, make([]widget.Clickable, n-len(g.rowClicks))...)
 }
 
+func (g *DataGrid) ensureCellGestures(rows, cols int) {
+	if rows < 0 {
+		rows = 0
+	}
+	if cols < 0 {
+		cols = 0
+	}
+	if len(g.cellGestures) < rows {
+		g.cellGestures = append(g.cellGestures, make([][]gesture.Click, rows-len(g.cellGestures))...)
+	}
+	for i := 0; i < rows; i++ {
+		if len(g.cellGestures[i]) < cols {
+			g.cellGestures[i] = append(g.cellGestures[i], make([]gesture.Click, cols-len(g.cellGestures[i]))...)
+		}
+	}
+}
+
+func (g *DataGrid) processCellGesture(gtx gio.Context, row, col int) {
+	if row < 0 || row >= len(g.cellGestures) || col < 0 || col >= len(g.cellGestures[row]) {
+		return
+	}
+	click := &g.cellGestures[row][col]
+	// Each cell owns its input area. This keeps selection correct when the
+	// result grid is horizontally scrolled, without manual offset conversion.
+	defer clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, gtx.Constraints.Max.Y)}.Push(gtx.Ops).Pop()
+	event.Op(gtx.Ops, click)
+	for {
+		e, ok := click.Update(gtx.Source)
+		if !ok {
+			break
+		}
+		if e.Kind != gesture.KindPress && e.Kind != gesture.KindClick {
+			continue
+		}
+		g.selectedRow = row
+		g.selectedCol = col
+		g.selectedWholeRow = col == 0 && e.NumClicks >= 2
+		gtx.Execute(key.FocusCmd{Tag: &g.gridTag})
+	}
+}
+
 func (g *DataGrid) layoutCells(gtx gio.Context, th *theme.Theme, cell func(gio.Context, int) gio.Dimensions) gio.Dimensions {
 	children := make([]gio.FlexChild, 0, len(g.Columns))
 	for i, col := range g.Columns {
 		idx := i
+		widthDp := col.Width
 		cellWidget := func(gtx gio.Context) gio.Dimensions { return cell(gtx, idx) }
 		if col.Flex > 0 {
 			children = append(children, gio.Flexed(col.Flex, cellWidget))
 		} else {
 			children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				width := gtx.Dp(col.Width)
+				// widthDp 必须在循环体内复制，避免闭包捕获最后一个列定义。
+				width := gtx.Dp(widthDp)
 				if width > 0 {
 					gtx.Constraints.Min.X = width
 					gtx.Constraints.Max.X = gtx.Constraints.Min.X

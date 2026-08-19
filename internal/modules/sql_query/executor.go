@@ -73,32 +73,159 @@ func (t *QueryTab) Execute(ctx context.Context, query string) (ResultSet, error)
 		return ResultSet{}, err
 	}
 	defer rows.Close()
+	return readSQLResult(rows)
+}
 
-	cols, err := rows.ColumnTypes()
-	if err != nil {
-		return ResultSet{}, err
-	}
-	rs := ResultSet{Columns: make([]ResultColumn, len(cols))}
-	for i, c := range cols {
-		rs.Columns[i] = ResultColumn{Name: c.Name(), Type: c.DatabaseTypeName()}
+// readSQLResult reads the first tabular result returned by database/sql.
+// Some drivers emit an empty result set before the actual SELECT (for example
+// after a session/database command), and some populate metadata only after
+// the first Next call. Both cases must be handled before creating scan targets.
+func readSQLResult(rows *sql.Rows) (ResultSet, error) {
+	var sawRowsWithoutColumns bool
+	var emptyResult *ResultSet
+
+	for {
+		names, err := rows.Columns()
+		if err != nil {
+			return ResultSet{}, err
+		}
+		types, _ := rows.ColumnTypes()
+		columnCount := maxInt(len(names), len(types))
+
+		// Metadata can be lazy. If it is currently empty, advance once and
+		// re-read it while the cursor is positioned on the first row.
+		if columnCount == 0 {
+			if !rows.Next() {
+				if err := rows.Err(); err != nil {
+					return ResultSet{}, err
+				}
+				if !rows.NextResultSet() {
+					break
+				}
+				continue
+			}
+			sawRowsWithoutColumns = true
+			names, _ = rows.Columns()
+			types, _ = rows.ColumnTypes()
+			columnCount = maxInt(len(names), len(types))
+			if columnCount == 0 {
+				return ResultSet{}, fmt.Errorf("数据库驱动返回了行数据，但没有返回查询列信息")
+			}
+			rs := makeResultSetColumns(names, types, columnCount)
+			if err := appendCurrentRow(rows, &rs, columnCount); err != nil {
+				return ResultSet{}, err
+			}
+			if err := appendRemainingRows(rows, &rs, columnCount); err != nil {
+				return ResultSet{}, err
+			}
+			return normalizeResultSet(rs), nil
+		}
+
+		rs := makeResultSetColumns(names, types, columnCount)
+		if err := appendRemainingRows(rows, &rs, columnCount); err != nil {
+			return ResultSet{}, err
+		}
+		rs = normalizeResultSet(rs)
+		if len(rs.Rows) > 0 {
+			return rs, nil
+		}
+
+		// SQL Server batches and stored procedures may emit a tabular but
+		// empty result before the actual SELECT. Keep the latest empty table
+		// as a fallback, but continue until a result containing rows appears.
+		emptyResult = &rs
+		if !rows.NextResultSet() {
+			break
+		}
 	}
 
-	raw := make([]any, len(cols))
-	scan := make([]any, len(cols))
+	if emptyResult != nil {
+		return *emptyResult, nil
+	}
+	if sawRowsWithoutColumns {
+		return ResultSet{}, fmt.Errorf("数据库驱动返回了行数据，但没有返回查询列信息")
+	}
+	return ResultSet{}, nil
+}
+
+func makeResultSetColumns(names []string, types []*sql.ColumnType, n int) ResultSet {
+	rs := ResultSet{Columns: make([]ResultColumn, n)}
+	for i := 0; i < n; i++ {
+		if i < len(names) {
+			rs.Columns[i].Name = names[i]
+		}
+		if i < len(types) {
+			rs.Columns[i].Type = types[i].DatabaseTypeName()
+			if rs.Columns[i].Name == "" {
+				rs.Columns[i].Name = types[i].Name()
+			}
+		}
+		if rs.Columns[i].Name == "" {
+			rs.Columns[i].Name = fmt.Sprintf("列%d", i+1)
+		}
+	}
+	return rs
+}
+
+func appendCurrentRow(rows *sql.Rows, rs *ResultSet, n int) error {
+	raw := make([]any, n)
+	scan := make([]any, n)
 	for i := range raw {
 		scan[i] = &raw[i]
 	}
-	for rows.Next() {
-		if err := rows.Scan(scan...); err != nil {
-			return ResultSet{}, err
-		}
-		line := make([]string, len(cols))
-		for i, v := range raw {
-			line[i] = sqlValueString(v)
-		}
-		rs.Rows = append(rs.Rows, line)
+	if err := rows.Scan(scan...); err != nil {
+		return err
 	}
-	return rs, rows.Err()
+	line := make([]string, n)
+	for i, v := range raw {
+		line[i] = sqlValueString(v)
+	}
+	rs.Rows = append(rs.Rows, line)
+	return nil
+}
+
+func appendRemainingRows(rows *sql.Rows, rs *ResultSet, n int) error {
+	for rows.Next() {
+		if err := appendCurrentRow(rows, rs, n); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// normalizeResultSet guarantees that every row has exactly the same number of
+// cells as the column model, even when a driver returns incomplete metadata.
+func normalizeResultSet(rs ResultSet) ResultSet {
+	columnCount := len(rs.Columns)
+	for _, row := range rs.Rows {
+		columnCount = maxInt(columnCount, len(row))
+	}
+	if columnCount == 0 {
+		return rs
+	}
+	for len(rs.Columns) < columnCount {
+		rs.Columns = append(rs.Columns, ResultColumn{Name: fmt.Sprintf("列%d", len(rs.Columns)+1)})
+	}
+	for i := range rs.Columns {
+		if rs.Columns[i].Name == "" {
+			rs.Columns[i].Name = fmt.Sprintf("列%d", i+1)
+		}
+	}
+	for i := range rs.Rows {
+		if len(rs.Rows[i]) < columnCount {
+			rs.Rows[i] = append(rs.Rows[i], make([]string, columnCount-len(rs.Rows[i]))...)
+		} else if len(rs.Rows[i]) > columnCount {
+			rs.Rows[i] = rs.Rows[i][:columnCount]
+		}
+	}
+	return rs
 }
 
 // Cancel 毫秒级中止当前查询。

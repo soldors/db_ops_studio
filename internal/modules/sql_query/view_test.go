@@ -1,0 +1,135 @@
+package sql_query
+
+import (
+	"image"
+	"os"
+	"path/filepath"
+	"testing"
+
+	gio "gioui.org/layout"
+	"gioui.org/op"
+
+	"db_ops_studio/internal/ui/theme"
+)
+
+func TestDrainExportResultsUpdatesOriginalPage(t *testing.T) {
+	v := NewView()
+	page := v.currentPage()
+	page.Status = "正在导出..."
+	v.exportRunning = true
+	path := filepath.Join(t.TempDir(), "result.xlsx")
+	if err := os.WriteFile(path, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v.exportResults <- exportCompletion{page: page, path: path}
+	v.drainExportResults()
+
+	if v.exportRunning {
+		t.Fatal("exportRunning remains true after completion")
+	}
+	if page.Status != "已导出: "+path {
+		t.Fatalf("page status = %q, want completed export status", page.Status)
+	}
+}
+
+func TestLayoutResultFillsAvailableWidth(t *testing.T) {
+	v := NewView()
+	th := theme.New()
+	var ops op.Ops
+	gtx := gio.Context{
+		Ops:         &ops,
+		Constraints: gio.Exact(image.Pt(800, 300)),
+	}
+
+	dims := v.layoutResult(gtx, th)
+	if dims.Size.X != 800 {
+		t.Fatalf("result width = %d, want 800", dims.Size.X)
+	}
+}
+
+func TestLayoutEditorFillsAvailableSurface(t *testing.T) {
+	v := NewView()
+	th := theme.New()
+	var ops op.Ops
+	gtx := gio.Context{
+		Ops:         &ops,
+		Constraints: gio.Exact(image.Pt(800, 300)),
+	}
+
+	dims := v.layoutEditor(gtx, th)
+	if dims.Size != image.Pt(800, 300) {
+		t.Fatalf("editor size = %v, want (800,300)", dims.Size)
+	}
+}
+
+func TestApplyResultPreservesAllColumns(t *testing.T) {
+	v := NewView()
+	page := v.currentPage()
+	v.applyResult(page, ResultSet{
+		Columns: []ResultColumn{
+			{Name: "visit_id", Type: "INT"},
+			{Name: "visitor_name", Type: "VARCHAR"},
+		},
+		Rows: [][]string{{"1", "Alice"}},
+	})
+
+	if got := len(page.Grid.Columns); got != 3 {
+		t.Fatalf("grid columns = %d, want 3 including row number", got)
+	}
+	if got := len(page.Grid.Rows[0].Cells); got != 3 {
+		t.Fatalf("grid cells = %d, want 3 including row number", got)
+	}
+	if page.Grid.Rows[0].Cells[1] != "1" || page.Grid.Rows[0].Cells[2] != "Alice" {
+		t.Fatalf("unexpected row cells: %v", page.Grid.Rows[0].Cells)
+	}
+}
+
+func TestNormalizeResultSetAddsMissingColumnDescriptors(t *testing.T) {
+	rs := normalizeResultSet(ResultSet{
+		Columns: []ResultColumn{{Name: "visit_id", Type: "INT"}},
+		Rows:    [][]string{{"1", "Alice", "2026-08-19"}},
+	})
+
+	if got := len(rs.Columns); got != 3 {
+		t.Fatalf("columns = %d, want 3", got)
+	}
+	if rs.Columns[1].Name != "列2" || rs.Columns[2].Name != "列3" {
+		t.Fatalf("unexpected generated columns: %v", rs.Columns)
+	}
+	if got := len(rs.Rows[0]); got != 3 {
+		t.Fatalf("row cells = %d, want 3", got)
+	}
+}
+
+func TestNormalizeResultSetPadsShortRows(t *testing.T) {
+	rs := normalizeResultSet(ResultSet{
+		Columns: []ResultColumn{{Name: "id"}, {Name: "name"}},
+		Rows:    [][]string{{"1"}},
+	})
+
+	if got := len(rs.Rows[0]); got != 2 {
+		t.Fatalf("row cells = %d, want 2", got)
+	}
+	if rs.Rows[0][1] != "" {
+		t.Fatalf("padded cell = %q, want empty", rs.Rows[0][1])
+	}
+}
+
+func TestApplyResultUsesCleanTitleWithoutDatabaseType(t *testing.T) {
+	v := NewView()
+	page := v.currentPage()
+	v.applyResult(page, ResultSet{
+		Columns: []ResultColumn{{Name: "visitor_name"}},
+		Rows:    [][]string{{"Alice"}},
+	})
+
+	if got := page.Grid.Columns[1].Title; got != "visitor_name" {
+		t.Fatalf("column title = %q, want visitor_name", got)
+	}
+}
+
+func TestMSSQLUseDatabaseSQLQuotesClosingBracket(t *testing.T) {
+	if got := mssqlUseDatabaseSQL("sales]archive"); got != "USE [sales]]archive];" {
+		t.Fatalf("USE statement = %q", got)
+	}
+}
