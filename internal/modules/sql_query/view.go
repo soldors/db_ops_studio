@@ -93,24 +93,26 @@ type View struct {
 	ExportFormat *components.SelectBox
 	TabOverflow  *components.IconButton
 
-	tab                *QueryTab
-	schemaRoot         *SchemaNode
-	schemaRefresh      *components.IconButton
-	schemaCollapse     *components.IconButton
-	schemaSearch       components.TextField
-	treeClicks         map[string]*widget.Clickable
-	lastProfileName    string
-	refreshing         bool
-	queryRunning       bool
-	exportRunning      bool
-	queryCancel        context.CancelFunc
-	selectedTreePath   string
-	loading            map[string]bool
-	loadResults        chan func()
-	exportResults      chan exportCompletion
-	completionCatalogs map[string]*completionCatalog
-	aliasRequests      chan aliasParseRequest
-	aliasResults       chan aliasParseResult
+	tab                 *QueryTab
+	schemaRoot          *SchemaNode
+	schemaRefresh       *components.IconButton
+	schemaCollapse      *components.IconButton
+	schemaSearch        components.TextField
+	schemaSearchLast    string
+	schemaSearchLoading bool
+	treeClicks          map[string]*widget.Clickable
+	lastProfileName     string
+	refreshing          bool
+	queryRunning        bool
+	exportRunning       bool
+	queryCancel         context.CancelFunc
+	selectedTreePath    string
+	loading             map[string]bool
+	loadResults         chan func()
+	exportResults       chan exportCompletion
+	completionCatalogs  map[string]*completionCatalog
+	aliasRequests       chan aliasParseRequest
+	aliasResults        chan aliasParseResult
 
 	schemaDB              *sql.DB
 	schemaRows            []schemaRow
@@ -637,6 +639,79 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 			delete(v.loading, path)
 		}
 	}()
+}
+
+type schemaSearchUpdate struct {
+	node     *SchemaNode
+	children []*SchemaNode
+}
+
+// maybeStartGlobalSchemaSearch eagerly indexes unloaded branches in the
+// background when the user starts filtering. The UI remains responsive and
+// the existing tree renderer still decides which matching branches to show.
+func (v *View) maybeStartGlobalSchemaSearch() {
+	query := strings.TrimSpace(v.schemaSearch.Editor.Text())
+	if query == "" {
+		v.schemaSearchLast = ""
+		v.schemaSearchLoading = false
+		return
+	}
+	if query == v.schemaSearchLast {
+		return
+	}
+	v.schemaSearchLast = query
+	v.schemaSearchLoading = true
+	root := v.schemaRoot
+	profile := v.selectedProfile()
+	if root == nil || profile == nil {
+		v.schemaSearchLoading = false
+		return
+	}
+	profileCopy := *profile
+	go func(query string, root *SchemaNode, profile *config.ConnectionProfile) {
+		updates := make([]schemaSearchUpdate, 0, 64)
+		var walk func(*SchemaNode)
+		walk = func(node *SchemaNode) {
+			if node == nil {
+				return
+			}
+			if node.NodeType != "connection" && !node.Loaded &&
+				(node.NodeType == "database" || node.NodeType == "schema" ||
+					node.NodeType == "tables" || node.NodeType == "views" ||
+					node.NodeType == "functions" || node.NodeType == "procedures") {
+				children, ok := v.loadNodeChildrenData(node, profile)
+				if !ok {
+					return
+				}
+				updates = append(updates, schemaSearchUpdate{node: node, children: children})
+				for _, child := range children {
+					walk(child)
+				}
+				return
+			}
+			for _, child := range node.Children {
+				walk(child)
+			}
+		}
+		walk(root)
+		v.loadResults <- func() {
+			if v.schemaRoot == root && v.schemaSearchLast == query {
+				for _, update := range updates {
+					if update.node == nil {
+						continue
+					}
+					update.node.Children = update.children
+					update.node.Loaded = true
+					update.node.Expanded = true
+					update.node.Count = len(update.children)
+					v.registerCompletionEntities(profile, update.node, update.children)
+				}
+			}
+			if v.schemaSearchLast == query {
+				v.schemaSearchLoading = false
+			}
+		}
+	}(query, root, &profileCopy)
 }
 
 func completionCatalogKey(profile *config.ConnectionProfile, database string) string {
@@ -1493,7 +1568,7 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		)
 	}
 	// 有异步加载任务时持续刷新，以便加载完成后立即显示结果并隐藏 loading。
-	if v.queryRunning || v.exportRunning || len(v.loading) > 0 || v.completionWorkPending() {
+	if v.queryRunning || v.exportRunning || len(v.loading) > 0 || v.schemaSearchLoading || v.completionWorkPending() {
 		gtx.Execute(op.InvalidateCmd{At: time.Now().Add(100 * time.Millisecond)})
 	}
 	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
@@ -1754,6 +1829,7 @@ func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions
 				})
 			}),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+				v.maybeStartGlobalSchemaSearch()
 				v.schemaRows = v.flattenSchema(v.schemaRoot)
 				if len(v.schemaRows) == 0 {
 					return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
