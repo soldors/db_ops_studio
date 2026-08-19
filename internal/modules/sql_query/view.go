@@ -48,22 +48,16 @@ type schemaRow struct {
 }
 
 type QueryPage struct {
-	ID             string
-	Title          string
-	Editor         widget.Editor
-	Result         ResultSet
-	Status         string
-	Duration       time.Duration
-	Database       string
-	ShowMessage    bool
-	Grid           *components.DataGrid
-	Completion     completionState
-	AllRows        []components.Row
-	ResultTitle    string
-	ResultFilter   components.TextField
-	ResultSort     *components.SelectBox
-	ResultPageSize *components.SelectBox
-	ResultPage     int
+	ID          string
+	Title       string
+	Editor      widget.Editor
+	Result      ResultSet
+	Status      string
+	Duration    time.Duration
+	Database    string
+	ShowMessage bool
+	Grid        *components.DataGrid
+	Completion  completionState
 }
 
 type View struct {
@@ -128,9 +122,6 @@ type View struct {
 	statusSetAt          time.Time
 	lastDuration         time.Duration
 	Grid                 *components.DataGrid
-	resultRefresh        *components.IconButton
-	resultPrev           *components.IconButton
-	resultNext           *components.IconButton
 }
 
 type exportCompletion struct {
@@ -156,13 +147,10 @@ func NewView() *View {
 		CancelQuery: components.NewIconButton(icons.IconPause, "停止"),
 		Format:      components.NewIconButton(icons.IconSparkles, "美化 SQL"),
 
-		ResultTab:     components.NewChip("结果集 1 (1,024 行)", ""),
-		MessageTab:    components.NewChip("执行消息", ""),
-		ExportResult:  components.NewButton("导出", icons.IconExport, components.ButtonTonal),
-		ExportFormat:  components.NewSelectBox([]string{"CSV", "XLS", "XLSX"}, ""),
-		resultRefresh: components.NewIconButton(icons.IconRefresh, "刷新结果 (F5)"),
-		resultPrev:    components.NewIconButton(icons.IconChevronLeft, "上一页"),
-		resultNext:    components.NewIconButton(icons.IconChevronRight, "下一页"),
+		ResultTab:    components.NewChip("结果集 1 (1,024 行)", ""),
+		MessageTab:   components.NewChip("执行消息", ""),
+		ExportResult: components.NewButton("导出", icons.IconExport, components.ButtonTonal),
+		ExportFormat: components.NewSelectBox([]string{"CSV", "XLS", "XLSX"}, ""),
 	}
 	v.Instance.Highlight = true
 	v.QueryTab.Selected = true
@@ -176,9 +164,6 @@ func NewView() *View {
 	v.Execute.OnClick = v.runQuery
 	v.CancelQuery.OnClick = v.cancelQuery
 	v.Format.OnClick = v.formatSQL
-	v.resultRefresh.OnClick = v.runQuery
-	v.resultPrev.OnClick = func() { v.changeResultPage(-1) }
-	v.resultNext.OnClick = func() { v.changeResultPage(1) }
 	// Give the SQL editor the larger initial area; the result pane remains
 	// available below and can still be resized with the divider.
 	v.splitterValue = 0.55
@@ -456,17 +441,7 @@ func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 	}
 	page.Result = rs
 	page.Grid.Columns = cols
-	page.AllRows = rows
 	page.Grid.Rows = rows
-	page.ResultTitle = resultTitleFromSQL(page.Editor.Text())
-	page.ResultPage = 0
-	if page.ResultSort == nil {
-		page.ResultSort = components.NewSelectBox([]string{"默认排序"}, "")
-	}
-	page.ResultSort.Options = resultSortOptions(rs.Columns)
-	page.ResultSort.Selected = 0
-	page.ResultSort.OnChange = func(int) { page.ResultPage = 0 }
-	page.ResultPageSize.OnChange = func(int) { page.ResultPage = 0 }
 	page.ShowMessage = false
 	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", len(rs.Rows))
 	v.MessageTab.Selected = false
@@ -1008,18 +983,10 @@ func (v *View) currentPage() *QueryPage {
 
 func (v *View) newPage(title, sqlText string) *QueryPage {
 	page := &QueryPage{
-		ID:             fmt.Sprintf("page_%d", time.Now().UnixNano()),
-		Title:          title,
-		Grid:           components.NewDataGrid(nil, nil),
-		ResultTitle:    "结果集",
-		ResultFilter:   components.TextField{Placeholder: "筛选当前结果", PrefixIcon: icons.IconSearch, Width: unit.Dp(150)},
-		ResultSort:     components.NewSelectBox([]string{"默认排序"}, ""),
-		ResultPageSize: components.NewSelectBox([]string{"50", "100", "500", "全部"}, ""),
+		ID:    fmt.Sprintf("page_%d", time.Now().UnixNano()),
+		Title: title,
+		Grid:  components.NewDataGrid(nil, nil),
 	}
-	page.ResultSort.Width = unit.Dp(112)
-	page.ResultPageSize.Width = unit.Dp(66)
-	page.ResultSort.OnChange = func(int) { page.ResultPage = 0 }
-	page.ResultPageSize.OnChange = func(int) { page.ResultPage = 0 }
 	page.Grid.OnCellCopy = func(string) {
 		v.setStatus("已复制字段结果")
 		page.Status = v.status
@@ -1621,7 +1588,6 @@ func (v *View) openSchemaTable(node *SchemaNode) {
 	page := v.currentPage()
 	page.Editor.SetText("SELECT * FROM " + v.quoteObjectName(node.Name))
 	page.Editor.SetCaret(len([]rune(page.Editor.Text())), len([]rune(page.Editor.Text())))
-	page.ResultTitle = node.Name
 	v.setStatus("已生成查询: " + node.Name)
 	v.runQuery()
 }
@@ -2108,8 +2074,7 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	}
 	page := v.currentPage()
-	shown, total, pages := v.applyResultControls(page)
-	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", total)
+	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", len(page.Result.Rows))
 	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -2149,9 +2114,6 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 						)
 					})
 				})
-			}),
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return v.layoutResultToolbar(gtx, th, page, shown, total, pages)
 			}),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 				if v.currentPage().ShowMessage {

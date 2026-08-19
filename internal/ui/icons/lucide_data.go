@@ -7,12 +7,6 @@ var lucidePaths = map[string][]string{
 	IconChevronDown: {
 		"M 6 9 L 12 15 L 18 9",
 	},
-	IconChevronLeft: {
-		"M 15 18 L 9 12 L 15 6",
-	},
-	IconChevronRight: {
-		"M 9 18 L 15 12 L 9 6",
-	},
 	IconDatabase: {
 		"M 21 5 C 21 6.6569 16.9706 8 12 8 C 7.0294 8 3 6.6569 3 5 C 3 3.3431 7.0294 2 12 2 C 16.9706 2 21 3.3431 21 5 Z",
 		"M 3 5 L 3 19 C 3 20.66 7 22 12 22 C 17 22 21 20.66 21 19 L 21 5",
@@ -137,33 +131,31 @@ var lucidePaths = map[string][]string{
 
 // 图标命名常量。
 const (
-	IconChevronDown  = "chevron-down"
-	IconChevronLeft  = "chevron-left"
-	IconChevronRight = "chevron-right"
-	IconDatabase     = "database"
-	IconExport       = "export"
-	IconFile         = "file"
-	IconFolder       = "folder"
-	IconLogo         = "logo"
-	IconNavApi       = "nav-api"
-	IconNavOracle    = "nav-oracle"
-	IconNavQuery     = "nav-query"
-	IconNavSettings  = "nav-settings"
-	IconNavSsh       = "nav-ssh"
-	IconNavTrace     = "nav-trace"
-	IconNetwork      = "network"
-	IconPause        = "pause"
-	IconPlay         = "play"
-	IconPlus         = "plus"
-	IconRefresh      = "refresh"
-	IconSave         = "save"
-	IconSearch       = "search"
-	IconSend         = "send"
-	IconServer       = "server"
-	IconSlash        = "slash"
-	IconSparkles     = "sparkles"
-	IconTable        = "table"
-	IconTrash        = "trash"
-	IconX            = "x"
-	IconZap          = "zap"
+	IconChevronDown = "chevron-down"
+	IconDatabase    = "database"
+	IconExport      = "export"
+	IconFile        = "file"
+	IconFolder      = "folder"
+	IconLogo        = "logo"
+	IconNavApi      = "nav-api"
+	IconNavOracle   = "nav-oracle"
+	IconNavQuery    = "nav-query"
+	IconNavSettings = "nav-settings"
+	IconNavSsh      = "nav-ssh"
+	IconNavTrace    = "nav-trace"
+	IconNetwork     = "network"
+	IconPause       = "pause"
+	IconPlay        = "play"
+	IconPlus        = "plus"
+	IconRefresh     = "refresh"
+	IconSave        = "save"
+	IconSearch      = "search"
+	IconSend        = "send"
+	IconServer      = "server"
+	IconSlash       = "slash"
+	IconSparkles    = "sparkles"
+	IconTable       = "table"
+	IconTrash       = "trash"
+	IconX           = "x"
+	IconZap         = "zap"
 )
