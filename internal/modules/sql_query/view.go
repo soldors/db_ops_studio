@@ -48,16 +48,22 @@ type schemaRow struct {
 }
 
 type QueryPage struct {
-	ID          string
-	Title       string
-	Editor      widget.Editor
-	Result      ResultSet
-	Status      string
-	Duration    time.Duration
-	Database    string
-	ShowMessage bool
-	Grid        *components.DataGrid
-	Completion  completionState
+	ID             string
+	Title          string
+	Editor         widget.Editor
+	Result         ResultSet
+	Status         string
+	Duration       time.Duration
+	Database       string
+	ShowMessage    bool
+	Grid           *components.DataGrid
+	Completion     completionState
+	AllRows        []components.Row
+	ResultTitle    string
+	ResultFilter   components.TextField
+	ResultSort     *components.SelectBox
+	ResultPageSize *components.SelectBox
+	ResultPage     int
 }
 
 type View struct {
@@ -65,10 +71,9 @@ type View struct {
 	Schema      *components.SelectBox
 	QueryTab    *components.Chip
 	NewTab      *components.Chip
-	Execute     *components.Button
-	CancelQuery *components.Button
-	Plan        *components.Button
-	Format      *components.Button
+	Execute     *components.IconButton
+	CancelQuery *components.IconButton
+	Format      *components.IconButton
 
 	pages      []*QueryPage
 	pageChips  map[string]*components.Chip
@@ -87,6 +92,7 @@ type View struct {
 	tab                *QueryTab
 	schemaRoot         *SchemaNode
 	schemaRefresh      widget.Clickable
+	schemaSearch       components.TextField
 	treeClicks         map[string]*widget.Clickable
 	lastProfileName    string
 	refreshing         bool
@@ -122,6 +128,9 @@ type View struct {
 	statusSetAt          time.Time
 	lastDuration         time.Duration
 	Grid                 *components.DataGrid
+	resultRefresh        *components.IconButton
+	resultPrev           *components.IconButton
+	resultNext           *components.IconButton
 }
 
 type exportCompletion struct {
@@ -143,15 +152,17 @@ func NewView() *View {
 
 		closeCancel: components.NewButton("取消", "", components.ButtonTonal),
 		closeOK:     components.NewButton("确认关闭", icons.IconX, components.ButtonFilled),
-		Execute:     components.NewButton("执行 (F5)", icons.IconPlay, components.ButtonFilled),
-		CancelQuery: components.NewButton("停止", icons.IconPause, components.ButtonTonal),
-		Plan:        components.NewButton("解释计划", icons.IconZap, components.ButtonTonal),
-		Format:      components.NewButton("美化", icons.IconSparkles, components.ButtonTonal),
+		Execute:     components.NewIconButton(icons.IconPlay, "执行 (F5)"),
+		CancelQuery: components.NewIconButton(icons.IconPause, "停止"),
+		Format:      components.NewIconButton(icons.IconSparkles, "美化 SQL"),
 
-		ResultTab:    components.NewChip("结果集 1 (1,024 行)", ""),
-		MessageTab:   components.NewChip("执行消息", ""),
-		ExportResult: components.NewButton("导出", icons.IconExport, components.ButtonTonal),
-		ExportFormat: components.NewSelectBox([]string{"CSV", "XLS", "XLSX"}, ""),
+		ResultTab:     components.NewChip("结果集 1 (1,024 行)", ""),
+		MessageTab:    components.NewChip("执行消息", ""),
+		ExportResult:  components.NewButton("导出", icons.IconExport, components.ButtonTonal),
+		ExportFormat:  components.NewSelectBox([]string{"CSV", "XLS", "XLSX"}, ""),
+		resultRefresh: components.NewIconButton(icons.IconRefresh, "刷新结果 (F5)"),
+		resultPrev:    components.NewIconButton(icons.IconChevronLeft, "上一页"),
+		resultNext:    components.NewIconButton(icons.IconChevronRight, "下一页"),
 	}
 	v.Instance.Highlight = true
 	v.QueryTab.Selected = true
@@ -161,6 +172,13 @@ func NewView() *View {
 
 	v.newPage("Query1.sql", "")
 	v.NewTab.OnClick = v.addPage
+	v.schemaSearch = components.TextField{Placeholder: "筛选对象...", PrefixIcon: icons.IconSearch, Width: unit.Dp(166)}
+	v.Execute.OnClick = v.runQuery
+	v.CancelQuery.OnClick = v.cancelQuery
+	v.Format.OnClick = v.formatSQL
+	v.resultRefresh.OnClick = v.runQuery
+	v.resultPrev.OnClick = func() { v.changeResultPage(-1) }
+	v.resultNext.OnClick = func() { v.changeResultPage(1) }
 	// Give the SQL editor the larger initial area; the result pane remains
 	// available below and can still be resized with the divider.
 	v.splitterValue = 0.55
@@ -293,18 +311,6 @@ func (v *View) startRefresh() {
 }
 
 func (v *View) processButtons(gtx gio.Context) {
-	if v.Execute.Clicked().Clicked(gtx) {
-		v.runQuery()
-	}
-	if v.CancelQuery.Clicked().Clicked(gtx) {
-		v.cancelQuery()
-	}
-	if v.Plan.Clicked().Clicked(gtx) {
-		v.showPlan()
-	}
-	if v.Format.Clicked().Clicked(gtx) {
-		v.formatSQL()
-	}
 	if v.schemaRefresh.Clicked(gtx) {
 		v.startRefresh()
 	}
@@ -450,16 +456,21 @@ func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 	}
 	page.Result = rs
 	page.Grid.Columns = cols
+	page.AllRows = rows
 	page.Grid.Rows = rows
+	page.ResultTitle = resultTitleFromSQL(page.Editor.Text())
+	page.ResultPage = 0
+	if page.ResultSort == nil {
+		page.ResultSort = components.NewSelectBox([]string{"默认排序"}, "")
+	}
+	page.ResultSort.Options = resultSortOptions(rs.Columns)
+	page.ResultSort.Selected = 0
+	page.ResultSort.OnChange = func(int) { page.ResultPage = 0 }
+	page.ResultPageSize.OnChange = func(int) { page.ResultPage = 0 }
 	page.ShowMessage = false
 	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", len(rs.Rows))
 	v.MessageTab.Selected = false
 	v.ResultTab.Selected = true
-}
-
-func (v *View) showPlan() {
-	// 主流工具中“解释计划”通常不返回普通结果集；这里先给出提示。
-	v.setStatus("解释计划功能待接入 EXPLAIN / EXPLAIN PLAN")
 }
 
 func (v *View) formatSQL() {
@@ -855,7 +866,7 @@ func loadMSSQLTables(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*Sche
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		children = append(children, &SchemaNode{Name: name, Kind: SchemaTable})
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaTable, Payload: node.Payload, NodeType: "table"})
 	}
 	return children, rows.Err()
 }
@@ -874,7 +885,7 @@ func loadMSSQLViews(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*Schem
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		children = append(children, &SchemaNode{Name: name, Kind: SchemaView})
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaView, Payload: node.Payload, NodeType: "view"})
 	}
 	return children, rows.Err()
 }
@@ -891,7 +902,7 @@ func loadOracleTables(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*Sch
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		children = append(children, &SchemaNode{Name: name, Kind: SchemaTable})
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaTable, Payload: node.Payload, NodeType: "table"})
 	}
 	return children, rows.Err()
 }
@@ -908,7 +919,7 @@ func loadOracleViews(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*Sche
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		children = append(children, &SchemaNode{Name: name, Kind: SchemaView})
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaView, Payload: node.Payload, NodeType: "view"})
 	}
 	return children, rows.Err()
 }
@@ -997,10 +1008,18 @@ func (v *View) currentPage() *QueryPage {
 
 func (v *View) newPage(title, sqlText string) *QueryPage {
 	page := &QueryPage{
-		ID:    fmt.Sprintf("page_%d", time.Now().UnixNano()),
-		Title: title,
-		Grid:  components.NewDataGrid(nil, nil),
+		ID:             fmt.Sprintf("page_%d", time.Now().UnixNano()),
+		Title:          title,
+		Grid:           components.NewDataGrid(nil, nil),
+		ResultTitle:    "结果集",
+		ResultFilter:   components.TextField{Placeholder: "筛选当前结果", PrefixIcon: icons.IconSearch, Width: unit.Dp(150)},
+		ResultSort:     components.NewSelectBox([]string{"默认排序"}, ""),
+		ResultPageSize: components.NewSelectBox([]string{"50", "100", "500", "全部"}, ""),
 	}
+	page.ResultSort.Width = unit.Dp(112)
+	page.ResultPageSize.Width = unit.Dp(66)
+	page.ResultSort.OnChange = func(int) { page.ResultPage = 0 }
+	page.ResultPageSize.OnChange = func(int) { page.ResultPage = 0 }
 	page.Grid.OnCellCopy = func(string) {
 		v.setStatus("已复制字段结果")
 		page.Status = v.status
@@ -1366,7 +1385,7 @@ func (v *View) layoutPageTabs(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 }
 
 func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -1382,17 +1401,6 @@ func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutPageTabs(gtx, th) }),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.NewTab.Layout(gtx, th) }),
-			)
-		}),
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Execute.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.CancelQuery.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Plan.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Format.Layout(gtx, th) }),
 			)
 		}),
 	)
@@ -1440,6 +1448,11 @@ func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions
 							}),
 						)
 					})
+				})
+			}),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(8), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					return v.schemaSearch.Layout(gtx, th)
 				})
 			}),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
@@ -1529,26 +1542,7 @@ func (v *View) treeMaxWidth() int {
 }
 
 func (v *View) flattenSchema(root *SchemaNode) []schemaRow {
-	var rows []schemaRow
-	if root == nil {
-		return rows
-	}
-	var walk func(n *SchemaNode, depth int, path string)
-	walk = func(n *SchemaNode, depth int, path string) {
-		if n == nil {
-			return
-		}
-		for _, child := range n.Children {
-			child := child
-			childPath := path + "/" + child.Name
-			rows = append(rows, schemaRow{node: child, depth: depth, path: childPath})
-			if child.Kind == SchemaFolder && child.Expanded {
-				walk(child, depth+1, childPath)
-			}
-		}
-	}
-	walk(root, 0, "root")
-	return rows
+	return filterSchemaRows(root, v.schemaSearch.Editor.Text())
 }
 
 func (v *View) schemaChildren(gtx gio.Context, th *theme.Theme, node *SchemaNode, depth int, path string) []gio.FlexChild {
@@ -1604,14 +1598,49 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 		icon = icons.IconServer
 	}
 	click := v.treeClick(path)
-	if _, ok := click.Update(gtx); ok {
+	if cl, ok := click.Update(gtx); ok {
 		v.selectedTreePath = path
+		if cl.NumClicks >= 2 && (node.Kind == SchemaTable || node.Kind == SchemaView) {
+			v.openSchemaTable(node)
+		}
 	}
 	hovered := click.Hovered()
 	active := v.selectedTreePath == path || hovered
 	return click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 		return v.schemaNode(gtx, th, "", icon, node.Name, active, depth)
 	})
+}
+
+// openSchemaTable links the object browser to the active SQL page. Keeping the
+// action on the existing page preserves editor focus and makes the generated
+// statement immediately editable before or after execution.
+func (v *View) openSchemaTable(node *SchemaNode) {
+	if node == nil || (node.Kind != SchemaTable && node.Kind != SchemaView) {
+		return
+	}
+	page := v.currentPage()
+	page.Editor.SetText("SELECT * FROM " + v.quoteObjectName(node.Name))
+	page.Editor.SetCaret(len([]rune(page.Editor.Text())), len([]rune(page.Editor.Text())))
+	page.ResultTitle = node.Name
+	v.setStatus("已生成查询: " + node.Name)
+	v.runQuery()
+}
+
+func (v *View) quoteObjectName(name string) string {
+	p := v.selectedProfile()
+	parts := strings.Split(name, ".")
+	if len(parts) == 0 {
+		return name
+	}
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+		if p != nil && p.Type == config.ProfileOracle {
+			parts[i] = `"` + strings.ReplaceAll(parts[i], `"`, `""`) + `"`
+		} else {
+			parts[i] = "[" + strings.ReplaceAll(parts[i], "]", "]]") + "]"
+		}
+	}
+	return strings.Join(parts, ".")
 }
 
 func (v *View) treeClick(path string) *widget.Clickable {
@@ -2012,55 +2041,60 @@ func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		page.Completion.count = 0
 	}
 	return components.Card(gtx, color.NRGBA{R: 0x0D, G: 0x0C, B: 0x11, A: 0xFF}, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
-		return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
-					return gio.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						lbl := material.Body1(th.Theme, v.lineNumberText())
-						lbl.Color = theme.ColorOutline
-						lbl.TextSize = unit.Sp(12.5)
-						return lbl.Layout(gtx)
-					})
-				})
-			}),
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSQLToolbar(gtx, th) }),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-				return gio.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-					return gio.Stack{}.Layout(gtx,
-						gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-							// An empty widget.Editor reports its natural width as one
-							// pixel. In a Stack that would shrink its hit area to 1x24,
-							// so give the editor the full available surface explicitly.
-							gtx.Constraints.Min = gtx.Constraints.Max
-							ed := material.Editor(th.Theme, &page.Editor, "")
-							ed.TextSize = unit.Sp(12.5)
-							ed.Color = theme.ColorOnSurface
-							return ed.Layout(gtx)
-						}),
-						gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-							v.refreshCompletion(page)
-							return v.layoutCompletionPopup(gtx, th, page)
-						}),
-						gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-							if !page.Completion.visible {
-								return gio.Dimensions{}
-							}
-							defer pointer.PassOp{}.Push(gtx.Ops).Pop()
-							defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
-							event.Op(gtx.Ops, &v.completionDismissTag)
-							for {
-								e, ok := gtx.Event(pointer.Filter{Target: &v.completionDismissTag, Kinds: pointer.Press})
-								if !ok {
-									break
-								}
-								if _, ok := e.(pointer.Event); ok {
-									page.Completion.visible = false
-									page.Completion.count = 0
-								}
-							}
-							return gio.Dimensions{Size: gtx.Constraints.Max}
-						}),
-					)
-				})
+				return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
+							return gio.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+								lbl := material.Body1(th.Theme, v.lineNumberText())
+								lbl.Color = theme.ColorOutline
+								lbl.TextSize = unit.Sp(12.5)
+								return lbl.Layout(gtx)
+							})
+						})
+					}),
+					gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+						return gio.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+							return gio.Stack{}.Layout(gtx,
+								gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+									// An empty widget.Editor reports its natural width as one
+									// pixel. In a Stack that would shrink its hit area to 1x24,
+									// so give the editor the full available surface explicitly.
+									gtx.Constraints.Min = gtx.Constraints.Max
+									ed := material.Editor(th.Theme, &page.Editor, "")
+									ed.TextSize = unit.Sp(12.5)
+									ed.Color = theme.ColorOnSurface
+									return ed.Layout(gtx)
+								}),
+								gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+									v.refreshCompletion(page)
+									return v.layoutCompletionPopup(gtx, th, page)
+								}),
+								gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+									if !page.Completion.visible {
+										return gio.Dimensions{}
+									}
+									defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+									defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+									event.Op(gtx.Ops, &v.completionDismissTag)
+									for {
+										e, ok := gtx.Event(pointer.Filter{Target: &v.completionDismissTag, Kinds: pointer.Press})
+										if !ok {
+											break
+										}
+										if _, ok := e.(pointer.Event); ok {
+											page.Completion.visible = false
+											page.Completion.count = 0
+										}
+									}
+									return gio.Dimensions{Size: gtx.Constraints.Max}
+								}),
+							)
+						})
+					}),
+				)
 			}),
 		)
 	})
@@ -2074,7 +2108,8 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	}
 	page := v.currentPage()
-	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", len(page.Result.Rows))
+	shown, total, pages := v.applyResultControls(page)
+	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", total)
 	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -2114,6 +2149,9 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 						)
 					})
 				})
+			}),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return v.layoutResultToolbar(gtx, th, page, shown, total, pages)
 			}),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 				if v.currentPage().ShowMessage {

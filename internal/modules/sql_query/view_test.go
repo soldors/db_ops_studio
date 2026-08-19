@@ -133,3 +133,28 @@ func TestMSSQLUseDatabaseSQLQuotesClosingBracket(t *testing.T) {
 		t.Fatalf("USE statement = %q", got)
 	}
 }
+
+func TestFilterSchemaRowsKeepsMatchingAncestors(t *testing.T) {
+	root := NewSchemaTree()
+	db := &SchemaNode{Name: "Sales", Kind: SchemaFolder, Expanded: false, NodeType: "database"}
+	tables := &SchemaNode{Name: "表 (Tables)", Kind: SchemaFolder, Expanded: false, NodeType: "tables"}
+	tables.Children = []*SchemaNode{{Name: "dbo.Customers", Kind: SchemaTable, NodeType: "table"}}
+	db.Children = []*SchemaNode{tables}
+	root.Children = []*SchemaNode{db}
+
+	rows := filterSchemaRows(root, "customer")
+	if len(rows) != 3 {
+		t.Fatalf("filtered rows = %d, want table and two ancestors", len(rows))
+	}
+	if rows[0].node.Name != "Sales" || rows[1].node.Name != "表 (Tables)" || rows[2].node.Name != "dbo.Customers" {
+		t.Fatalf("unexpected filtered order: %s, %s, %s", rows[0].node.Name, rows[1].node.Name, rows[2].node.Name)
+	}
+}
+
+func TestQuoteObjectNameUsesDatabaseIdentifierRules(t *testing.T) {
+	v := NewView()
+	got := v.quoteObjectName("dbo.Order Details")
+	if got != "[dbo].[Order Details]" {
+		t.Fatalf("quoted object = %q", got)
+	}
+}
