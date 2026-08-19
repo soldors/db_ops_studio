@@ -18,10 +18,11 @@ import (
 // IconButton is a compact toolbar action. Hint is rendered as a small
 // non-interactive tooltip while the pointer is over the button.
 type IconButton struct {
-	click   widget.Clickable
-	Icon    string
-	Hint    string
-	OnClick func()
+	click    widget.Clickable
+	Icon     string
+	Hint     string
+	Disabled bool
+	OnClick  func()
 }
 
 func NewIconButton(icon, hint string) *IconButton {
@@ -31,10 +32,12 @@ func NewIconButton(icon, hint string) *IconButton {
 func (b *IconButton) Clicked() *widget.Clickable { return &b.click }
 
 func (b *IconButton) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	if b.click.Clicked(gtx) && b.OnClick != nil {
+	if !b.Disabled && b.click.Clicked(gtx) && b.OnClick != nil {
 		b.OnClick()
 	}
-	pointer.CursorPointer.Add(gtx.Ops)
+	if !b.Disabled {
+		pointer.CursorPointer.Add(gtx.Ops)
+	}
 	return gio.Stack{}.Layout(gtx,
 		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
 			return b.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
@@ -42,7 +45,10 @@ func (b *IconButton) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				gtx.Constraints.Max = gtx.Constraints.Min
 				bg := theme.ColorSurfaceContainerHighest
 				fg := theme.ColorOnSurfaceVariant
-				if b.click.Hovered() {
+				if b.Disabled {
+					bg = theme.ColorSurfaceContainerLow
+					fg = theme.ColorOutline
+				} else if b.click.Hovered() {
 					bg = color.NRGBA{R: 0xD0, G: 0xBC, B: 0xFF, A: 0x24}
 					fg = theme.ColorPrimary
 				}
@@ -54,7 +60,7 @@ func (b *IconButton) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			})
 		}),
 		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-			if !b.click.Hovered() || b.Hint == "" {
+			if b.Disabled || !b.click.Hovered() || b.Hint == "" {
 				return gio.Dimensions{}
 			}
 			defer pointer.PassOp{}.Push(gtx.Ops).Pop()

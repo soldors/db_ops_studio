@@ -18,11 +18,16 @@ const (
 
 // SchemaNode 是 Navicat 风格的折叠式对象树节点。
 type SchemaNode struct {
+	ID       string
 	Name     string
 	Kind     SchemaKind
 	Count    int
 	Loaded   bool
 	Expanded bool
+	Online   bool
+	Desc     string
+	Database string
+	Schema   string
 	// Payload 保存节点对应的数据库名 / Schema 名 / 对象类型。
 	Payload string
 	// NodeType: database / schema / tables / views。
@@ -33,7 +38,7 @@ type SchemaNode struct {
 // NewSchemaTree 创建空的对象浏览器根节点。
 func NewSchemaTree() *SchemaNode {
 	return &SchemaNode{
-		Name: "对象浏览器", Kind: SchemaFolder, Loaded: true, Expanded: true,
+		ID: "root", Name: "连接", Kind: SchemaFolder, Loaded: true, Expanded: true,
 	}
 }
 
@@ -67,4 +72,14 @@ func (n *SchemaNode) ensureFolder(prefix, baseName string) *SchemaNode {
 		}
 	}
 	return n.AddFolder(baseName, false)
+}
+
+func (n *SchemaNode) DatabaseOrPayload() string {
+	if n == nil {
+		return ""
+	}
+	if n.Database != "" {
+		return n.Database
+	}
+	return n.Payload
 }

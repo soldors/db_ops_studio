@@ -7,6 +7,10 @@ var lucidePaths = map[string][]string{
 	IconChevronDown: {
 		"M 6 9 L 12 15 L 18 9",
 	},
+	IconCollapse: {
+		"M 11 17 L 6 12 L 11 7",
+		"M 18 17 L 13 12 L 18 7",
+	},
 	IconDatabase: {
 		"M 21 5 C 21 6.6569 16.9706 8 12 8 C 7.0294 8 3 6.6569 3 5 C 3 3.3431 7.0294 2 12 2 C 16.9706 2 21 3.3431 21 5 Z",
 		"M 3 5 L 3 19 C 3 20.66 7 22 12 22 C 17 22 21 20.66 21 19 L 21 5",
@@ -107,6 +111,9 @@ var lucidePaths = map[string][]string{
 	IconSparkles: {
 		"M 12 3 L 10.088 8.813 C 9.8896 9.4163 9.4163 9.8896 8.813 10.088 L 3 12 L 8.813 13.912 C 9.4163 14.1104 9.8896 14.5837 10.088 15.187 L 12 21 L 13.912 15.187 C 14.1104 14.5837 14.5837 14.1104 15.187 13.912 L 21 12 L 15.187 10.088 C 14.5837 9.8896 14.1104 9.4163 13.912 8.813 L 12 3 Z",
 	},
+	IconStop: {
+		"M 6 6 L 18 6 L 18 18 L 6 18 Z",
+	},
 	IconTable: {
 		"M 3 3 L 21 3 L 21 21 L 3 21 Z",
 		"M 3 9 L 21 9",
@@ -132,6 +139,7 @@ var lucidePaths = map[string][]string{
 // 图标命名常量。
 const (
 	IconChevronDown = "chevron-down"
+	IconCollapse    = "collapse"
 	IconDatabase    = "database"
 	IconExport      = "export"
 	IconFile        = "file"
@@ -154,6 +162,7 @@ const (
 	IconServer      = "server"
 	IconSlash       = "slash"
 	IconSparkles    = "sparkles"
+	IconStop        = "stop"
 	IconTable       = "table"
 	IconTrash       = "trash"
 	IconX           = "x"

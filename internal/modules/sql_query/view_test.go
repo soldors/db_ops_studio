@@ -158,3 +158,26 @@ func TestQuoteObjectNameUsesDatabaseIdentifierRules(t *testing.T) {
 		t.Fatalf("quoted object = %q", got)
 	}
 }
+
+func TestNewViewUsesPrototypeEditorResultRatio(t *testing.T) {
+	v := NewView()
+	if v.splitterValue != 0.70 {
+		t.Fatalf("splitter ratio = %v, want 0.70", v.splitterValue)
+	}
+	if v.schemaWidth < 160 || v.schemaWidth > 480 {
+		t.Fatalf("schema width = %v, want within 160..480", v.schemaWidth)
+	}
+}
+
+func TestCategoryNodesPreserveDatabaseAndSchemaScope(t *testing.T) {
+	node := &SchemaNode{NodeType: "schema", Payload: "IcsHis6", Database: "IcsHis6", Schema: "dbo"}
+	children := categoryNodes(node)
+	if len(children) != 4 {
+		t.Fatalf("category count = %d, want 4", len(children))
+	}
+	for _, child := range children {
+		if child.Database != "IcsHis6" || child.Schema != "dbo" {
+			t.Fatalf("category scope = database %q schema %q", child.Database, child.Schema)
+		}
+	}
+}

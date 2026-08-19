@@ -47,9 +47,18 @@ type schemaRow struct {
 	path  string
 }
 
+type activeScope struct {
+	Connection string
+	Database   string
+	Schema     string
+	Table      string
+	ObjType    string
+}
+
 type QueryPage struct {
 	ID          string
 	Title       string
+	Connection  string
 	Editor      widget.Editor
 	Result      ResultSet
 	Status      string
@@ -82,10 +91,12 @@ type View struct {
 	MessageTab   *components.Chip
 	ExportResult *components.Button
 	ExportFormat *components.SelectBox
+	TabOverflow  *components.IconButton
 
 	tab                *QueryTab
 	schemaRoot         *SchemaNode
-	schemaRefresh      widget.Clickable
+	schemaRefresh      *components.IconButton
+	schemaCollapse     *components.IconButton
 	schemaSearch       components.TextField
 	treeClicks         map[string]*widget.Clickable
 	lastProfileName    string
@@ -101,27 +112,37 @@ type View struct {
 	aliasRequests      chan aliasParseRequest
 	aliasResults       chan aliasParseResult
 
-	schemaDB             *sql.DB
-	schemaRows           []schemaRow
-	schemaList           widget.List
-	schemaHList          widget.List
-	schemaHScroll        widget.Scrollbar
-	schemaHOffset        float32
-	schemaMaxWidth       int
-	splitterDrag         gesture.Drag
-	splitterValue        float32
-	splitterStartValue   float32
-	splitterStartY       float32
-	splitterTotalH       float32
-	splitterActive       bool
-	splitterHover        bool
-	splitterTag          int
-	dismissTag           int
-	completionDismissTag int
-	status               string
-	statusSetAt          time.Time
-	lastDuration         time.Duration
-	Grid                 *components.DataGrid
+	schemaDB              *sql.DB
+	schemaRows            []schemaRow
+	schemaList            widget.List
+	schemaHList           widget.List
+	schemaHScroll         widget.Scrollbar
+	schemaHOffset         float32
+	schemaMaxWidth        int
+	schemaWidth           float32
+	schemaSplitterDrag    gesture.Drag
+	schemaSplitterTag     int
+	schemaSplitterActive  bool
+	schemaSplitterStartX  float32
+	schemaSplitterStartW  float32
+	splitterDrag          gesture.Drag
+	splitterValue         float32
+	splitterStartValue    float32
+	splitterStartY        float32
+	splitterTotalH        float32
+	splitterActive        bool
+	splitterHover         bool
+	splitterTag           int
+	dismissTag            int
+	completionDismissTag  int
+	tabOverflowDismissTag int
+	tabOverflowOpen       bool
+	tabOverflowClicks     []widget.Clickable
+	activeScope           activeScope
+	status                string
+	statusSetAt           time.Time
+	lastDuration          time.Duration
+	Grid                  *components.DataGrid
 }
 
 type exportCompletion struct {
@@ -144,13 +165,14 @@ func NewView() *View {
 		closeCancel: components.NewButton("取消", "", components.ButtonTonal),
 		closeOK:     components.NewButton("确认关闭", icons.IconX, components.ButtonFilled),
 		Execute:     components.NewIconButton(icons.IconPlay, "执行 (F5)"),
-		CancelQuery: components.NewIconButton(icons.IconPause, "停止"),
+		CancelQuery: components.NewIconButton(icons.IconStop, "停止"),
 		Format:      components.NewIconButton(icons.IconSparkles, "美化 SQL"),
 
 		ResultTab:    components.NewChip("结果集 1 (1,024 行)", ""),
 		MessageTab:   components.NewChip("执行消息", ""),
 		ExportResult: components.NewButton("导出", icons.IconExport, components.ButtonTonal),
 		ExportFormat: components.NewSelectBox([]string{"CSV", "XLS", "XLSX"}, ""),
+		TabOverflow:  components.NewIconButton(icons.IconChevronDown, "显示所有查询标签"),
 	}
 	v.Instance.Highlight = true
 	v.QueryTab.Selected = true
@@ -160,22 +182,39 @@ func NewView() *View {
 
 	v.newPage("Query1.sql", "")
 	v.NewTab.OnClick = v.addPage
+	v.TabOverflow.OnClick = func() { v.tabOverflowOpen = !v.tabOverflowOpen }
 	v.schemaSearch = components.TextField{Placeholder: "筛选对象...", PrefixIcon: icons.IconSearch, Width: unit.Dp(166)}
+	v.schemaRefresh = components.NewIconButton(icons.IconRefresh, "刷新对象树")
+	v.schemaCollapse = components.NewIconButton(icons.IconCollapse, "折叠所有")
+	v.schemaRefresh.OnClick = v.startRefresh
+	v.schemaCollapse.OnClick = v.collapseSchema
 	v.Execute.OnClick = v.runQuery
 	v.CancelQuery.OnClick = v.cancelQuery
 	v.Format.OnClick = v.formatSQL
 	// Give the SQL editor the larger initial area; the result pane remains
 	// available below and can still be resized with the divider.
-	v.splitterValue = 0.55
+	v.splitterValue = 0.70
+	v.schemaWidth = 245
+	v.activeScope.Connection = v.Instance.Current()
 	v.Schema.OnChange = func(i int) {
 		if len(v.Schema.Options) > i {
 			page := v.currentPage()
 			page.Database = v.Schema.Options[i]
+			v.activeScope.Database = page.Database
 			page.Completion.visible = false
 			page.Completion.count = 0
 			if p := v.selectedProfile(); p != nil {
 				v.startCompletionColumnLoad(p, page.Database, v.completionCatalog(p, page.Database))
 			}
+		}
+	}
+	v.Instance.OnChange = func(i int) {
+		if i < len(v.Instance.Options) {
+			page := v.currentPage()
+			page.Connection = v.Instance.Options[i]
+			page.Database = ""
+			v.activeScope.Connection = page.Connection
+			v.loadSchema()
 		}
 	}
 	v.ResultTab.OnClick = func() { v.currentPage().ShowMessage = false }
@@ -266,6 +305,8 @@ func (v *View) startRefresh() {
 
 	go func() {
 		root := NewSchemaTree()
+		connection := v.connectionNode(p)
+		root.Children = append(root.Children, connection)
 		ok := false
 		driver, dsn, err := v.buildDSN(p)
 		if err == nil {
@@ -276,9 +317,9 @@ func (v *View) startRefresh() {
 				defer cancel()
 				switch p.Type {
 				case config.ProfileMSSQL:
-					err = loadMSSQLDatabaseList(ctx, db, root)
+					err = loadMSSQLDatabaseList(ctx, db, connection)
 				case config.ProfileOracle:
-					err = loadOracleSchemaList(ctx, db, root)
+					err = loadOracleSchemaList(ctx, db, connection)
 				}
 				ok = err == nil
 			}
@@ -296,15 +337,28 @@ func (v *View) startRefresh() {
 }
 
 func (v *View) processButtons(gtx gio.Context) {
-	if v.schemaRefresh.Clicked(gtx) {
-		v.startRefresh()
-	}
 	if v.closeCancel.Clicked().Clicked(gtx) {
 		v.confirmClose = false
 	}
 	if v.closeOK.Clicked().Clicked(gtx) {
 		v.confirmClosePage()
 	}
+}
+
+func (v *View) collapseSchema() {
+	var walk func(*SchemaNode)
+	walk = func(node *SchemaNode) {
+		if node == nil {
+			return
+		}
+		if node != v.schemaRoot {
+			node.Expanded = false
+		}
+		for _, child := range node.Children {
+			walk(child)
+		}
+	}
+	walk(v.schemaRoot)
 }
 
 func (v *View) applyDatabaseContext(sqlText string) string {
@@ -486,18 +540,32 @@ func (v *View) loadSchema() {
 	defer cancel()
 
 	root := NewSchemaTree()
+	connection := v.connectionNode(p)
+	root.Children = append(root.Children, connection)
 	switch p.Type {
 	case config.ProfileMSSQL:
-		if err := loadMSSQLDatabaseList(ctx, db, root); err != nil {
+		if err := loadMSSQLDatabaseList(ctx, db, connection); err != nil {
 			return
 		}
 	case config.ProfileOracle:
-		if err := loadOracleSchemaList(ctx, db, root); err != nil {
+		if err := loadOracleSchemaList(ctx, db, connection); err != nil {
 			return
 		}
 	}
 	v.schemaRoot = root
 	v.syncDatabaseOptions()
+}
+
+func (v *View) connectionNode(p *config.ConnectionProfile) *SchemaNode {
+	name := v.Instance.Current()
+	if p != nil && p.Name != "" {
+		name = p.Name
+	}
+	return &SchemaNode{
+		ID: fmt.Sprintf("connection:%s", name), Name: name, Kind: SchemaFolder,
+		Loaded: true, Expanded: true, Online: true, NodeType: "connection", Payload: name,
+		Desc: "在线",
+	}
 }
 
 // loadMSSQLDatabaseList 只加载服务器上的数据库列表，表/视图按需懒加载。
@@ -514,8 +582,10 @@ func loadMSSQLDatabaseList(ctx context.Context, db *sql.DB, root *SchemaNode) er
 		}
 		root.Children = append(root.Children, &SchemaNode{
 			Name: name, Kind: SchemaFolder, Loaded: false, NodeType: "database", Payload: name,
+			Database: name,
 		})
 	}
+	root.Count = len(root.Children)
 	return rows.Err()
 }
 
@@ -533,8 +603,10 @@ func loadOracleSchemaList(ctx context.Context, db *sql.DB, root *SchemaNode) err
 		}
 		root.Children = append(root.Children, &SchemaNode{
 			Name: name, Kind: SchemaFolder, Loaded: false, NodeType: "schema", Payload: name,
+			Schema: name,
 		})
 	}
+	root.Count = len(root.Children)
 	return rows.Err()
 }
 
@@ -556,6 +628,7 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 			if ok {
 				node.Children = children
 				node.Loaded = true
+				node.Count = len(children)
 				v.registerCompletionEntities(&profile, node, children)
 			} else {
 				node.Children = nil
@@ -698,16 +771,9 @@ func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfil
 	if node == nil || p == nil {
 		return nil, false
 	}
-	// 数据库/Schema 节点只创建下一级文件夹，不立即查表。
-	if node.NodeType == "database" || node.NodeType == "schema" {
-		return []*SchemaNode{
-			{Name: "表 (Tables)", Kind: SchemaFolder, Loaded: false, NodeType: "tables", Payload: node.Payload},
-			{Name: "视图 (Views)", Kind: SchemaFolder, Loaded: false, NodeType: "views", Payload: node.Payload},
-			{Name: "函数 (Functions)", Kind: SchemaFolder, Loaded: false, NodeType: "functions", Payload: node.Payload},
-			{Name: "存储过程 (Stored Procedures)", Kind: SchemaFolder, Loaded: false, NodeType: "procedures", Payload: node.Payload},
-		}, true
-	}
-	if node.NodeType != "tables" && node.NodeType != "views" && node.NodeType != "functions" && node.NodeType != "procedures" {
+	if node.NodeType != "database" && node.NodeType != "schema" &&
+		node.NodeType != "tables" && node.NodeType != "views" &&
+		node.NodeType != "functions" && node.NodeType != "procedures" {
 		return nil, false
 	}
 
@@ -733,6 +799,10 @@ func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfil
 	switch p.Type {
 	case config.ProfileMSSQL:
 		switch node.NodeType {
+		case "database":
+			children, err = loadMSSQLSchemas(ctx, db, node)
+		case "schema":
+			children = categoryNodes(node)
 		case "tables":
 			children, err = loadMSSQLTables(ctx, db, node)
 		case "views":
@@ -744,6 +814,8 @@ func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfil
 		}
 	case config.ProfileOracle:
 		switch node.NodeType {
+		case "schema":
+			children = categoryNodes(node)
 		case "tables":
 			children, err = loadOracleTables(ctx, db, node)
 		case "views":
@@ -830,8 +902,18 @@ func (v *View) completionWorkPending() bool {
 func loadMSSQLTables(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 64)
 	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
-	query := fmt.Sprintf(`SELECT s.name + '.' + t.name FROM %s.sys.tables t INNER JOIN %s.sys.schemas s ON s.schema_id = t.schema_id ORDER BY t.name`, quoted, quoted)
-	rows, err := db.QueryContext(ctx, query)
+	query := fmt.Sprintf(`SELECT s.name + '.' + t.name FROM %s.sys.tables t INNER JOIN %s.sys.schemas s ON s.schema_id = t.schema_id`, quoted, quoted)
+	if node.Schema != "" {
+		query += ` WHERE s.name = @p1`
+	}
+	query += ` ORDER BY t.name`
+	var rows *sql.Rows
+	var err error
+	if node.Schema != "" {
+		rows, err = db.QueryContext(ctx, query, node.Schema)
+	} else {
+		rows, err = db.QueryContext(ctx, query)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -841,7 +923,50 @@ func loadMSSQLTables(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*Sche
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		children = append(children, &SchemaNode{Name: name, Kind: SchemaTable, Payload: node.Payload, NodeType: "table"})
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaTable, Payload: node.Payload, NodeType: "table", Database: node.DatabaseOrPayload(), Schema: node.Schema})
+	}
+	return children, rows.Err()
+}
+
+func categoryNodes(node *SchemaNode) []*SchemaNode {
+	database, schema := node.Database, node.Schema
+	if database == "" && node.NodeType == "database" {
+		database = node.Payload
+	}
+	if schema == "" && node.NodeType == "schema" {
+		schema = node.Payload
+	}
+	payload := database
+	if payload == "" {
+		payload = schema
+	}
+	return []*SchemaNode{
+		{Name: "表", Kind: SchemaFolder, Loaded: false, NodeType: "tables", Payload: payload, Database: database, Schema: schema},
+		{Name: "视图", Kind: SchemaFolder, Loaded: false, NodeType: "views", Payload: payload, Database: database, Schema: schema},
+		{Name: "函数", Kind: SchemaFolder, Loaded: false, NodeType: "functions", Payload: payload, Database: database, Schema: schema},
+		{Name: "存储过程", Kind: SchemaFolder, Loaded: false, NodeType: "procedures", Payload: payload, Database: database, Schema: schema},
+	}
+}
+
+func loadMSSQLSchemas(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
+	database := node.Payload
+	quoted := "[" + strings.ReplaceAll(database, "]", "]]") + "]"
+	query := fmt.Sprintf(`SELECT name FROM %s.sys.schemas WHERE name NOT IN ('guest','INFORMATION_SCHEMA','sys') ORDER BY name`, quoted)
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	children := make([]*SchemaNode, 0, 16)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		children = append(children, &SchemaNode{
+			Name: name, Kind: SchemaFolder, Loaded: false, NodeType: "schema",
+			Payload: database, Database: database, Schema: name,
+		})
 	}
 	return children, rows.Err()
 }
@@ -849,8 +974,18 @@ func loadMSSQLTables(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*Sche
 func loadMSSQLViews(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 64)
 	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
-	query := fmt.Sprintf(`SELECT s.name + '.' + v.name FROM %s.sys.views v INNER JOIN %s.sys.schemas s ON s.schema_id = v.schema_id ORDER BY v.name`, quoted, quoted)
-	rows, err := db.QueryContext(ctx, query)
+	query := fmt.Sprintf(`SELECT s.name + '.' + v.name FROM %s.sys.views v INNER JOIN %s.sys.schemas s ON s.schema_id = v.schema_id`, quoted, quoted)
+	if node.Schema != "" {
+		query += ` WHERE s.name = @p1`
+	}
+	query += ` ORDER BY v.name`
+	var rows *sql.Rows
+	var err error
+	if node.Schema != "" {
+		rows, err = db.QueryContext(ctx, query, node.Schema)
+	} else {
+		rows, err = db.QueryContext(ctx, query)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -860,7 +995,7 @@ func loadMSSQLViews(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*Schem
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		children = append(children, &SchemaNode{Name: name, Kind: SchemaView, Payload: node.Payload, NodeType: "view"})
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaView, Payload: node.Payload, NodeType: "view", Database: node.DatabaseOrPayload(), Schema: node.Schema})
 	}
 	return children, rows.Err()
 }
@@ -877,7 +1012,7 @@ func loadOracleTables(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*Sch
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		children = append(children, &SchemaNode{Name: name, Kind: SchemaTable, Payload: node.Payload, NodeType: "table"})
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaTable, Payload: node.Payload, NodeType: "table", Database: node.DatabaseOrPayload(), Schema: node.Schema})
 	}
 	return children, rows.Err()
 }
@@ -894,7 +1029,7 @@ func loadOracleViews(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*Sche
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		children = append(children, &SchemaNode{Name: name, Kind: SchemaView, Payload: node.Payload, NodeType: "view"})
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaView, Payload: node.Payload, NodeType: "view", Database: node.DatabaseOrPayload(), Schema: node.Schema})
 	}
 	return children, rows.Err()
 }
@@ -902,8 +1037,18 @@ func loadOracleViews(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*Sche
 func loadMSSQLFunctions(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 64)
 	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
-	query := fmt.Sprintf(`SELECT s.name + '.' + o.name FROM %s.sys.objects o INNER JOIN %s.sys.schemas s ON s.schema_id = o.schema_id WHERE o.type IN ('FN','IF','TF','FS','FT') ORDER BY o.name`, quoted, quoted)
-	rows, err := db.QueryContext(ctx, query)
+	query := fmt.Sprintf(`SELECT s.name + '.' + o.name FROM %s.sys.objects o INNER JOIN %s.sys.schemas s ON s.schema_id = o.schema_id WHERE o.type IN ('FN','IF','TF','FS','FT')`, quoted, quoted)
+	if node.Schema != "" {
+		query += ` AND s.name = @p1`
+	}
+	query += ` ORDER BY o.name`
+	var rows *sql.Rows
+	var err error
+	if node.Schema != "" {
+		rows, err = db.QueryContext(ctx, query, node.Schema)
+	} else {
+		rows, err = db.QueryContext(ctx, query)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -921,8 +1066,18 @@ func loadMSSQLFunctions(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*S
 func loadMSSQLProcedures(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 64)
 	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
-	query := fmt.Sprintf(`SELECT s.name + '.' + o.name FROM %s.sys.objects o INNER JOIN %s.sys.schemas s ON s.schema_id = o.schema_id WHERE o.type IN ('P','PC') ORDER BY o.name`, quoted, quoted)
-	rows, err := db.QueryContext(ctx, query)
+	query := fmt.Sprintf(`SELECT s.name + '.' + o.name FROM %s.sys.objects o INNER JOIN %s.sys.schemas s ON s.schema_id = o.schema_id WHERE o.type IN ('P','PC')`, quoted, quoted)
+	if node.Schema != "" {
+		query += ` AND s.name = @p1`
+	}
+	query += ` ORDER BY o.name`
+	var rows *sql.Rows
+	var err error
+	if node.Schema != "" {
+		rows, err = db.QueryContext(ctx, query, node.Schema)
+	} else {
+		rows, err = db.QueryContext(ctx, query)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -983,9 +1138,11 @@ func (v *View) currentPage() *QueryPage {
 
 func (v *View) newPage(title, sqlText string) *QueryPage {
 	page := &QueryPage{
-		ID:    fmt.Sprintf("page_%d", time.Now().UnixNano()),
-		Title: title,
-		Grid:  components.NewDataGrid(nil, nil),
+		ID:         fmt.Sprintf("page_%d", time.Now().UnixNano()),
+		Title:      title,
+		Connection: v.Instance.Current(),
+		Database:   v.Schema.Current(),
+		Grid:       components.NewDataGrid(nil, nil),
 	}
 	page.Grid.OnCellCopy = func(string) {
 		v.setStatus("已复制字段结果")
@@ -1007,12 +1164,21 @@ func (v *View) newPage(title, sqlText string) *QueryPage {
 }
 
 func (v *View) addPage() {
-	prev := v.activePage
 	title := fmt.Sprintf("Query%d.sql", len(v.pages)+1)
-	v.newPage(title, "")
-	// 新增页签默认不激活，不显示背景色；点击后才选中。
-	v.activePage = prev
+	sqlText := ""
+	if v.activeScope.Table != "" {
+		title = v.activeScope.Table
+		name := v.activeScope.Table
+		if v.activeScope.Schema != "" && !strings.Contains(name, ".") {
+			name = v.activeScope.Schema + "." + name
+		}
+		sqlText = "SELECT TOP 100 * FROM " + v.quoteObjectName(name)
+	}
+	page := v.newPage(title, sqlText)
+	page.Connection = v.Instance.Current()
+	page.Database = v.activeScope.Database
 	v.syncPageSelection()
+	v.syncEnvironmentSelection()
 }
 
 func (v *View) switchPage(id string) {
@@ -1020,7 +1186,31 @@ func (v *View) switchPage(id string) {
 		if p.ID == id {
 			v.activePage = i
 			v.syncPageSelection()
+			v.syncEnvironmentSelection()
 			return
+		}
+	}
+}
+
+func (v *View) syncEnvironmentSelection() {
+	page := v.currentPage()
+	if page == nil {
+		return
+	}
+	if page.Connection != "" {
+		for i, option := range v.Instance.Options {
+			if option == page.Connection {
+				v.Instance.Selected = i
+				break
+			}
+		}
+	}
+	if page.Database != "" {
+		for i, option := range v.Schema.Options {
+			if option == page.Database {
+				v.Schema.Selected = i
+				break
+			}
 		}
 	}
 }
@@ -1218,9 +1408,14 @@ func exportResultXLS(path string, page *QueryPage) error {
 func (v *View) syncDatabaseOptions() {
 	opts := make([]string, 0, 8)
 	if v.schemaRoot != nil {
-		for _, child := range v.schemaRoot.Children {
-			if child != nil {
-				opts = append(opts, child.Name)
+		for _, connection := range v.schemaRoot.Children {
+			if connection == nil || connection.NodeType != "connection" {
+				continue
+			}
+			for _, child := range connection.Children {
+				if child != nil && (child.NodeType == "database" || child.NodeType == "schema") {
+					opts = append(opts, child.Name)
+				}
 			}
 		}
 	}
@@ -1233,6 +1428,8 @@ func (v *View) syncDatabaseOptions() {
 	} else {
 		page.Database = ""
 	}
+	v.syncEnvironmentSelection()
+	v.activeScope.Database = page.Database
 	if p := v.selectedProfile(); p != nil && page.Database != "" {
 		catalog := v.completionCatalog(p, page.Database)
 		v.startCompletionColumnLoad(p, page.Database, catalog)
@@ -1257,6 +1454,7 @@ func (v *View) syncProfiles() {
 	current := v.Instance.Current()
 	if current != v.lastProfileName {
 		v.lastProfileName = current
+		v.activeScope.Connection = current
 		v.loadSchema()
 	}
 }
@@ -1279,6 +1477,7 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		}
 	}
 	v.processButtons(gtx)
+	v.processEditorShortcuts(gtx, v.currentPage())
 	v.drainLoadResults()
 	v.drainExportResults()
 	v.drainAliasResults()
@@ -1298,10 +1497,24 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		gtx.Execute(op.InvalidateCmd{At: time.Now().Add(100 * time.Millisecond)})
 	}
 	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutToolbar(gtx, th) }),
-		gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
 		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutBody(gtx, th) }),
 	)
+}
+
+func (v *View) processEditorShortcuts(gtx gio.Context, page *QueryPage) {
+	if page == nil {
+		return
+	}
+	for {
+		e, ok := gtx.Event(key.Filter{Focus: &page.Editor, Name: key.NameF5})
+		if !ok {
+			return
+		}
+		ke, ok := e.(key.Event)
+		if ok && ke.State == key.Press {
+			v.runQuery()
+		}
+	}
 }
 
 func (v *View) layoutCloseConfirm(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -1352,33 +1565,142 @@ func (v *View) layoutPageTabs(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 }
 
 func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					v.Instance.Width = unit.Dp(190)
-					return v.Instance.Layout(gtx, th)
-				}),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					v.Schema.Width = unit.Dp(100)
-					return v.Schema.Layout(gtx, th)
-				}),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutPageTabs(gtx, th) }),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.NewTab.Layout(gtx, th) }),
-			)
+	return gio.Stack{}.Layout(gtx,
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+			return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
+				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.NewTab.Layout(gtx, th) }),
+					gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+					gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutTabList(gtx, th) }),
+					gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.TabOverflow.Layout(gtx, th) }),
+				)
+			})
 		}),
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions { return v.layoutTabOverflow(gtx, th) }),
 	)
+}
+
+func (v *View) layoutTabList(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	max := gtx.Constraints.Max.X
+	macro := op.Record(gtx.Ops)
+	dims := v.layoutPageTabs(gtx, th)
+	call := macro.Stop()
+	if max <= 0 {
+		return dims
+	}
+	defer clip.Rect{Max: image.Pt(max, dims.Size.Y)}.Push(gtx.Ops).Pop()
+	call.Add(gtx.Ops)
+	return gio.Dimensions{Size: image.Pt(max, dims.Size.Y), Baseline: dims.Baseline}
+}
+
+func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if !v.tabOverflowOpen || len(v.pages) == 0 {
+		return gio.Dimensions{}
+	}
+	if len(v.tabOverflowClicks) < len(v.pages) {
+		v.tabOverflowClicks = append(v.tabOverflowClicks, make([]widget.Clickable, len(v.pages)-len(v.tabOverflowClicks))...)
+	}
+	width := gtx.Dp(230)
+	if width > gtx.Constraints.Max.X {
+		width = gtx.Constraints.Max.X
+	}
+	popup := gtx
+	popup.Constraints.Min.X = width
+	popup.Constraints.Max.X = width
+	macro := op.Record(gtx.Ops)
+	components.Card(popup, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+		children := make([]gio.FlexChild, 0, len(v.pages))
+		for i, page := range v.pages {
+			idx := i
+			page := page
+			children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				if v.tabOverflowClicks[idx].Clicked(gtx) {
+					v.switchPage(page.ID)
+					v.tabOverflowOpen = false
+				}
+				return v.tabOverflowClicks[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					bg := theme.ColorSurfaceContainerHigh
+					if idx == v.activePage {
+						bg = theme.ColorSecondaryContainer
+					}
+					return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
+						return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+							return components.IconText(gtx, th, icons.IconNavQuery, unit.Dp(13), theme.ColorOnSurfaceVariant, page.Title, unit.Sp(11), theme.ColorOnSurface, unit.Dp(6))
+						})
+					})
+				})
+			}))
+		}
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children...)
+	})
+	call := macro.Stop()
+	defer op.Offset(image.Pt(gtx.Constraints.Max.X-width, gtx.Dp(30))).Push(gtx.Ops).Pop()
+	call.Add(gtx.Ops)
+	return gio.Dimensions{}
 }
 
 func (v *View) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSchemaTree(gtx, th) }),
-		gio.Rigid(gio.Spacer{Width: unit.Dp(10)}.Layout),
-		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutEditorAndResult(gtx, th) }),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSchemaSplitter(gtx) }),
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutToolbar(gtx, th) }),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSQLToolbar(gtx, th) }),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
+				gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutEditorAndResult(gtx, th) }),
+			)
+		}),
 	)
+}
+
+func (v *View) layoutSchemaSplitter(gtx gio.Context) gio.Dimensions {
+	width := gtx.Dp(5)
+	gtx.Constraints.Min.X = width
+	gtx.Constraints.Max.X = width
+	gtx.Constraints.Min.Y = 0
+	event.Op(gtx.Ops, &v.schemaSplitterTag)
+	v.schemaSplitterDrag.Add(gtx.Ops)
+	pointer.CursorColResize.Add(gtx.Ops)
+	for {
+		e, ok := v.schemaSplitterDrag.Update(gtx.Metric, gtx.Source, gesture.Horizontal)
+		if !ok {
+			break
+		}
+		switch e.Kind {
+		case pointer.Press:
+			v.schemaSplitterActive = true
+			v.schemaSplitterStartX = e.Position.X
+			v.schemaSplitterStartW = v.schemaWidth
+		case pointer.Drag:
+			if v.schemaSplitterActive {
+				v.schemaWidth = v.schemaSplitterStartW + (e.Position.X-v.schemaSplitterStartX)/gtx.Metric.PxPerDp
+				if v.schemaWidth < 160 {
+					v.schemaWidth = 160
+				}
+				if v.schemaWidth > 480 {
+					v.schemaWidth = 480
+				}
+			}
+		case pointer.Release, pointer.Cancel:
+			v.schemaSplitterActive = false
+		}
+	}
+	line := theme.ColorOutlineVariant
+	if v.schemaSplitterActive {
+		line = theme.ColorPrimary
+	}
+	return components.Background(gtx, line, func(gtx gio.Context) gio.Dimensions {
+		return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			inner := gtx.Dp(2)
+			gtx.Constraints.Min.X = inner
+			gtx.Constraints.Max.X = inner
+			gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
+			return gio.Dimensions{Size: image.Pt(inner, gtx.Constraints.Max.Y)}
+		})
+	})
 }
 
 func (v *View) drawAnimatedRefresh(gtx gio.Context, col color.NRGBA) gio.Dimensions {
@@ -1395,24 +1717,33 @@ func (v *View) drawAnimatedRefresh(gtx gio.Context, col color.NRGBA) gio.Dimensi
 
 func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return components.Card(gtx, theme.ColorSurfaceContainerLow, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
-		gtx.Constraints.Min.X = gtx.Dp(190)
+		width := v.schemaWidth
+		if width < 160 {
+			width = 160
+		}
+		if width > 480 {
+			width = 480
+		}
+		gtx.Constraints.Min.X = gtx.Dp(unit.Dp(width))
 		gtx.Constraints.Max.X = gtx.Constraints.Min.X
+		searchWidth := width - 20
+		if searchWidth < 120 {
+			searchWidth = 120
+		}
+		v.schemaSearch.Width = unit.Dp(searchWidth)
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 				return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
 					return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 						return gio.Flex{Axis: gio.Horizontal, Spacing: gio.SpaceBetween}.Layout(gtx,
 							gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-								lbl := material.Body1(th.Theme, "对象浏览器")
+								lbl := material.Body1(th.Theme, "连接")
 								lbl.Color = theme.ColorOnSurface
 								lbl.TextSize = unit.Sp(12)
 								return lbl.Layout(gtx)
 							}),
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-								return v.schemaRefresh.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-									return v.drawAnimatedRefresh(gtx, theme.ColorOnSurfaceVariant)
-								})
-							}),
+							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.schemaRefresh.Layout(gtx, th) }),
+							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.schemaCollapse.Layout(gtx, th) }),
 						)
 					})
 				})
@@ -1427,7 +1758,7 @@ func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions
 				if len(v.schemaRows) == 0 {
 					return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							return v.schemaNode(gtx, th, "", icons.IconTable, "暂无对象", false, 0)
+							return v.schemaNode(gtx, th, "", icons.IconFolder, "暂无连接或对象", false, 0, 0, "", false)
 						}),
 					)
 				}
@@ -1532,6 +1863,7 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 		click := v.treeClick(path)
 		if cl, ok := click.Update(gtx); ok {
 			v.selectedTreePath = path
+			v.setActiveScope(node)
 			if cl.NumClicks >= 2 {
 				// 双击文件夹：首次双击异步懒加载下一级，之后双击切换展开/折叠。
 				if !node.Loaded {
@@ -1551,7 +1883,20 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 			if v.loading[path] {
 				expander = "↻"
 			}
-			return v.schemaNode(gtx, th, expander, icons.IconFolder, node.Name, active, depth)
+			icon := icons.IconFolder
+			switch node.NodeType {
+			case "connection":
+				icon = icons.IconServer
+			case "database":
+				icon = icons.IconDatabase
+			case "tables", "views":
+				icon = icons.IconTable
+			case "functions":
+				icon = icons.IconZap
+			case "procedures":
+				icon = icons.IconServer
+			}
+			return v.schemaNode(gtx, th, expander, icon, node.Name, active, depth, node.Count, node.Desc, node.Online)
 		})
 	}
 
@@ -1567,6 +1912,7 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 	click := v.treeClick(path)
 	if cl, ok := click.Update(gtx); ok {
 		v.selectedTreePath = path
+		v.setActiveScope(node)
 		if cl.NumClicks >= 2 && (node.Kind == SchemaTable || node.Kind == SchemaView) {
 			v.openSchemaTable(node)
 		}
@@ -1574,7 +1920,7 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 	hovered := click.Hovered()
 	active := v.selectedTreePath == path || hovered
 	return click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-		return v.schemaNode(gtx, th, "", icon, node.Name, active, depth)
+		return v.schemaNode(gtx, th, "", icon, node.Name, active, depth, node.Count, node.Desc, node.Online)
 	})
 }
 
@@ -1585,11 +1931,57 @@ func (v *View) openSchemaTable(node *SchemaNode) {
 	if node == nil || (node.Kind != SchemaTable && node.Kind != SchemaView) {
 		return
 	}
-	page := v.currentPage()
-	page.Editor.SetText("SELECT * FROM " + v.quoteObjectName(node.Name))
-	page.Editor.SetCaret(len([]rune(page.Editor.Text())), len([]rune(page.Editor.Text())))
-	v.setStatus("已生成查询: " + node.Name)
+	v.setActiveScope(node)
+	title := node.Name
+	if title == "" {
+		title = "查询"
+	}
+	page := v.newPage(title, "")
+	page.Connection = v.Instance.Current()
+	page.Database = node.Database
+	if page.Database == "" {
+		page.Database = node.Payload
+	}
+	name := v.quoteObjectName(node.Name)
+	if node.Schema != "" && !strings.Contains(node.Name, ".") {
+		name = v.quoteObjectName(node.Schema + "." + node.Name)
+	}
+	page.Editor.SetText(v.defaultTableSQL(name))
+	v.syncPageSelection()
+	v.syncEnvironmentSelection()
+	v.setStatus("已为 " + node.Name + " 新建查询页")
 	v.runQuery()
+}
+
+func (v *View) defaultTableSQL(name string) string {
+	if p := v.selectedProfile(); p != nil && p.Type == config.ProfileOracle {
+		return "SELECT * FROM " + name
+	}
+	return "SELECT TOP 100 * FROM " + name
+}
+
+func (v *View) setActiveScope(node *SchemaNode) {
+	if node == nil {
+		return
+	}
+	v.activeScope.Connection = v.Instance.Current()
+	v.activeScope.Database = node.Database
+	v.activeScope.Schema = node.Schema
+	v.activeScope.Table = ""
+	v.activeScope.ObjType = ""
+	switch node.NodeType {
+	case "database":
+		v.activeScope.Database = node.Name
+	case "schema":
+		v.activeScope.Database = node.Database
+		v.activeScope.Schema = node.Name
+	case "table", "view", "function", "procedure":
+		v.activeScope.Table = node.Name
+		v.activeScope.ObjType = node.NodeType
+	}
+	if v.activeScope.Database != "" {
+		v.currentPage().Database = v.activeScope.Database
+	}
 }
 
 func (v *View) quoteObjectName(name string) string {
@@ -1621,7 +2013,7 @@ func (v *View) treeClick(path string) *widget.Clickable {
 	return c
 }
 
-func (v *View) schemaNode(gtx gio.Context, th *theme.Theme, expander, icon, name string, active bool, depth int) gio.Dimensions {
+func (v *View) schemaNode(gtx gio.Context, th *theme.Theme, expander, icon, name string, active bool, depth, count int, desc string, online bool) gio.Dimensions {
 	// 背景铺满整行，悬停/选中时不会只覆盖文本。
 	if gtx.Constraints.Max.X > 0 {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
@@ -1650,6 +2042,37 @@ func (v *View) schemaNode(gtx gio.Context, th *theme.Theme, expander, icon, name
 					}
 					return components.IconText(gtx, th, icon, unit.Dp(13), iconCol, name, unit.Sp(11), textCol, unit.Dp(6))
 				}),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					if name == "" || desc == "" || !strings.Contains(strings.ToLower(desc), "在线") {
+						return gio.Dimensions{}
+					}
+					lbl := material.Body1(th.Theme, "●")
+					if online {
+						lbl.Color = theme.ColorSuccess
+					} else {
+						lbl.Color = theme.ColorOutline
+					}
+					lbl.TextSize = unit.Sp(8)
+					return gio.Inset{Left: unit.Dp(4)}.Layout(gtx, lbl.Layout)
+				}),
+				gio.Flexed(1, gio.Spacer{Width: unit.Dp(2)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					label := desc
+					if count > 0 {
+						if label != "" {
+							label += "  "
+						}
+						label += strconv.Itoa(count)
+					}
+					if label == "" {
+						return gio.Dimensions{}
+					}
+					lbl := material.Body1(th.Theme, label)
+					lbl.Color = theme.ColorOutline
+					lbl.TextSize = unit.Sp(9.5)
+					lbl.MaxLines = 1
+					return lbl.Layout(gtx)
+				}),
 			)
 		})
 	})
@@ -1668,12 +2091,23 @@ func (v *View) layoutEditorAndResult(gtx gio.Context, th *theme.Theme) gio.Dimen
 		v.splitterTotalH = 1
 	}
 	ratio := v.splitterValue
-	if ratio < 0.1 {
-		ratio = 0.1
+	minEditor := float32(gtx.Dp(120))
+	maxEditor := float32(gtx.Dp(520))
+	if maxEditor > v.splitterTotalH-float32(gtx.Dp(80)) {
+		maxEditor = v.splitterTotalH - float32(gtx.Dp(80))
 	}
-	if ratio > 0.9 {
-		ratio = 0.9
+	if maxEditor < minEditor {
+		maxEditor = minEditor
 	}
+	editorHeight := v.splitterTotalH * ratio
+	if editorHeight < minEditor {
+		editorHeight = minEditor
+	}
+	if editorHeight > maxEditor {
+		editorHeight = maxEditor
+	}
+	ratio = editorHeight / v.splitterTotalH
+	v.splitterValue = ratio
 	return gio.Stack{}.Layout(gtx,
 		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
 			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
@@ -1687,7 +2121,7 @@ func (v *View) layoutEditorAndResult(gtx gio.Context, th *theme.Theme) gio.Dimen
 }
 
 func (v *View) layoutSplitter(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	gtx.Constraints.Min.Y = gtx.Dp(20)
+	gtx.Constraints.Min.Y = gtx.Dp(5)
 	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
 	return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
 		return gio.Dimensions{Size: gtx.Constraints.Min}
@@ -1743,11 +2177,16 @@ func (v *View) layoutSplitterOverlay(gtx gio.Context, th *theme.Theme) gio.Dimen
 			if v.splitterActive {
 				delta := e.Position.Y - v.splitterStartY
 				v.splitterValue = v.splitterStartValue + delta/v.splitterTotalH
-				if v.splitterValue < 0.1 {
-					v.splitterValue = 0.1
+				minRatio := float32(gtx.Dp(120)) / v.splitterTotalH
+				maxRatio := float32(gtx.Dp(520)) / v.splitterTotalH
+				if maxRatio > 1-float32(gtx.Dp(80))/v.splitterTotalH {
+					maxRatio = 1 - float32(gtx.Dp(80))/v.splitterTotalH
 				}
-				if v.splitterValue > 0.9 {
-					v.splitterValue = 0.9
+				if v.splitterValue < minRatio {
+					v.splitterValue = minRatio
+				}
+				if v.splitterValue > maxRatio {
+					v.splitterValue = maxRatio
 				}
 			}
 		case pointer.Release, pointer.Cancel:
@@ -2008,7 +2447,6 @@ func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	}
 	return components.Card(gtx, color.NRGBA{R: 0x0D, G: 0x0C, B: 0x11, A: 0xFF}, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSQLToolbar(gtx, th) }),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 				return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
 					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -2091,19 +2529,6 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 							gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 								return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-										text := "就绪"
-										if page.Status != "" {
-											text = page.Status
-										} else if page.Duration > 0 {
-											text = fmt.Sprintf("耗时: %d ms", page.Duration.Milliseconds())
-										}
-										lbl := material.Body1(th.Theme, text)
-										lbl.Color = theme.ColorOutline
-										lbl.TextSize = unit.Sp(11)
-										return lbl.Layout(gtx)
-									}),
-									gio.Rigid(gio.Spacer{Width: unit.Dp(12)}.Layout),
-									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 										v.ExportFormat.Width = unit.Dp(64)
 										return v.ExportFormat.Layout(gtx, th)
 									}),
@@ -2125,6 +2550,20 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 					})
 				}
 				return v.currentPage().Grid.Layout(gtx, th)
+			}),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
+					return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(3), Bottom: unit.Dp(3)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+						text := fmt.Sprintf("共 %d 行 | 耗时: %dms", len(page.Result.Rows), page.Duration.Milliseconds())
+						if page.Status != "" && len(page.Result.Rows) == 0 {
+							text = page.Status
+						}
+						lbl := material.Body1(th.Theme, text)
+						lbl.Color = theme.ColorOnSurfaceVariant
+						lbl.TextSize = unit.Sp(10)
+						return lbl.Layout(gtx)
+					})
+				})
 			}),
 		)
 	})
