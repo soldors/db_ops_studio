@@ -2,6 +2,8 @@ module db_ops_studio
 
 go 1.20
 
+replace gioui.org => ./third_party/gioui
+
 require (
 	gioui.org v0.6.0 // GUI 渲染引擎
 	modernc.org/sqlite v1.31.1 // 纯 Go SQLite (零 CGO)

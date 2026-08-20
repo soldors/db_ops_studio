@@ -59,17 +59,19 @@ type activeScope struct {
 }
 
 type QueryPage struct {
-	ID          string
-	Title       string
-	Connection  string
-	Editor      widget.Editor
-	Result      ResultSet
-	Status      string
-	Duration    time.Duration
-	Database    string
-	ShowMessage bool
-	Grid        *components.DataGrid
-	Completion  completionState
+	ID            string
+	Title         string
+	Connection    string
+	Editor        widget.Editor
+	Result        ResultSet
+	Status        string
+	Duration      time.Duration
+	Database      string
+	ShowMessage   bool
+	Grid          *components.DataGrid
+	EditorVScroll widget.Scrollbar
+	EditorHScroll widget.Scrollbar
+	Completion    completionState
 }
 
 type View struct {
@@ -1277,7 +1279,7 @@ func (v *View) newPage(title, sqlText string) *QueryPage {
 		v.setStatus("已复制字段结果")
 		page.Status = v.status
 	}
-	page.Editor = widget.Editor{SingleLine: false}
+	page.Editor = widget.Editor{SingleLine: false, HorizontalScroll: true}
 	page.Editor.SetText(sqlText)
 	v.pages = append(v.pages, page)
 	v.activePage = len(v.pages) - 1
@@ -2700,6 +2702,12 @@ func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 									}
 									return gio.Dimensions{Size: gtx.Constraints.Max}
 								}),
+								gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+									return v.layoutEditorVerticalScrollbar(gtx, th, page)
+								}),
+								gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+									return v.layoutEditorHorizontalScrollbar(gtx, th, page)
+								}),
 							)
 						})
 					}),
@@ -2707,6 +2715,82 @@ func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			}),
 		)
 	})
+}
+
+func scrollbarRange(offset, minOffset, maxOffset, viewport int) (float32, float32, float32, bool) {
+	if viewport <= 0 || maxOffset <= minOffset {
+		return 0, 1, 0, false
+	}
+	total := float32(maxOffset - minOffset + viewport)
+	start := float32(offset-minOffset) / total
+	end := float32(offset-minOffset+viewport) / total
+	if start < 0 {
+		start = 0
+	}
+	if end > 1 {
+		end = 1
+	}
+	return start, end, float32(maxOffset - minOffset), true
+}
+
+func (v *View) layoutEditorVerticalScrollbar(gtx gio.Context, th *theme.Theme, page *QueryPage) gio.Dimensions {
+	if page == nil {
+		return gio.Dimensions{}
+	}
+	bounds := page.Editor.ScrollBounds()
+	off := page.Editor.ScrollOff()
+	start, end, travel, ok := scrollbarRange(off.Y, bounds.Min.Y, bounds.Max.Y, gtx.Constraints.Max.Y)
+	if !ok {
+		return gio.Dimensions{}
+	}
+	style := material.Scrollbar(th.Theme, &page.EditorVScroll)
+	style.Track.Color = theme.ColorSurfaceContainerHigh
+	style.Indicator.Color = theme.ColorOutline
+	style.Indicator.HoverColor = theme.ColorPrimary
+	width := gtx.Dp(style.Width())
+	if width <= 0 {
+		return gio.Dimensions{}
+	}
+	bar := gtx
+	bar.Constraints.Min = image.Pt(width, gtx.Constraints.Max.Y)
+	bar.Constraints.Max = bar.Constraints.Min
+	defer op.Offset(image.Pt(gtx.Constraints.Max.X-width, 0)).Push(gtx.Ops).Pop()
+	dims := style.Layout(bar, gio.Vertical, start, end)
+	if delta := page.EditorVScroll.ScrollDistance(); delta != 0 {
+		page.Editor.ScrollRel(0, int(math.Round(float64(delta*travel))))
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	return dims
+}
+
+func (v *View) layoutEditorHorizontalScrollbar(gtx gio.Context, th *theme.Theme, page *QueryPage) gio.Dimensions {
+	if page == nil {
+		return gio.Dimensions{}
+	}
+	bounds := page.Editor.ScrollBounds()
+	off := page.Editor.ScrollOff()
+	start, end, travel, ok := scrollbarRange(off.X, bounds.Min.X, bounds.Max.X, gtx.Constraints.Max.X)
+	if !ok {
+		return gio.Dimensions{}
+	}
+	style := material.Scrollbar(th.Theme, &page.EditorHScroll)
+	style.Track.Color = theme.ColorSurfaceContainerHigh
+	style.Indicator.Color = theme.ColorOutline
+	style.Indicator.HoverColor = theme.ColorPrimary
+	height := gtx.Dp(style.Width())
+	if height <= 0 {
+		return gio.Dimensions{}
+	}
+	bar := gtx
+	bar.Constraints.Min = image.Pt(gtx.Constraints.Max.X, height)
+	bar.Constraints.Max = bar.Constraints.Min
+	defer op.Offset(image.Pt(0, gtx.Constraints.Max.Y-height)).Push(gtx.Ops).Pop()
+	dims := style.Layout(bar, gio.Horizontal, start, end)
+	if delta := page.EditorHScroll.ScrollDistance(); delta != 0 {
+		page.Editor.ScrollRel(int(math.Round(float64(delta*travel))), 0)
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	return dims
 }
 
 func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
