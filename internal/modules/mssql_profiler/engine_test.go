@@ -1,0 +1,61 @@
+package mssql_profiler
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestBuildXEventSessionDDL(t *testing.T) {
+	ddl := BuildXEventSessionDDL(XEventSessionConfig{Name: "Trace_Dev", RingMaxEvents: 128})
+	for _, want := range []string{
+		"CREATE EVENT SESSION [Trace_Dev] ON SERVER",
+		"sqlserver.sql_batch_completed",
+		"sqlserver.rpc_completed",
+		"sqlserver.error_reported",
+		"sqlserver.xml_deadlock_report",
+		"package0.ring_buffer",
+		"max_events_limit = 128",
+		"STATE = START",
+	} {
+		if !strings.Contains(ddl, want) {
+			t.Fatalf("DDL missing %q:\n%s", want, ddl)
+		}
+	}
+	unsafe := BuildXEventSessionDDL(XEventSessionConfig{Name: "bad]; DROP EVENT SESSION x --"})
+	if strings.Contains(unsafe, "bad]; DROP") {
+		t.Fatal("unsafe session name was interpolated")
+	}
+}
+
+func TestParseRingBuffer(t *testing.T) {
+	raw := `<RingBufferTarget><event name="sql_batch_completed" timestamp="2026-08-20T15:04:05.123Z">
+<data name="duration"><value>250000</value></data>
+<data name="cpu_time"><value>12000</value></data>
+<data name="logical_reads"><value>6001</value></data>
+<action name="client_hostname"><value>DEV-01</value></action>
+<action name="client_app_name"><value>DapperApp.exe</value></action>
+<action name="database_name"><value>Orders</value></action>
+<action name="session_id"><value>57</value></action>
+<action name="sql_text"><value>SELECT * FROM Orders</value></action></event></RingBufferTarget>`
+	events := ParseRingBuffer(raw)
+	if len(events) != 1 {
+		t.Fatalf("got %d events", len(events))
+	}
+	ev := events[0]
+	if ev.EventClass != "sql_batch_completed" || ev.DurationMS != 250 || ev.Reads != 6001 || ev.SPID != 57 {
+		t.Fatalf("decoded event mismatch: %+v", ev)
+	}
+	if ev.Status != "SLOW" || ev.App != "DapperApp.exe" || ev.Database != "Orders" {
+		t.Fatalf("decoded metadata mismatch: %+v", ev)
+	}
+}
+
+func TestFilterState(t *testing.T) {
+	ev := TraceEvent{EventClass: "error_reported", ErrorNo: 208, Severity: 16, Hostname: "DEV-01", App: "DapperApp.exe", Database: "Orders", Message: "Invalid object name", Statement: "SELECT * FROM Missing_Table"}
+	if !(FilterState{Hostname: "dev-01", Application: "Dapper", OnlyErrors: true}).Match(ev) {
+		t.Fatal("expected error event to match")
+	}
+	if (FilterState{SlowQueries: true}).Match(ev) {
+		t.Fatal("error event should not match slow query filter")
+	}
+}

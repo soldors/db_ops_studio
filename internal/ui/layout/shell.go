@@ -90,6 +90,9 @@ func NewShell() *Shell {
 // SetInvalidate wires the application window's redraw callback into the SQL
 // query view so background metadata loads render as soon as they finish.
 func (s *Shell) SetInvalidate(fn func()) {
+	if v, ok := s.views[ModuleMSSQL].(interface{ SetInvalidate(func()) }); ok {
+		v.SetInvalidate(fn)
+	}
 	if s.queryView != nil {
 		s.queryView.SetInvalidate(fn)
 	}
