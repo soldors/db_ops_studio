@@ -851,8 +851,10 @@ func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfil
 	case config.ProfileMSSQL:
 		switch node.NodeType {
 		case "connection":
-			err = loadMSSQLDatabaseList(ctx, db, node)
-			children = node.Children
+			loaded := *node
+			loaded.Children = nil
+			err = loadMSSQLDatabaseList(ctx, db, &loaded)
+			children = loaded.Children
 		case "database":
 			children, err = loadMSSQLSchemas(ctx, db, node)
 		case "schema":
@@ -869,8 +871,10 @@ func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfil
 	case config.ProfileOracle:
 		switch node.NodeType {
 		case "connection":
-			err = loadOracleSchemaList(ctx, db, node)
-			children = node.Children
+			loaded := *node
+			loaded.Children = nil
+			err = loadOracleSchemaList(ctx, db, &loaded)
+			children = loaded.Children
 		case "schema":
 			children = categoryNodes(node)
 		case "tables":
