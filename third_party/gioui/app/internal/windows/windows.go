@@ -197,6 +197,7 @@ const (
 
 	SWP_FRAMECHANGED  = 0x0020
 	SWP_NOACTIVATE    = 0x0010
+	SWP_NOREDRAW      = 0x0008
 	SWP_NOMOVE        = 0x0002
 	SWP_NOOWNERZORDER = 0x0200
 	SWP_NOSIZE        = 0x0001
@@ -666,6 +667,12 @@ func SetWindowLong(hwnd syscall.Handle, idx uintptr, style uintptr) {
 
 func SetWindowPlacement(hwnd syscall.Handle, wp *WindowPlacement) {
 	_SetWindowPlacement.Call(uintptr(hwnd), uintptr(unsafe.Pointer(wp)))
+}
+
+func SetWindowNormalRect(hwnd syscall.Handle, rect Rect) {
+	wp := GetWindowPlacement(hwnd)
+	wp.rcNormalPosition = rect
+	SetWindowPlacement(hwnd, wp)
 }
 
 func SetWindowPos(hwnd syscall.Handle, hwndInsertAfter uint32, x, y, dx, dy int32, style uintptr) {

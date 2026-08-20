@@ -49,9 +49,11 @@ type window struct {
 	// placement saves the previous window position when in full screen mode.
 	placement *windows.WindowPlacement
 
-	animating  bool
-	configured bool
-	boundsAnim windowBoundsAnimation
+	animating     bool
+	configured    bool
+	boundsAnim    windowBoundsAnimation
+	normalRect    windows.Rect
+	hasNormalRect bool
 
 	borderSize image.Point
 	config     Config
@@ -68,6 +70,7 @@ type windowBoundsAnimation struct {
 	started    time.Time
 	duration   time.Duration
 	timerID    uintptr
+	lastBucket int
 }
 
 const windowBoundsAnimationTimer = uintptr(0xDB0)
@@ -215,7 +218,13 @@ func (w *window) update() {
 		windows.GetSystemMetrics(windows.SM_CXSIZEFRAME),
 		windows.GetSystemMetrics(windows.SM_CYSIZEFRAME),
 	)
-	w.ProcessEvent(ConfigEvent{Config: w.config})
+	if !w.boundsAnim.active && w.config.Mode == Windowed {
+		w.normalRect = windows.GetWindowRect(w.hwnd)
+		w.hasNormalRect = w.normalRect.Right > w.normalRect.Left && w.normalRect.Bottom > w.normalRect.Top
+	}
+	if !w.boundsAnim.active {
+		w.ProcessEvent(ConfigEvent{Config: w.config})
+	}
 }
 
 func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr {
@@ -270,6 +279,7 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 			if w.config.Mode == Maximized {
 				target = Windowed
 			}
+			windowLogf("nclbuttondblclk hwnd=%#x current=%s target=%s rect=%s normal=%s", w.hwnd, w.config.Mode, target, formatWindowRect(windows.GetWindowRect(w.hwnd)), formatWindowRect(w.normalRect))
 			w.Configure([]Option{target.Option()})
 			return 0
 		}
@@ -367,6 +377,7 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 	case windows.WM_PAINT:
 		w.draw(true)
 	case windows.WM_SIZE:
+		windowLogf("wm_size hwnd=%#x wparam=%d mode_before=%s anim=%t rect_before=%s", w.hwnd, wParam, w.config.Mode, w.boundsAnim.active, formatWindowRect(windows.GetWindowRect(w.hwnd)))
 		if !w.boundsAnim.active {
 			switch wParam {
 			case windows.SIZE_MINIMIZED:
@@ -380,6 +391,12 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 			}
 		}
 		w.update()
+		windowLogf("wm_size.done hwnd=%#x mode_after=%s client=%dx%d rect_after=%s", w.hwnd, w.config.Mode, w.config.Size.X, w.config.Size.Y, formatWindowRect(windows.GetWindowRect(w.hwnd)))
+	case windows.WM_WINDOWPOSCHANGED:
+		if !w.boundsAnim.active && w.config.Mode == Windowed {
+			w.normalRect = windows.GetWindowRect(w.hwnd)
+			w.hasNormalRect = w.normalRect.Right > w.normalRect.Left && w.normalRect.Bottom > w.normalRect.Top
+		}
 	case windows.WM_GETMINMAXINFO:
 		mm := (*windows.MinMaxInfo)(unsafe.Pointer(lParam))
 		var bw, bh int32
@@ -624,6 +641,7 @@ func (w *window) cancelBoundsAnimation() {
 		return
 	}
 	_ = windows.KillTimer(w.hwnd, w.boundsAnim.timerID)
+	windowLogf("bounds_anim.cancel hwnd=%#x mode=%s rect=%s", w.hwnd, w.config.Mode, formatWindowRect(windows.GetWindowRect(w.hwnd)))
 	w.boundsAnim.active = false
 }
 
@@ -648,9 +666,12 @@ func (w *window) startBoundsAnimation(from, to windows.Rect, targetMode WindowMo
 		started:    time.Now(),
 		duration:   220 * time.Millisecond,
 		timerID:    windowBoundsAnimationTimer,
+		lastBucket: -1,
 	}
+	windowLogf("bounds_anim.start hwnd=%#x target=%s from=%s to=%s normal=%s has_normal=%t", w.hwnd, targetMode, formatWindowRect(from), formatWindowRect(to), formatWindowRect(w.normalRect), w.hasNormalRect)
 	if err := windows.SetTimer(w.hwnd, w.boundsAnim.timerID, 16, 0); err != nil {
 		w.boundsAnim.active = false
+		windowLogf("bounds_anim.timer_error hwnd=%#x error=%v", w.hwnd, err)
 		return false
 	}
 	return true
@@ -662,10 +683,17 @@ func (w *window) advanceBoundsAnimation(now time.Time) {
 		return
 	}
 	p := float64(now.Sub(a.started)) / float64(a.duration)
+	if p < 0 {
+		p = 0
+	}
 	if p >= 1 {
 		_ = windows.KillTimer(w.hwnd, a.timerID)
 		a.active = false
+		windowLogf("bounds_anim.finish hwnd=%#x target=%s", w.hwnd, a.targetMode)
 		w.config.Mode = a.targetMode
+		if w.hasNormalRect {
+			windows.SetWindowNormalRect(w.hwnd, w.normalRect)
+		}
 		showMode := int32(windows.SW_RESTORE)
 		if a.targetMode == Maximized {
 			showMode = windows.SW_SHOWMAXIMIZED
@@ -674,15 +702,20 @@ func (w *window) advanceBoundsAnimation(now time.Time) {
 		windows.UpdateWindow(w.hwnd)
 		w.update()
 		w.Invalidate()
+		windowLogf("bounds_anim.complete hwnd=%#x mode=%s rect=%s client=%dx%d normal=%s", w.hwnd, w.config.Mode, formatWindowRect(windows.GetWindowRect(w.hwnd)), w.config.Size.X, w.config.Size.Y, formatWindowRect(w.normalRect))
 		return
+	}
+	bucket := int(p * 4)
+	if bucket != a.lastBucket {
+		a.lastBucket = bucket
+		windowLogf("bounds_anim.progress hwnd=%#x target=%s progress=%d%% rect=%s", w.hwnd, a.targetMode, int(p*100), formatWindowRect(windows.GetWindowRect(w.hwnd)))
 	}
 	eased := easeWindowBounds(p)
 	left := int32(float64(a.from.Left) + float64(a.to.Left-a.from.Left)*eased)
 	top := int32(float64(a.from.Top) + float64(a.to.Top-a.from.Top)*eased)
 	right := int32(float64(a.from.Right) + float64(a.to.Right-a.from.Right)*eased)
 	bottom := int32(float64(a.from.Bottom) + float64(a.to.Bottom-a.from.Bottom)*eased)
-	windows.SetWindowPos(w.hwnd, 0, left, top, right-left, bottom-top, windows.SWP_NOZORDER|windows.SWP_NOACTIVATE)
-	w.Invalidate()
+	windows.SetWindowPos(w.hwnd, 0, left, top, right-left, bottom-top, windows.SWP_NOZORDER|windows.SWP_NOACTIVATE|windows.SWP_NOREDRAW)
 }
 
 // Adapted from https://blogs.msdn.microsoft.com/oldnewthing/20060126-00/?p=32513/
@@ -690,7 +723,7 @@ func (w *window) runLoop() {
 	msg := new(windows.Msg)
 loop:
 	for {
-		anim := w.animating
+		anim := w.animating || w.boundsAnim.active
 		if anim && !windows.PeekMessage(msg, 0, 0, 0, windows.PM_NOREMOVE) {
 			w.draw(false)
 			continue
@@ -825,6 +858,7 @@ func (w *window) Configure(options []Option) {
 	w.config.apply(metric, options)
 	windows.SetWindowText(w.hwnd, w.config.Title)
 	requestedMode := w.config.Mode
+	windowLogf("configure.request hwnd=%#x previous=%s requested=%s configured=%t rect=%s normal=%s has_normal=%t", w.hwnd, previousMode, requestedMode, w.configured, formatWindowRect(windows.GetWindowRect(w.hwnd)), formatWindowRect(w.normalRect), w.hasNormalRect)
 	if w.boundsAnim.active {
 		w.cancelBoundsAnimation()
 	}
@@ -834,7 +868,13 @@ func (w *window) Configure(options []Option) {
 		from := windows.GetWindowRect(w.hwnd)
 		to := from
 		if requestedMode == Maximized {
+			if previousMode == Windowed && from.Right > from.Left && from.Bottom > from.Top {
+				w.normalRect = from
+				w.hasNormalRect = true
+			}
 			to = windows.GetMonitorInfo(w.hwnd).WorkArea
+		} else if w.hasNormalRect {
+			to = w.normalRect
 		} else {
 			to = windows.GetWindowPlacement(w.hwnd).Rect()
 		}
@@ -844,6 +884,7 @@ func (w *window) Configure(options []Option) {
 			// title-bar state; the final ShowWindow commits the target mode.
 			w.config.Mode = previousMode
 			w.update()
+			windowLogf("configure.animation_started hwnd=%#x previous=%s target=%s from=%s to=%s", w.hwnd, previousMode, requestedMode, formatWindowRect(from), formatWindowRect(to))
 			w.Invalidate()
 			return
 		}
@@ -931,6 +972,7 @@ func (w *window) Configure(options []Option) {
 	// leave the maximized window blank until the next user interaction.
 	w.Invalidate()
 	w.configured = true
+	windowLogf("configure.complete hwnd=%#x mode=%s rect=%s client=%dx%d normal=%s", w.hwnd, w.config.Mode, formatWindowRect(windows.GetWindowRect(w.hwnd)), w.config.Size.X, w.config.Size.Y, formatWindowRect(w.normalRect))
 }
 
 func (w *window) WriteClipboard(mime string, s []byte) {
@@ -1051,6 +1093,7 @@ func (w *window) Perform(acts system.Action) {
 		case system.ActionRaise:
 			w.raise()
 		case system.ActionClose:
+			windowLogf("action.close hwnd=%#x mode=%s rect=%s", w.hwnd, w.config.Mode, formatWindowRect(windows.GetWindowRect(w.hwnd)))
 			windows.AnimateWindow(w.hwnd, 140, windows.AW_HIDE|windows.AW_BLEND)
 			windows.PostMessage(w.hwnd, windows.WM_SYSCOMMAND, windows.SC_CLOSE, 0)
 		}
