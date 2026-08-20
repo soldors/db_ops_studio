@@ -11,6 +11,10 @@ var lucidePaths = map[string][]string{
 		"M 11 17 L 6 12 L 11 7",
 		"M 18 17 L 13 12 L 18 7",
 	},
+	IconExpand: {
+		"M 13 17 L 18 12 L 13 7",
+		"M 6 17 L 11 12 L 6 7",
+	},
 	IconDatabase: {
 		"M 21 5 C 21 6.6569 16.9706 8 12 8 C 7.0294 8 3 6.6569 3 5 C 3 3.3431 7.0294 2 12 2 C 16.9706 2 21 3.3431 21 5 Z",
 		"M 3 5 L 3 19 C 3 20.66 7 22 12 22 C 17 22 21 20.66 21 19 L 21 5",
@@ -140,6 +144,7 @@ var lucidePaths = map[string][]string{
 const (
 	IconChevronDown = "chevron-down"
 	IconCollapse    = "collapse"
+	IconExpand      = "expand"
 	IconDatabase    = "database"
 	IconExport      = "export"
 	IconFile        = "file"

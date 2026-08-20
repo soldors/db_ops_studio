@@ -123,8 +123,10 @@ type View struct {
 	schemaHOffset         float32
 	schemaMaxWidth        int
 	schemaWidth           float32
+	schemaCollapsed       bool
 	schemaSplitterDrag    gesture.Drag
 	schemaSplitterTag     int
+	schemaSplitterHover   bool
 	schemaSplitterActive  bool
 	schemaSplitterStartX  float32
 	schemaSplitterStartW  float32
@@ -188,11 +190,11 @@ func NewView() *View {
 	v.TabOverflow.OnClick = func() { v.tabOverflowOpen = !v.tabOverflowOpen }
 	v.schemaSearch = components.TextField{Placeholder: "筛选对象...", PrefixIcon: icons.IconSearch, Width: unit.Dp(166)}
 	v.schemaRefresh = components.NewIconButton(icons.IconRefresh, "刷新对象树")
-	v.schemaCollapse = components.NewIconButton(icons.IconCollapse, "折叠所有")
+	v.schemaCollapse = components.NewIconButton(icons.IconCollapse, "收起对象资源管理器")
 	v.schemaRefresh.Ghost = true
 	v.schemaCollapse.Ghost = true
 	v.schemaRefresh.OnClick = v.startRefresh
-	v.schemaCollapse.OnClick = v.collapseSchema
+	v.schemaCollapse.OnClick = v.toggleSchemaPanel
 	v.Execute.OnClick = v.runQuery
 	v.CancelQuery.OnClick = v.cancelQuery
 	v.Format.OnClick = v.formatSQL
@@ -364,6 +366,17 @@ func (v *View) collapseSchema() {
 		}
 	}
 	walk(v.schemaRoot)
+}
+
+func (v *View) toggleSchemaPanel() {
+	v.schemaCollapsed = !v.schemaCollapsed
+	if v.schemaCollapsed {
+		v.schemaCollapse.Icon = icons.IconExpand
+		v.schemaCollapse.Hint = "展开对象资源管理器"
+	} else {
+		v.schemaCollapse.Icon = icons.IconCollapse
+		v.schemaCollapse.Hint = "收起对象资源管理器"
+	}
 }
 
 func (v *View) applyDatabaseContext(sqlText string) string {
@@ -1719,19 +1732,22 @@ func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimension
 }
 
 func (v *View) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
+	children := []gio.FlexChild{
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSchemaTree(gtx, th) }),
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSchemaSplitter(gtx) }),
-		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutToolbar(gtx, th) }),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSQLToolbar(gtx, th) }),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
-				gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutEditorAndResult(gtx, th) }),
-			)
-		}),
-	)
+	}
+	if !v.schemaCollapsed {
+		children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSchemaSplitter(gtx) }))
+	}
+	children = append(children, gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutToolbar(gtx, th) }),
+			gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSQLToolbar(gtx, th) }),
+			gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
+			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutEditorAndResult(gtx, th) }),
+		)
+	}))
+	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx, children...)
 }
 
 func (v *View) layoutSchemaSplitter(gtx gio.Context) gio.Dimensions {
@@ -1739,9 +1755,26 @@ func (v *View) layoutSchemaSplitter(gtx gio.Context) gio.Dimensions {
 	gtx.Constraints.Min.X = width
 	gtx.Constraints.Max.X = width
 	gtx.Constraints.Min.Y = 0
+	height := gtx.Constraints.Max.Y
+	// Gio does not implicitly clip pointer operations to a widget's layout
+	// dimensions. Restrict the drag/cursor hit area to the 5px splitter.
+	defer clip.Rect{Max: image.Pt(width, height)}.Push(gtx.Ops).Pop()
 	event.Op(gtx.Ops, &v.schemaSplitterTag)
 	v.schemaSplitterDrag.Add(gtx.Ops)
-	pointer.CursorColResize.Add(gtx.Ops)
+	for {
+		e, ok := gtx.Event(pointer.Filter{Target: &v.schemaSplitterTag, Kinds: pointer.Enter | pointer.Move | pointer.Leave})
+		if !ok {
+			break
+		}
+		switch e.(type) {
+		case pointer.Event:
+			pe := e.(pointer.Event)
+			v.schemaSplitterHover = pe.Kind != pointer.Leave
+		}
+	}
+	if v.schemaSplitterHover || v.schemaSplitterActive {
+		pointer.CursorColResize.Add(gtx.Ops)
+	}
 	for {
 		e, ok := v.schemaSplitterDrag.Update(gtx.Metric, gtx.Source, gesture.Horizontal)
 		if !ok {
@@ -1772,7 +1805,6 @@ func (v *View) layoutSchemaSplitter(gtx gio.Context) gio.Dimensions {
 	}
 	// Keep the full-width hit target for dragging, but only paint a short,
 	// centered divider so it cannot be mistaken for a second scrollbar.
-	height := gtx.Constraints.Max.Y
 	lineHeight := gtx.Dp(28)
 	if lineHeight > height {
 		lineHeight = height
@@ -1802,6 +1834,18 @@ func (v *View) drawAnimatedRefresh(gtx gio.Context, col color.NRGBA) gio.Dimensi
 
 func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return components.Card(gtx, theme.ColorSurfaceContainerLow, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+		if v.schemaCollapsed {
+			width := gtx.Dp(26)
+			height := gtx.Constraints.Max.Y
+			gtx.Constraints.Min.X = width
+			gtx.Constraints.Max.X = width
+			gtx.Constraints.Min.Y = 0
+			gtx.Constraints.Max.Y = height
+			// Keep the panel's full height while the only visible control stays
+			// at the top and retains its normal compact hit target.
+			v.schemaCollapse.Layout(gtx, th)
+			return gio.Dimensions{Size: image.Pt(width, height)}
+		}
 		width := v.schemaWidth
 		if width < 160 {
 			width = 160
