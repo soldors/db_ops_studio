@@ -697,9 +697,6 @@ func (w *window) advanceBoundsAnimation(now time.Time) {
 		_ = windows.KillTimer(w.hwnd, a.timerID)
 		windowLogf("bounds_anim.finish hwnd=%#x target=%s", w.hwnd, a.targetMode)
 		w.config.Mode = a.targetMode
-		if w.hasNormalRect {
-			windows.SetWindowNormalRect(w.hwnd, w.normalRect)
-		}
 		a.finalizing = true
 		to := a.to
 		windows.SetWindowPos(w.hwnd, 0, to.Left, to.Top, to.Right-to.Left, to.Bottom-to.Top, windows.SWP_NOZORDER|windows.SWP_NOACTIVATE|windows.SWP_NOREDRAW|windows.SWP_FRAMECHANGED)
