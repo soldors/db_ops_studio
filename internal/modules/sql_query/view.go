@@ -150,6 +150,7 @@ type View struct {
 	statusSetAt           time.Time
 	lastDuration          time.Duration
 	Grid                  *components.DataGrid
+	invalidate            func()
 }
 
 type exportCompletion struct {
@@ -250,6 +251,20 @@ func NewView() *View {
 func (v *View) setStatus(msg string) {
 	v.status = msg
 	v.statusSetAt = time.Now()
+}
+
+// SetInvalidate injects the window-level redraw callback. Gio does not
+// automatically emit a FrameEvent when a background goroutine finishes, so
+// async database metadata must explicitly invalidate the window.
+func (v *View) SetInvalidate(fn func()) {
+	v.invalidate = fn
+}
+
+func (v *View) enqueueLoadResult(fn func()) {
+	v.loadResults <- fn
+	if v.invalidate != nil {
+		v.invalidate()
+	}
 }
 
 func (v *View) clearStatus() {
@@ -412,7 +427,7 @@ func (v *View) runQuery() {
 	go func(page *QueryPage, profile *config.ConnectionProfile, databaseName string) {
 		rs, err := v.executeQuery(ctx, driver, dsn, sqlText, profile, databaseName)
 		duration := time.Since(start)
-		v.loadResults <- func() {
+		v.enqueueLoadResult(func() {
 			v.queryRunning = false
 			page.Duration = duration
 			if err != nil {
@@ -423,7 +438,7 @@ func (v *View) runQuery() {
 			v.applyResult(page, rs)
 			v.setStatus(fmt.Sprintf("查询成功: %d 行，%d 列，耗时 %d ms", len(rs.Rows), len(rs.Columns), duration.Milliseconds()))
 			page.Status = v.status
-		}
+		})
 	}(page, &queryProfile, databaseName)
 }
 
@@ -640,7 +655,7 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 		workerStarted := time.Now()
 		children, ok := v.loadNodeChildrenData(node, &profile)
 		diagnostics.Schemaf("expand.worker.done path=%q type=%s ok=%t children=%d elapsed_ms=%d", path, node.NodeType, ok, len(children), time.Since(workerStarted).Milliseconds())
-		v.loadResults <- func() {
+		v.enqueueLoadResult(func() {
 			if ok {
 				assignSchemaConnection(children, node.Connection)
 				node.Children = children
@@ -658,7 +673,7 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 			}
 			delete(v.loading, path)
 			diagnostics.Schemaf("expand.ui.done path=%q type=%s ok=%t children=%d total_ms=%d", path, node.NodeType, ok, len(node.Children), time.Since(started).Milliseconds())
-		}
+		})
 	}()
 }
 
@@ -715,7 +730,7 @@ func (v *View) maybeStartGlobalSchemaSearch() {
 			}
 		}
 		walk(root)
-		v.loadResults <- func() {
+		v.enqueueLoadResult(func() {
 			if v.schemaRoot == root && v.schemaSearchLast == query {
 				for _, update := range updates {
 					if update.node == nil {
@@ -731,7 +746,7 @@ func (v *View) maybeStartGlobalSchemaSearch() {
 			if v.schemaSearchLast == query {
 				v.schemaSearchLoading = false
 			}
-		}
+		})
 	}(query, root, &profileCopy)
 }
 
@@ -782,7 +797,7 @@ func (v *View) startCompletionColumnLoad(profile *config.ConnectionProfile, data
 	profileCopy := *profile
 	go func() {
 		columns, err := v.loadCompletionColumns(&profileCopy, database)
-		v.loadResults <- func() {
+		v.enqueueLoadResult(func() {
 			catalog.loading = false
 			if err != nil {
 				// A temporary connection or metadata permission failure must not
@@ -798,7 +813,7 @@ func (v *View) startCompletionColumnLoad(profile *config.ConnectionProfile, data
 			sort.Strings(names)
 			catalog.addEntities(names)
 			catalog.addColumns(columns)
-		}
+		})
 	}()
 }
 

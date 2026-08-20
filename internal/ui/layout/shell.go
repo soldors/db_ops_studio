@@ -57,7 +57,8 @@ var moduleMetas = [...]moduleMeta{
 type Shell struct {
 	Active ModuleID
 
-	views [6]ModuleView
+	views     [6]ModuleView
+	queryView *sql_query.View
 
 	// OnWindowAction 由 main 注入 app.Window.Perform 动作。
 	OnWindowAction func(kind string)
@@ -74,16 +75,26 @@ type Shell struct {
 
 // NewShell 创建主窗口骨架，默认激活 SQL Server 跟踪模块。
 func NewShell() *Shell {
+	queryView := sql_query.NewView()
 	return &Shell{
-		Active: ModuleMSSQL,
+		Active:    ModuleMSSQL,
+		queryView: queryView,
 		views: [6]ModuleView{
 			mssql_profiler.NewView(),
 			oracle_profiler.NewView(),
-			sql_query.NewView(),
+			queryView,
 			api_client.NewView(),
 			ssh_terminal.NewView(),
 			settings.NewView(),
 		},
+	}
+}
+
+// SetInvalidate wires the application window's redraw callback into the SQL
+// query view so background metadata loads render as soon as they finish.
+func (s *Shell) SetInvalidate(fn func()) {
+	if s.queryView != nil {
+		s.queryView.SetInvalidate(fn)
 	}
 }
 

@@ -35,6 +35,7 @@ func main() {
 func run(w *app.Window) error {
 	th := theme.New()
 	shell := applayout.NewShell()
+	shell.SetInvalidate(w.Invalidate)
 	shell.OnWindowAction = func(kind string) {
 		switch kind {
 		case "min":
