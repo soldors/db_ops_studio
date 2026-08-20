@@ -51,6 +51,7 @@ type window struct {
 
 	animating  bool
 	configured bool
+	boundsAnim windowBoundsAnimation
 
 	borderSize image.Point
 	config     Config
@@ -59,6 +60,17 @@ type window struct {
 	// invMu avoids the race between destroying the window and Invalidate.
 	invMu sync.Mutex
 }
+
+type windowBoundsAnimation struct {
+	active     bool
+	targetMode WindowMode
+	from, to   windows.Rect
+	started    time.Time
+	duration   time.Duration
+	timerID    uintptr
+}
+
+const windowBoundsAnimationTimer = uintptr(0xDB0)
 
 const _WM_WAKEUP = windows.WM_USER + iota
 
@@ -252,6 +264,15 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 				return 0
 			}
 		}
+	case windows.WM_NCLBUTTONDBLCLK:
+		if !w.config.Decorated && wParam == windows.HTCAPTION && w.config.Mode != Fullscreen {
+			target := Maximized
+			if w.config.Mode == Maximized {
+				target = Windowed
+			}
+			w.Configure([]Option{target.Option()})
+			return 0
+		}
 	case windows.WM_LBUTTONDOWN:
 		w.pointerButton(pointer.ButtonPrimary, true, lParam, getModifiers())
 	case windows.WM_LBUTTONUP:
@@ -298,6 +319,11 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 		w.scrollEvent(wParam, lParam, false, getModifiers())
 	case windows.WM_MOUSEHWHEEL:
 		w.scrollEvent(wParam, lParam, true, getModifiers())
+	case windows.WM_TIMER:
+		if wParam == windowBoundsAnimationTimer {
+			w.advanceBoundsAnimation(time.Now())
+			return 0
+		}
 	case windows.WM_DESTROY:
 		w.ProcessEvent(Win32ViewEvent{})
 		w.ProcessEvent(DestroyEvent{})
@@ -314,6 +340,12 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 		if w.config.Decorated {
 			// Let Windows handle decorations.
 			break
+		}
+		if w.boundsAnim.active {
+			// During interpolation the outer rectangle is intentionally between
+			// normal and maximized sizes. Let the client follow that rectangle;
+			// the work-area adjustment is applied by the final ShowWindow call.
+			return 0
 		}
 		// No client areas; we draw decorations ourselves.
 		if wParam != 1 {
@@ -335,14 +367,16 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 	case windows.WM_PAINT:
 		w.draw(true)
 	case windows.WM_SIZE:
-		switch wParam {
-		case windows.SIZE_MINIMIZED:
-			w.config.Mode = Minimized
-		case windows.SIZE_MAXIMIZED:
-			w.config.Mode = Maximized
-		case windows.SIZE_RESTORED:
-			if w.config.Mode != Fullscreen {
-				w.config.Mode = Windowed
+		if !w.boundsAnim.active {
+			switch wParam {
+			case windows.SIZE_MINIMIZED:
+				w.config.Mode = Minimized
+			case windows.SIZE_MAXIMIZED:
+				w.config.Mode = Maximized
+			case windows.SIZE_RESTORED:
+				if w.config.Mode != Fullscreen {
+					w.config.Mode = Windowed
+				}
 			}
 		}
 		w.update()
@@ -585,6 +619,72 @@ func (w *window) scrollEvent(wParam, lParam uintptr, horizontal bool, kmods key.
 	})
 }
 
+func (w *window) cancelBoundsAnimation() {
+	if !w.boundsAnim.active {
+		return
+	}
+	_ = windows.KillTimer(w.hwnd, w.boundsAnim.timerID)
+	w.boundsAnim.active = false
+}
+
+func easeWindowBounds(t float64) float64 {
+	if t < 0.5 {
+		return 4 * t * t * t
+	}
+	p := -2*t + 2
+	return 1 - p*p*p/2
+}
+
+func (w *window) startBoundsAnimation(from, to windows.Rect, targetMode WindowMode) bool {
+	if from == to {
+		return false
+	}
+	w.cancelBoundsAnimation()
+	w.boundsAnim = windowBoundsAnimation{
+		active:     true,
+		targetMode: targetMode,
+		from:       from,
+		to:         to,
+		started:    time.Now(),
+		duration:   220 * time.Millisecond,
+		timerID:    windowBoundsAnimationTimer,
+	}
+	if err := windows.SetTimer(w.hwnd, w.boundsAnim.timerID, 16, 0); err != nil {
+		w.boundsAnim.active = false
+		return false
+	}
+	return true
+}
+
+func (w *window) advanceBoundsAnimation(now time.Time) {
+	a := &w.boundsAnim
+	if !a.active {
+		return
+	}
+	p := float64(now.Sub(a.started)) / float64(a.duration)
+	if p >= 1 {
+		_ = windows.KillTimer(w.hwnd, a.timerID)
+		a.active = false
+		w.config.Mode = a.targetMode
+		showMode := int32(windows.SW_RESTORE)
+		if a.targetMode == Maximized {
+			showMode = windows.SW_SHOWMAXIMIZED
+		}
+		windows.ShowWindow(w.hwnd, showMode)
+		windows.UpdateWindow(w.hwnd)
+		w.update()
+		w.Invalidate()
+		return
+	}
+	eased := easeWindowBounds(p)
+	left := int32(float64(a.from.Left) + float64(a.to.Left-a.from.Left)*eased)
+	top := int32(float64(a.from.Top) + float64(a.to.Top-a.from.Top)*eased)
+	right := int32(float64(a.from.Right) + float64(a.to.Right-a.from.Right)*eased)
+	bottom := int32(float64(a.from.Bottom) + float64(a.to.Bottom-a.from.Bottom)*eased)
+	windows.SetWindowPos(w.hwnd, 0, left, top, right-left, bottom-top, windows.SWP_NOZORDER|windows.SWP_NOACTIVATE)
+	w.Invalidate()
+}
+
 // Adapted from https://blogs.msdn.microsoft.com/oldnewthing/20060126-00/?p=32513/
 func (w *window) runLoop() {
 	msg := new(windows.Msg)
@@ -724,11 +824,29 @@ func (w *window) Configure(options []Option) {
 	previousMode := w.config.Mode
 	w.config.apply(metric, options)
 	windows.SetWindowText(w.hwnd, w.config.Title)
-	transition := !w.config.Decorated && w.config.Mode != previousMode && w.config.Mode != Fullscreen && w.config.Title != ""
-	if transition && w.configured {
-		// Hide the old frame before changing native bounds so D3D surface
-		// recreation appears as a short, smooth transition instead of a flash.
-		windows.AnimateWindow(w.hwnd, 140, windows.AW_HIDE|windows.AW_BLEND)
+	requestedMode := w.config.Mode
+	if w.boundsAnim.active {
+		w.cancelBoundsAnimation()
+	}
+	if w.configured && !w.config.Decorated &&
+		((previousMode == Windowed && requestedMode == Maximized) ||
+			(previousMode == Maximized && requestedMode == Windowed)) {
+		from := windows.GetWindowRect(w.hwnd)
+		to := from
+		if requestedMode == Maximized {
+			to = windows.GetMonitorInfo(w.hwnd).WorkArea
+		} else {
+			to = windows.GetWindowPlacement(w.hwnd).Rect()
+		}
+		if w.startBoundsAnimation(from, to, requestedMode) {
+			// Keep the current mode while the native rectangle is interpolated.
+			// WM_SIZE then updates dimensions without prematurely changing the
+			// title-bar state; the final ShowWindow commits the target mode.
+			w.config.Mode = previousMode
+			w.update()
+			w.Invalidate()
+			return
+		}
 	}
 
 	style := windows.GetWindowLong(w.hwnd, windows.GWL_STYLE)
@@ -812,9 +930,6 @@ func (w *window) Configure(options []Option) {
 	// Queue one Gio frame as well so a transient out-of-date surface cannot
 	// leave the maximized window blank until the next user interaction.
 	w.Invalidate()
-	if transition && w.config.Mode != Minimized {
-		windows.AnimateWindow(w.hwnd, 140, windows.AW_CENTER|windows.AW_BLEND|windows.AW_ACTIVATE)
-	}
 	w.configured = true
 }
 
