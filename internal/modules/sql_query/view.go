@@ -1832,8 +1832,18 @@ func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimension
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children...)
 	})
 	call := macro.Stop()
-	defer op.Offset(image.Pt(gtx.Constraints.Max.X-width, gtx.Dp(30))).Push(gtx.Ops).Pop()
-	call.Add(gtx.Ops)
+	// The toolbar is followed by the SQL action row in the parent Flex. Defer
+	// the popup so it is composited above that row, matching the SelectBox
+	// overlay behavior and keeping the menu fully visible.
+	var deferred op.CallOp
+	func() {
+		m := op.Record(gtx.Ops)
+		trans := op.Offset(image.Pt(gtx.Constraints.Max.X-width, gtx.Dp(30))).Push(gtx.Ops)
+		call.Add(gtx.Ops)
+		trans.Pop()
+		deferred = m.Stop()
+	}()
+	op.Defer(gtx.Ops, deferred)
 	return gio.Dimensions{}
 }
 
