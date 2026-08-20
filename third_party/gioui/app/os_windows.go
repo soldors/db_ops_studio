@@ -728,7 +728,10 @@ func (w *window) runLoop() {
 	msg := new(windows.Msg)
 loop:
 	for {
-		anim := w.animating || w.boundsAnim.active
+		// Keep the already-presented surface while the native bounds animate.
+		// Rendering every intermediate size would make the D3D11 backend call
+		// ResizeBuffers for every timer tick, which produces visible white frames.
+		anim := w.animating
 		if anim && !windows.PeekMessage(msg, 0, 0, 0, windows.PM_NOREMOVE) {
 			w.draw(false)
 			continue
