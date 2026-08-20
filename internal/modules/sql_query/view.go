@@ -28,6 +28,7 @@ import (
 	gio "gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -188,6 +189,8 @@ func NewView() *View {
 	v.schemaSearch = components.TextField{Placeholder: "筛选对象...", PrefixIcon: icons.IconSearch, Width: unit.Dp(166)}
 	v.schemaRefresh = components.NewIconButton(icons.IconRefresh, "刷新对象树")
 	v.schemaCollapse = components.NewIconButton(icons.IconCollapse, "折叠所有")
+	v.schemaRefresh.Ghost = true
+	v.schemaCollapse.Ghost = true
 	v.schemaRefresh.OnClick = v.startRefresh
 	v.schemaCollapse.OnClick = v.collapseSchema
 	v.Execute.OnClick = v.runQuery
@@ -1767,15 +1770,22 @@ func (v *View) layoutSchemaSplitter(gtx gio.Context) gio.Dimensions {
 	if v.schemaSplitterActive {
 		line = theme.ColorPrimary
 	}
-	return components.Background(gtx, line, func(gtx gio.Context) gio.Dimensions {
-		return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			inner := gtx.Dp(2)
-			gtx.Constraints.Min.X = inner
-			gtx.Constraints.Max.X = inner
-			gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
-			return gio.Dimensions{Size: image.Pt(inner, gtx.Constraints.Max.Y)}
-		})
-	})
+	// Keep the full-width hit target for dragging, but only paint a short,
+	// centered divider so it cannot be mistaken for a second scrollbar.
+	height := gtx.Constraints.Max.Y
+	lineHeight := gtx.Dp(28)
+	if lineHeight > height {
+		lineHeight = height
+	}
+	if lineHeight > 0 {
+		inner := gtx.Dp(2)
+		x := (width - inner) / 2
+		y := (height - lineHeight) / 2
+		defer op.Offset(image.Pt(x, y)).Push(gtx.Ops).Pop()
+		defer clip.Rect{Max: image.Pt(inner, lineHeight)}.Push(gtx.Ops).Pop()
+		paint.Fill(gtx.Ops, line)
+	}
+	return gio.Dimensions{Size: image.Pt(width, height)}
 }
 
 func (v *View) drawAnimatedRefresh(gtx gio.Context, col color.NRGBA) gio.Dimensions {
@@ -1810,15 +1820,19 @@ func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 				return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
 					return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						return gio.Flex{Axis: gio.Horizontal, Spacing: gio.SpaceBetween}.Layout(gtx,
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+							gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 								lbl := material.Body1(th.Theme, "连接")
 								lbl.Color = theme.ColorOnSurface
 								lbl.TextSize = unit.Sp(12)
 								return lbl.Layout(gtx)
 							}),
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.schemaRefresh.Layout(gtx, th) }),
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.schemaCollapse.Layout(gtx, th) }),
+							gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+								return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+									gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.schemaRefresh.Layout(gtx, th) }),
+									gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.schemaCollapse.Layout(gtx, th) }),
+								)
+							}),
 						)
 					})
 				})

@@ -22,7 +22,10 @@ type IconButton struct {
 	Icon     string
 	Hint     string
 	Disabled bool
-	OnClick  func()
+	// Ghost keeps the compact control transparent until it is hovered.
+	// It is used by secondary controls such as the schema tree actions.
+	Ghost   bool
+	OnClick func()
 }
 
 func NewIconButton(icon, hint string) *IconButton {
@@ -41,13 +44,23 @@ func (b *IconButton) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return gio.Stack{}.Layout(gtx,
 		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
 			return b.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-				gtx.Constraints.Min = image.Pt(gtx.Dp(30), gtx.Dp(30))
+				size := gtx.Dp(30)
+				if b.Ghost {
+					size = gtx.Dp(26)
+				}
+				gtx.Constraints.Min = image.Pt(size, size)
 				gtx.Constraints.Max = gtx.Constraints.Min
 				bg := theme.ColorSurfaceContainerHighest
 				fg := theme.ColorOnSurfaceVariant
 				if b.Disabled {
 					bg = theme.ColorSurfaceContainerLow
 					fg = theme.ColorOutline
+				} else if b.Ghost {
+					bg = color.NRGBA{}
+					if b.click.Hovered() {
+						bg = color.NRGBA{R: 0xD0, G: 0xBC, B: 0xFF, A: 0x24}
+						fg = theme.ColorPrimary
+					}
 				} else if b.click.Hovered() {
 					bg = color.NRGBA{R: 0xD0, G: 0xBC, B: 0xFF, A: 0x24}
 					fg = theme.ColorPrimary
