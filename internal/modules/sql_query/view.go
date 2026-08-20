@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "github.com/microsoft/go-mssqldb"
@@ -115,7 +116,8 @@ type View struct {
 	aliasRequests       chan aliasParseRequest
 	aliasResults        chan aliasParseResult
 
-	schemaDB              *sql.DB
+	schemaDBMu            sync.Mutex
+	schemaDBs             map[string]*sql.DB
 	schemaRows            []schemaRow
 	schemaList            widget.List
 	schemaHList           widget.List
@@ -309,10 +311,7 @@ func (v *View) startRefresh() {
 	// Refresh resets the browser to the connection list. Connections remain
 	// closed until the user explicitly opens one by double-clicking it.
 	v.schemaRoot = v.newConnectionSchemaRoot()
-	if v.schemaDB != nil {
-		v.schemaDB.Close()
-	}
-	v.schemaDB = nil
+	v.closeSchemaDBs()
 	for path := range v.loading {
 		delete(v.loading, path)
 	}
@@ -507,10 +506,7 @@ func (v *View) formatSQL() {
 }
 
 func (v *View) loadSchema() {
-	if v.schemaDB != nil {
-		v.schemaDB.Close()
-		v.schemaDB = nil
-	}
+	v.closeSchemaDBs()
 	v.schemaRoot = v.newConnectionSchemaRoot()
 	v.syncDatabaseOptions()
 }
@@ -522,6 +518,47 @@ func (v *View) newConnectionSchemaRoot() *SchemaNode {
 	}
 	root.Count = len(root.Children)
 	return root
+}
+
+func (v *View) closeSchemaDBs() {
+	v.schemaDBMu.Lock()
+	defer v.schemaDBMu.Unlock()
+	for name, db := range v.schemaDBs {
+		if db != nil {
+			_ = db.Close()
+		}
+		delete(v.schemaDBs, name)
+	}
+}
+
+func (v *View) schemaDBFor(profile *config.ConnectionProfile) (*sql.DB, error) {
+	if profile == nil {
+		return nil, fmt.Errorf("missing connection profile")
+	}
+	name := profile.Name
+	v.schemaDBMu.Lock()
+	defer v.schemaDBMu.Unlock()
+	if v.schemaDBs == nil {
+		v.schemaDBs = make(map[string]*sql.DB)
+	}
+	if db := v.schemaDBs[name]; db != nil {
+		return db, nil
+	}
+	driver, dsn, err := v.buildDSN(profile)
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		return nil, err
+	}
+	// Metadata queries are short and read-only. Keep a small warm pool so
+	// expanding sibling nodes does not perform a new login handshake.
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(2)
+	db.SetConnMaxLifetime(15 * time.Minute)
+	v.schemaDBs[name] = db
+	return db, nil
 }
 
 func (v *View) connectionNode(p *config.ConnectionProfile) *SchemaNode {
@@ -603,6 +640,7 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 				node.Count = len(children)
 				node.Online = true
 				node.Desc = "在线"
+				node.Expanded = true
 				v.registerCompletionEntities(&profile, node, children)
 			} else {
 				node.Children = nil
@@ -610,7 +648,6 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 				node.Desc = "打开失败"
 				node.Expanded = false
 			}
-			node.Expanded = true
 			delete(v.loading, path)
 		}
 	}()
@@ -766,15 +803,10 @@ func (v *View) loadCompletionColumns(profile *config.ConnectionProfile, database
 		// qualifies the selected catalog explicitly.
 		connectionProfile.Database = ""
 	}
-	driver, dsn, err := v.buildDSN(&connectionProfile)
+	db, err := v.schemaDBFor(&connectionProfile)
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open(driver, dsn)
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -827,26 +859,17 @@ func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfil
 		return nil, false
 	}
 
-	// Each connection branch owns its metadata session. This is important now
-	// that the browser can contain several saved connections at once.
-	db := v.schemaDB
-	if node.NodeType == "connection" || db == nil {
-		driver, dsn, err := v.buildDSN(p)
-		if err != nil {
-			return nil, false
-		}
-		db, err = sql.Open(driver, dsn)
-		if err != nil {
-			return nil, false
-		}
-		defer db.Close()
+	// Reuse a warm metadata pool for the whole connection branch. Opening a
+	// fresh sql.DB for every tree node repeats the database login handshake and
+	// is the main reason expansion felt slower than DBX.
+	db, err := v.schemaDBFor(p)
+	if err != nil {
+		return nil, false
 	}
-	db.SetMaxOpenConns(4)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	var children []*SchemaNode
-	var err error
 	switch p.Type {
 	case config.ProfileMSSQL:
 		switch node.NodeType {
