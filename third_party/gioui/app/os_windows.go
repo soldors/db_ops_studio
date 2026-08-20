@@ -353,6 +353,20 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 			cr := windows.GetClientRect(w.hwnd)
 			bw = r.Right - r.Left - (cr.Right - cr.Left)
 			bh = r.Bottom - r.Top - (cr.Bottom - cr.Top)
+		} else {
+			// With custom decorations Windows may otherwise maximize the outer
+			// window to the full monitor rectangle, including the taskbar. Keep
+			// both the position and size inside the monitor work area so the
+			// client surface and the taskbar never overlap.
+			mi := windows.GetMonitorInfo(w.hwnd)
+			mm.PtMaxPosition = windows.Point{
+				X: mi.WorkArea.Left - mi.Monitor.Left,
+				Y: mi.WorkArea.Top - mi.Monitor.Top,
+			}
+			mm.PtMaxSize = windows.Point{
+				X: mi.WorkArea.Right - mi.WorkArea.Left,
+				Y: mi.WorkArea.Bottom - mi.WorkArea.Top,
+			}
 		}
 		if p := w.config.MinSize; p.X > 0 || p.Y > 0 {
 			mm.PtMinTrackSize = windows.Point{
