@@ -125,7 +125,6 @@ type View struct {
 	schemaWidth           float32
 	schemaCollapsed       bool
 	schemaSplitterDrag    gesture.Drag
-	schemaSplitterTag     int
 	schemaSplitterHover   bool
 	schemaSplitterActive  bool
 	schemaSplitterStartX  float32
@@ -1736,7 +1735,9 @@ func (v *View) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSchemaTree(gtx, th) }),
 	}
 	if !v.schemaCollapsed {
-		children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSchemaSplitter(gtx) }))
+		children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSchemaSplitterSpacer(gtx)
+		}))
 	}
 	children = append(children, gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
@@ -1747,36 +1748,58 @@ func (v *View) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutEditorAndResult(gtx, th) }),
 		)
 	}))
-	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx, children...)
+	return gio.Stack{}.Layout(gtx,
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Horizontal}.Layout(gtx, children...)
+		}),
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+			if v.schemaCollapsed {
+				return gio.Dimensions{Size: gtx.Constraints.Max}
+			}
+			return v.layoutSchemaSplitterOverlay(gtx)
+		}),
+	)
 }
 
-func (v *View) layoutSchemaSplitter(gtx gio.Context) gio.Dimensions {
-	width := gtx.Dp(5)
+func (v *View) layoutSchemaSplitterSpacer(gtx gio.Context) gio.Dimensions {
+	width := gtx.Dp(8)
 	gtx.Constraints.Min.X = width
 	gtx.Constraints.Max.X = width
-	gtx.Constraints.Min.Y = 0
+	return gio.Dimensions{Size: image.Pt(width, gtx.Constraints.Max.Y)}
+}
+
+func (v *View) layoutSchemaSplitterOverlay(gtx gio.Context) gio.Dimensions {
+	width := gtx.Constraints.Max.X
 	height := gtx.Constraints.Max.Y
-	// Gio does not implicitly clip pointer operations to a widget's layout
-	// dimensions. Restrict the drag/cursor hit area to the 5px splitter.
-	defer clip.Rect{Max: image.Pt(width, height)}.Push(gtx.Ops).Pop()
-	event.Op(gtx.Ops, &v.schemaSplitterTag)
+	metric := gtx.Metric
+	boundary := gtx.Dp(unit.Dp(v.schemaWidth)) + gtx.Dp(4)
+	hitHalf := gtx.Dp(4)
+	if hitHalf < 1 {
+		hitHalf = 1
+	}
+	if boundary < hitHalf {
+		boundary = hitHalf
+	}
+	if boundary+hitHalf > width {
+		boundary = width - hitHalf
+	}
+
+	// The event target lives in the body coordinate system, which does not
+	// move when schemaWidth changes. This prevents the local pointer position
+	// from jumping as the splitter is dragged.
+	defer clip.Rect{Min: image.Pt(boundary-hitHalf, 0), Max: image.Pt(boundary+hitHalf, height)}.Push(gtx.Ops).Pop()
 	v.schemaSplitterDrag.Add(gtx.Ops)
 	for {
-		e, ok := gtx.Event(pointer.Filter{Target: &v.schemaSplitterTag, Kinds: pointer.Enter | pointer.Move | pointer.Leave})
+		e, ok := gtx.Event(pointer.Filter{Target: &v.schemaSplitterDrag, Kinds: pointer.Enter | pointer.Move | pointer.Leave})
 		if !ok {
 			break
 		}
-		switch e.(type) {
-		case pointer.Event:
-			pe := e.(pointer.Event)
+		if pe, ok := e.(pointer.Event); ok {
 			v.schemaSplitterHover = pe.Kind != pointer.Leave
 		}
 	}
-	if v.schemaSplitterHover || v.schemaSplitterActive {
-		pointer.CursorColResize.Add(gtx.Ops)
-	}
 	for {
-		e, ok := v.schemaSplitterDrag.Update(gtx.Metric, gtx.Source, gesture.Horizontal)
+		e, ok := v.schemaSplitterDrag.Update(metric, gtx.Source, gesture.Horizontal)
 		if !ok {
 			break
 		}
@@ -1787,7 +1810,7 @@ func (v *View) layoutSchemaSplitter(gtx gio.Context) gio.Dimensions {
 			v.schemaSplitterStartW = v.schemaWidth
 		case pointer.Drag:
 			if v.schemaSplitterActive {
-				v.schemaWidth = v.schemaSplitterStartW + (e.Position.X-v.schemaSplitterStartX)/gtx.Metric.PxPerDp
+				v.schemaWidth = v.schemaSplitterStartW + (e.Position.X-v.schemaSplitterStartX)/metric.PxPerDp
 				if v.schemaWidth < 160 {
 					v.schemaWidth = 160
 				}
@@ -1799,22 +1822,26 @@ func (v *View) layoutSchemaSplitter(gtx gio.Context) gio.Dimensions {
 			v.schemaSplitterActive = false
 		}
 	}
+
+	if v.schemaSplitterActive {
+		pointer.CursorColResize.Add(gtx.Ops)
+	} else if v.schemaSplitterHover {
+		defer clip.Rect{Min: image.Pt(boundary-hitHalf, 0), Max: image.Pt(boundary+hitHalf, height)}.Push(gtx.Ops).Pop()
+		pointer.CursorColResize.Add(gtx.Ops)
+	}
 	line := theme.ColorOutlineVariant
 	if v.schemaSplitterActive {
 		line = theme.ColorPrimary
 	}
-	// Keep the full-width hit target for dragging, but only paint a short,
-	// centered divider so it cannot be mistaken for a second scrollbar.
 	lineHeight := gtx.Dp(28)
 	if lineHeight > height {
 		lineHeight = height
 	}
 	if lineHeight > 0 {
-		inner := gtx.Dp(2)
-		x := (width - inner) / 2
+		x := boundary - gtx.Dp(1)
 		y := (height - lineHeight) / 2
 		defer op.Offset(image.Pt(x, y)).Push(gtx.Ops).Pop()
-		defer clip.Rect{Max: image.Pt(inner, lineHeight)}.Push(gtx.Ops).Pop()
+		defer clip.Rect{Max: image.Pt(gtx.Dp(2), lineHeight)}.Push(gtx.Ops).Pop()
 		paint.Fill(gtx.Ops, line)
 	}
 	return gio.Dimensions{Size: image.Pt(width, height)}
