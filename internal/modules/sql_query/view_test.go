@@ -181,3 +181,29 @@ func TestCategoryNodesPreserveDatabaseAndSchemaScope(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncDatabaseOptionsIsBoundToActivePageConnection(t *testing.T) {
+	v := NewView()
+	v.Instance.Options = []string{"连接A", "连接B"}
+	v.Instance.Selected = 0
+	v.schemaRoot = NewSchemaTree()
+	v.schemaRoot.Children = []*SchemaNode{
+		{NodeType: "connection", Name: "连接A", Connection: "连接A", Children: []*SchemaNode{
+			{NodeType: "database", Name: "库A"},
+		}},
+		{NodeType: "connection", Name: "连接B", Connection: "连接B", Children: []*SchemaNode{
+			{NodeType: "database", Name: "库B"},
+		}},
+	}
+	page := v.currentPage()
+	page.Connection = "连接B"
+	page.Database = "库B"
+	v.syncDatabaseOptions()
+
+	if len(v.Schema.Options) != 1 || v.Schema.Options[0] != "库B" {
+		t.Fatalf("database options = %v, want [库B]", v.Schema.Options)
+	}
+	if v.Schema.Current() != "库B" {
+		t.Fatalf("selected database = %q, want 库B", v.Schema.Current())
+	}
+}

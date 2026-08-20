@@ -30,10 +30,12 @@ func (v *View) layoutSQLToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions
 						}),
 						gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Execute.Layout(gtx, th) }),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 							v.CancelQuery.Disabled = !v.queryRunning
 							return v.CancelQuery.Layout(gtx, th)
 						}),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Format.Layout(gtx, th) }),
 					)
 				}),

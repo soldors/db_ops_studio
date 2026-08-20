@@ -19,13 +19,16 @@ import (
 // [ 前缀矢量图标 + 实例名称 + 下拉三角箭头 ]。
 // 点击主区域展开下拉列表，点击列表项完成选择并收起。
 type SelectBox struct {
-	click        widget.Clickable
-	Options      []string
-	Selected     int
-	Icon         string
-	Highlight    bool
-	Width        unit.Dp
-	OnChange     func(index int)
+	click     widget.Clickable
+	Options   []string
+	Selected  int
+	Icon      string
+	Highlight bool
+	Width     unit.Dp
+	OnChange  func(index int)
+	// OnOpen is called after the popup is opened. Owners can use it to close
+	// sibling selectors so only one menu remains active at a time.
+	OnOpen       func()
 	open         bool
 	optionClicks []widget.Clickable
 	dismissTag   int
@@ -77,6 +80,9 @@ func (s *SelectBox) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	}
 	if s.click.Clicked(gtx) && len(s.Options) > 0 {
 		s.open = !s.open
+		if s.open && s.OnOpen != nil {
+			s.OnOpen()
+		}
 	}
 
 	// 使用 Stack：主选择框决定组件高度；下拉列表以 overlay 方式绘制，

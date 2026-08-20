@@ -53,7 +53,11 @@ func (b *IconButton) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				bg := theme.ColorSurfaceContainerHighest
 				fg := theme.ColorOnSurfaceVariant
 				if b.Disabled {
-					bg = theme.ColorSurfaceContainerLow
+					if b.Ghost {
+						bg = color.NRGBA{}
+					} else {
+						bg = theme.ColorSurfaceContainerLow
+					}
 					fg = theme.ColorOutline
 				} else if b.Ghost {
 					bg = color.NRGBA{}

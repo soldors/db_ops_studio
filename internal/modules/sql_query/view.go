@@ -200,9 +200,22 @@ func NewView() *View {
 	v.schemaCollapse.Ghost = true
 	v.schemaRefresh.OnClick = v.startRefresh
 	v.schemaCollapse.OnClick = v.toggleSchemaPanel
+	// Environment selectors share one compact toolbar. Opening one closes its
+	// sibling (and the export selector) so menus never overlap or remain stale.
+	v.Instance.OnOpen = func() {
+		v.Schema.Close()
+		v.ExportFormat.Close()
+	}
+	v.Schema.OnOpen = func() {
+		v.Instance.Close()
+		v.ExportFormat.Close()
+	}
 	v.Execute.OnClick = v.runQuery
 	v.CancelQuery.OnClick = v.cancelQuery
 	v.Format.OnClick = v.formatSQL
+	v.Execute.Ghost = true
+	v.CancelQuery.Ghost = true
+	v.Format.Ghost = true
 	// Give the SQL editor the larger initial area; the result pane remains
 	// available below and can still be resized with the divider.
 	v.splitterValue = 0.70
@@ -212,10 +225,11 @@ func NewView() *View {
 		if len(v.Schema.Options) > i {
 			page := v.currentPage()
 			page.Database = v.Schema.Options[i]
+			v.activeScope.Connection = page.Connection
 			v.activeScope.Database = page.Database
 			page.Completion.visible = false
 			page.Completion.count = 0
-			if p := v.selectedProfile(); p != nil {
+			if p := v.profileForPage(page); p != nil {
 				v.startCompletionColumnLoad(p, page.Database, v.completionCatalog(p, page.Database))
 			}
 		}
@@ -226,6 +240,7 @@ func NewView() *View {
 			page.Connection = v.Instance.Options[i]
 			page.Database = ""
 			v.activeScope.Connection = page.Connection
+			v.activeScope.Database = ""
 			v.loadSchema()
 		}
 	}
@@ -276,6 +291,15 @@ func (v *View) clearStatus() {
 
 func (v *View) selectedProfile() *config.ConnectionProfile {
 	return v.profileByName(v.Instance.Current())
+}
+
+func (v *View) profileForPage(page *QueryPage) *config.ConnectionProfile {
+	if page != nil && page.Connection != "" {
+		if profile := v.profileByName(page.Connection); profile != nil {
+			return profile
+		}
+	}
+	return v.selectedProfile()
 }
 
 func (v *View) profileByName(name string) *config.ConnectionProfile {
@@ -377,7 +401,7 @@ func (v *View) applyDatabaseContext(sqlText string) string {
 	if dbName == "" {
 		return sqlText
 	}
-	p := v.selectedProfile()
+	p := v.profileForPage(v.currentPage())
 	if p == nil {
 		return sqlText
 	}
@@ -395,7 +419,7 @@ func (v *View) runQuery() {
 		return
 	}
 	page := v.currentPage()
-	p := v.selectedProfile()
+	p := v.profileForPage(page)
 	if p == nil {
 		v.setStatus("请先在设置中维护数据库资产")
 		return
@@ -667,6 +691,10 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 				node.Desc = "在线"
 				node.Expanded = true
 				v.registerCompletionEntities(&profile, node, children)
+				// A connection expansion is the source of the database/schema
+				// options shown in the SQL toolbar. Refresh them in the same UI
+				// frame as the tree data so the selector becomes usable immediately.
+				v.syncDatabaseOptions()
 			} else {
 				node.Children = nil
 				node.Online = false
@@ -773,7 +801,7 @@ func (v *View) currentCompletionCatalog(page *QueryPage) *completionCatalog {
 	if page == nil {
 		return newCompletionCatalog()
 	}
-	return v.completionCatalog(v.selectedProfile(), page.Database)
+	return v.completionCatalog(v.profileForPage(page), page.Database)
 }
 
 func (v *View) registerCompletionEntities(profile *config.ConnectionProfile, node *SchemaNode, children []*SchemaNode) {
@@ -1317,6 +1345,7 @@ func (v *View) switchPage(id string) {
 		if p.ID == id {
 			v.activePage = i
 			v.syncPageSelection()
+			v.syncDatabaseOptions()
 			v.syncEnvironmentSelection()
 			return
 		}
@@ -1537,31 +1566,63 @@ func exportResultXLS(path string, page *QueryPage) error {
 }
 
 func (v *View) syncDatabaseOptions() {
+	page := v.currentPage()
+	connectionName := v.Instance.Current()
+	if page != nil && page.Connection != "" {
+		connectionName = page.Connection
+	}
 	opts := make([]string, 0, 8)
+	seen := make(map[string]struct{}, 8)
 	if v.schemaRoot != nil {
 		for _, connection := range v.schemaRoot.Children {
 			if connection == nil || connection.NodeType != "connection" {
 				continue
 			}
+			if connectionName != "" && connection.Name != connectionName && connection.Connection != connectionName {
+				continue
+			}
 			for _, child := range connection.Children {
 				if child != nil && (child.NodeType == "database" || child.NodeType == "schema") {
+					if child.Name == "" {
+						continue
+					}
+					if _, ok := seen[child.Name]; ok {
+						continue
+					}
+					seen[child.Name] = struct{}{}
 					opts = append(opts, child.Name)
 				}
 			}
 		}
 	}
+	// Keep a page's saved target visible while its connection branch is still
+	// loading. Once metadata arrives, the real list replaces this placeholder.
+	if page != nil && page.Database != "" && !containsString(opts, page.Database) {
+		opts = append(opts, page.Database)
+	}
+	if len(opts) == 0 && page != nil {
+		if profile := v.profileForPage(page); profile != nil && profile.Database != "" {
+			opts = append(opts, profile.Database)
+			page.Database = profile.Database
+		}
+	}
 	v.Schema.Options = opts
-	page := v.currentPage()
+	if page == nil {
+		return
+	}
 	if len(opts) > 0 {
-		if page.Database == "" || !containsString(opts, page.Database) {
+		if page.Database == "" {
 			page.Database = opts[0]
 		}
 	} else {
 		page.Database = ""
 	}
+	if v.Schema.Selected >= len(v.Schema.Options) {
+		v.Schema.Selected = 0
+	}
 	v.syncEnvironmentSelection()
 	v.activeScope.Database = page.Database
-	if p := v.selectedProfile(); p != nil && page.Database != "" {
+	if p := v.profileForPage(page); p != nil && page.Database != "" {
 		catalog := v.completionCatalog(p, page.Database)
 		v.startCompletionColumnLoad(p, page.Database, catalog)
 	}
@@ -1596,7 +1657,7 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// closes the export menu whenever another control receives a press.
 	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
 	event.Op(gtx.Ops, &v.dismissTag)
-	if v.ExportFormat.Open() {
+	if v.ExportFormat.Open() || v.Instance.Open() || v.Schema.Open() {
 		for {
 			e, ok := gtx.Event(pointer.Filter{Target: &v.dismissTag, Kinds: pointer.Press})
 			if !ok {
@@ -1604,6 +1665,8 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			}
 			if _, ok := e.(pointer.Event); ok {
 				v.ExportFormat.Close()
+				v.Instance.Close()
+				v.Schema.Close()
 			}
 		}
 	}
@@ -1613,6 +1676,9 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.drainExportResults()
 	v.drainAliasResults()
 	v.syncProfiles()
+	// Keep the environment indicator bound to the active tab even when the
+	// object browser finishes loading metadata asynchronously.
+	v.syncDatabaseOptions()
 	if v.confirmClose {
 		return gio.Stack{Alignment: gio.Center}.Layout(gtx,
 			gio.Stacked(func(gtx gio.Context) gio.Dimensions {
@@ -2141,24 +2207,35 @@ func (v *View) openSchemaTable(node *SchemaNode) {
 		title = "查询"
 	}
 	page := v.newPage(title, "")
-	page.Connection = v.Instance.Current()
+	page.Connection = node.Connection
+	if page.Connection == "" {
+		page.Connection = v.Instance.Current()
+	}
 	page.Database = node.Database
 	if page.Database == "" {
 		page.Database = node.Payload
 	}
-	name := v.quoteObjectName(node.Name)
+	name := v.quoteObjectNameForProfile(node.Name, v.profileByName(page.Connection))
 	if node.Schema != "" && !strings.Contains(node.Name, ".") {
-		name = v.quoteObjectName(node.Schema + "." + node.Name)
+		name = v.quoteObjectNameForProfile(node.Schema+"."+node.Name, v.profileByName(page.Connection))
 	}
-	page.Editor.SetText(v.defaultTableSQL(name))
-	v.syncPageSelection()
+	v.syncDatabaseOptions()
 	v.syncEnvironmentSelection()
+	page.Editor.SetText(v.defaultTableSQLForPage(page, name))
+	v.syncPageSelection()
 	v.setStatus("已为 " + node.Name + " 新建查询页")
 	v.runQuery()
 }
 
 func (v *View) defaultTableSQL(name string) string {
 	if p := v.selectedProfile(); p != nil && p.Type == config.ProfileOracle {
+		return "SELECT * FROM " + name
+	}
+	return "SELECT TOP 100 * FROM " + name
+}
+
+func (v *View) defaultTableSQLForPage(page *QueryPage, name string) string {
+	if p := v.profileForPage(page); p != nil && p.Type == config.ProfileOracle {
 		return "SELECT * FROM " + name
 	}
 	return "SELECT TOP 100 * FROM " + name
@@ -2192,7 +2269,10 @@ func (v *View) setActiveScope(node *SchemaNode) {
 }
 
 func (v *View) quoteObjectName(name string) string {
-	p := v.selectedProfile()
+	return v.quoteObjectNameForProfile(name, v.profileForPage(v.currentPage()))
+}
+
+func (v *View) quoteObjectNameForProfile(name string, p *config.ConnectionProfile) string {
 	parts := strings.Split(name, ".")
 	if len(parts) == 0 {
 		return name
