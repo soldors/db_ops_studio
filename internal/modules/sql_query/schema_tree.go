@@ -26,8 +26,12 @@ type SchemaNode struct {
 	Expanded bool
 	Online   bool
 	Desc     string
-	Database string
-	Schema   string
+	// Connection identifies the profile that owns this branch. It lets the
+	// object browser open metadata for any saved connection, independent of
+	// the SQL toolbar's currently selected connection.
+	Connection string
+	Database   string
+	Schema     string
 	// Payload 保存节点对应的数据库名 / Schema 名 / 对象类型。
 	Payload string
 	// NodeType: database / schema / tables / views。

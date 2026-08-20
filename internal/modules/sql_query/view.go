@@ -255,7 +255,10 @@ func (v *View) clearStatus() {
 }
 
 func (v *View) selectedProfile() *config.ConnectionProfile {
-	name := v.Instance.Current()
+	return v.profileByName(v.Instance.Current())
+}
+
+func (v *View) profileByName(name string) *config.ConnectionProfile {
 	profiles := config.ProfilesByTypes(config.ProfileMSSQL, config.ProfileOracle)
 	for i := range profiles {
 		if profiles[i].Name == name {
@@ -303,43 +306,17 @@ func (v *View) startRefresh() {
 	if v.refreshing {
 		return
 	}
-	p := v.selectedProfile()
-	if p == nil {
-		return
+	// Refresh resets the browser to the connection list. Connections remain
+	// closed until the user explicitly opens one by double-clicking it.
+	v.schemaRoot = v.newConnectionSchemaRoot()
+	if v.schemaDB != nil {
+		v.schemaDB.Close()
 	}
-	v.refreshing = true
-
-	go func() {
-		root := NewSchemaTree()
-		connection := v.connectionNode(p)
-		root.Children = append(root.Children, connection)
-		ok := false
-		driver, dsn, err := v.buildDSN(p)
-		if err == nil {
-			db, err2 := sql.Open(driver, dsn)
-			if err2 == nil {
-				defer db.Close()
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				switch p.Type {
-				case config.ProfileMSSQL:
-					err = loadMSSQLDatabaseList(ctx, db, connection)
-				case config.ProfileOracle:
-					err = loadOracleSchemaList(ctx, db, connection)
-				}
-				ok = err == nil
-			}
-		}
-		v.loadResults <- func() {
-			if ok {
-				v.schemaRoot = root
-			} else {
-				v.schemaRoot = NewSchemaTree()
-			}
-			v.syncDatabaseOptions()
-			v.refreshing = false
-		}
-	}()
+	v.schemaDB = nil
+	for path := range v.loading {
+		delete(v.loading, path)
+	}
+	v.syncDatabaseOptions()
 }
 
 func (v *View) processButtons(gtx gio.Context) {
@@ -530,47 +507,21 @@ func (v *View) formatSQL() {
 }
 
 func (v *View) loadSchema() {
-	p := v.selectedProfile()
-	if p == nil {
-		v.schemaRoot = NewSchemaTree()
-		return
-	}
-	driver, dsn, err := v.buildDSN(p)
-	if err != nil {
-		v.schemaRoot = NewSchemaTree()
-		return
-	}
-	// 复用同一连接加载数据库列表和后续表/视图/函数/存储过程，避免每次双击都重新握手。
 	if v.schemaDB != nil {
 		v.schemaDB.Close()
 		v.schemaDB = nil
 	}
-	db, err := sql.Open(driver, dsn)
-	if err != nil {
-		v.schemaRoot = NewSchemaTree()
-		return
-	}
-	db.SetMaxOpenConns(4)
-	v.schemaDB = db
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	root := NewSchemaTree()
-	connection := v.connectionNode(p)
-	root.Children = append(root.Children, connection)
-	switch p.Type {
-	case config.ProfileMSSQL:
-		if err := loadMSSQLDatabaseList(ctx, db, connection); err != nil {
-			return
-		}
-	case config.ProfileOracle:
-		if err := loadOracleSchemaList(ctx, db, connection); err != nil {
-			return
-		}
-	}
-	v.schemaRoot = root
+	v.schemaRoot = v.newConnectionSchemaRoot()
 	v.syncDatabaseOptions()
+}
+
+func (v *View) newConnectionSchemaRoot() *SchemaNode {
+	root := NewSchemaTree()
+	for _, profile := range config.ProfilesByTypes(config.ProfileMSSQL, config.ProfileOracle) {
+		root.Children = append(root.Children, v.connectionNode(&profile))
+	}
+	root.Count = len(root.Children)
+	return root
 }
 
 func (v *View) connectionNode(p *config.ConnectionProfile) *SchemaNode {
@@ -580,8 +531,8 @@ func (v *View) connectionNode(p *config.ConnectionProfile) *SchemaNode {
 	}
 	return &SchemaNode{
 		ID: fmt.Sprintf("connection:%s", name), Name: name, Kind: SchemaFolder,
-		Loaded: true, Expanded: true, Online: true, NodeType: "connection", Payload: name,
-		Desc: "在线",
+		Loaded: false, Expanded: false, Online: false, NodeType: "connection", Payload: name,
+		Connection: name, Desc: "未打开",
 	}
 }
 
@@ -631,7 +582,10 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 	if node == nil || node.Loaded || v.loading[path] {
 		return
 	}
-	p := v.selectedProfile()
+	p := v.profileByName(node.Connection)
+	if p == nil {
+		p = v.selectedProfile()
+	}
 	if p == nil {
 		return
 	}
@@ -643,12 +597,18 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 		children, ok := v.loadNodeChildrenData(node, &profile)
 		v.loadResults <- func() {
 			if ok {
+				assignSchemaConnection(children, node.Connection)
 				node.Children = children
 				node.Loaded = true
 				node.Count = len(children)
+				node.Online = true
+				node.Desc = "在线"
 				v.registerCompletionEntities(&profile, node, children)
 			} else {
 				node.Children = nil
+				node.Online = false
+				node.Desc = "打开失败"
+				node.Expanded = false
 			}
 			node.Expanded = true
 			delete(v.loading, path)
@@ -861,15 +821,16 @@ func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfil
 	if node == nil || p == nil {
 		return nil, false
 	}
-	if node.NodeType != "database" && node.NodeType != "schema" &&
+	if node.NodeType != "connection" && node.NodeType != "database" && node.NodeType != "schema" &&
 		node.NodeType != "tables" && node.NodeType != "views" &&
 		node.NodeType != "functions" && node.NodeType != "procedures" {
 		return nil, false
 	}
 
-	// 优先复用 loadSchema 时建立的连接；没有连接时再临时打开。
+	// Each connection branch owns its metadata session. This is important now
+	// that the browser can contain several saved connections at once.
 	db := v.schemaDB
-	if db == nil {
+	if node.NodeType == "connection" || db == nil {
 		driver, dsn, err := v.buildDSN(p)
 		if err != nil {
 			return nil, false
@@ -889,6 +850,9 @@ func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfil
 	switch p.Type {
 	case config.ProfileMSSQL:
 		switch node.NodeType {
+		case "connection":
+			err = loadMSSQLDatabaseList(ctx, db, node)
+			children = node.Children
 		case "database":
 			children, err = loadMSSQLSchemas(ctx, db, node)
 		case "schema":
@@ -904,6 +868,9 @@ func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfil
 		}
 	case config.ProfileOracle:
 		switch node.NodeType {
+		case "connection":
+			err = loadOracleSchemaList(ctx, db, node)
+			children = node.Children
 		case "schema":
 			children = categoryNodes(node)
 		case "tables":
@@ -920,6 +887,16 @@ func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfil
 		return nil, false
 	}
 	return children, true
+}
+
+func assignSchemaConnection(children []*SchemaNode, connection string) {
+	for _, child := range children {
+		if child == nil {
+			continue
+		}
+		child.Connection = connection
+		assignSchemaConnection(child.Children, connection)
+	}
 }
 
 func (v *View) drainLoadResults() {
@@ -2026,7 +2003,9 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 			v.selectedTreePath = path
 			v.setActiveScope(node)
 			if cl.NumClicks >= 2 {
-				// 双击文件夹：首次双击异步懒加载下一级，之后双击切换展开/折叠。
+				// Connections are closed by default. The first double-click opens
+				// that specific profile and loads its database list; later double-
+				// clicks simply toggle the already loaded branch.
 				if !node.Loaded {
 					v.startLoadNode(node, path)
 				} else {
@@ -2126,6 +2105,9 @@ func (v *View) setActiveScope(node *SchemaNode) {
 		return
 	}
 	v.activeScope.Connection = v.Instance.Current()
+	if node.Connection != "" {
+		v.activeScope.Connection = node.Connection
+	}
 	v.activeScope.Database = node.Database
 	v.activeScope.Schema = node.Schema
 	v.activeScope.Table = ""
