@@ -4,11 +4,8 @@ import (
 	"image"
 	"image/color"
 
-	"gioui.org/f32"
 	gio "gioui.org/layout"
 	"gioui.org/op"
-	"gioui.org/op/clip"
-	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -181,7 +178,13 @@ func (s *Shell) layoutTitle(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 func (s *Shell) layoutWindowControls(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutWindowButton(gtx, th, &s.minClick, "min") }),
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutWindowButton(gtx, th, &s.maxClick, "max") }),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			kind := "max"
+			if s.maximized {
+				kind = "unmax"
+			}
+			return s.layoutWindowButton(gtx, th, &s.maxClick, kind)
+		}),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutWindowButton(gtx, th, &s.closeClick, "close") }),
 	)
 }
@@ -189,7 +192,7 @@ func (s *Shell) layoutWindowControls(gtx gio.Context, th *theme.Theme) gio.Dimen
 func (s *Shell) layoutWindowButton(gtx gio.Context, th *theme.Theme, btn *widget.Clickable, kind string) gio.Dimensions {
 	if btn.Clicked(gtx) && s.OnWindowAction != nil {
 		switch kind {
-		case "max":
+		case "max", "unmax":
 			if s.maximized {
 				s.maximized = false
 				s.OnWindowAction("unmax")
@@ -227,47 +230,16 @@ func (s *Shell) layoutWindowButton(gtx gio.Context, th *theme.Theme, btn *widget
 }
 
 func drawWindowControlIcon(gtx gio.Context, kind string, col color.NRGBA) gio.Dimensions {
-	size := gtx.Dp(10)
-	scale := float32(size) / 10.0
-	// 三个窗口控制图标统一使用 0.4 细描边，保证视觉粗细一致。
-	strokeWidth := float32(0.4)
-
-	var p clip.Path
-	p.Begin(gtx.Ops)
+	icon := icons.IconWindowMinimize
 	switch kind {
-	case "min":
-		p.MoveTo(f32.Pt(0, 5*scale))
-		p.LineTo(f32.Pt(10*scale, 5*scale))
 	case "max":
-		p.MoveTo(f32.Pt(1*scale, 1*scale))
-		p.LineTo(f32.Pt(9*scale, 1*scale))
-		p.LineTo(f32.Pt(9*scale, 9*scale))
-		p.LineTo(f32.Pt(1*scale, 9*scale))
-		p.Close()
-		p.MoveTo(f32.Pt(2*scale, 2*scale))
-		p.LineTo(f32.Pt(8*scale, 2*scale))
-		p.LineTo(f32.Pt(8*scale, 8*scale))
-		p.LineTo(f32.Pt(2*scale, 8*scale))
-		p.Close()
+		icon = icons.IconWindowMaximize
+	case "unmax":
+		icon = icons.IconWindowRestore
 	case "close":
-		p.MoveTo(f32.Pt(1*scale, 0))
-		p.LineTo(f32.Pt(0, 1*scale))
-		p.LineTo(f32.Pt(4*scale, 5*scale))
-		p.LineTo(f32.Pt(0, 9*scale))
-		p.LineTo(f32.Pt(1*scale, 10*scale))
-		p.LineTo(f32.Pt(5*scale, 6*scale))
-		p.LineTo(f32.Pt(9*scale, 10*scale))
-		p.LineTo(f32.Pt(10*scale, 9*scale))
-		p.LineTo(f32.Pt(6*scale, 5*scale))
-		p.LineTo(f32.Pt(10*scale, 1*scale))
-		p.LineTo(f32.Pt(9*scale, 0))
-		p.LineTo(f32.Pt(5*scale, 4*scale))
-		p.Close()
+		icon = icons.IconWindowClose
 	}
-	defer clip.Stroke{Path: p.End(), Width: strokeWidth * scale}.Op().Push(gtx.Ops).Pop()
-	paint.Fill(gtx.Ops, col)
-
-	return gio.Dimensions{Size: image.Pt(gtx.Dp(10), gtx.Dp(10))}
+	return icons.Draw(gtx, icon, col, unit.Dp(16))
 }
 
 // ---------- 主体：64px 导航栏 + 工作区 ----------

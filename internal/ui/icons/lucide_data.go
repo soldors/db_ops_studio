@@ -138,38 +138,56 @@ var lucidePaths = map[string][]string{
 	IconZap: {
 		"M 13 2 L 3 14 L 12 14 L 11 22 L 21 10 L 12 10 L 13 2 Z",
 	},
+	IconWindowMinimize: {
+		"M 5 12 L 19 12",
+	},
+	IconWindowMaximize: {
+		"M 5 5 L 19 5 L 19 19 L 5 19 Z",
+	},
+	IconWindowRestore: {
+		"M 8 8 L 20 8 L 20 20 L 8 20 Z",
+		"M 4 4 L 16 4 L 16 16 L 4 16 Z",
+	},
+	IconWindowClose: {
+		"M 6 6 L 18 18",
+		"M 18 6 L 6 18",
+	},
 }
 
 // 图标命名常量。
 const (
-	IconChevronDown = "chevron-down"
-	IconCollapse    = "collapse"
-	IconExpand      = "expand"
-	IconDatabase    = "database"
-	IconExport      = "export"
-	IconFile        = "file"
-	IconFolder      = "folder"
-	IconLogo        = "logo"
-	IconNavApi      = "nav-api"
-	IconNavOracle   = "nav-oracle"
-	IconNavQuery    = "nav-query"
-	IconNavSettings = "nav-settings"
-	IconNavSsh      = "nav-ssh"
-	IconNavTrace    = "nav-trace"
-	IconNetwork     = "network"
-	IconPause       = "pause"
-	IconPlay        = "play"
-	IconPlus        = "plus"
-	IconRefresh     = "refresh"
-	IconSave        = "save"
-	IconSearch      = "search"
-	IconSend        = "send"
-	IconServer      = "server"
-	IconSlash       = "slash"
-	IconSparkles    = "sparkles"
-	IconStop        = "stop"
-	IconTable       = "table"
-	IconTrash       = "trash"
-	IconX           = "x"
-	IconZap         = "zap"
+	IconChevronDown    = "chevron-down"
+	IconCollapse       = "collapse"
+	IconExpand         = "expand"
+	IconDatabase       = "database"
+	IconExport         = "export"
+	IconFile           = "file"
+	IconFolder         = "folder"
+	IconLogo           = "logo"
+	IconNavApi         = "nav-api"
+	IconNavOracle      = "nav-oracle"
+	IconNavQuery       = "nav-query"
+	IconNavSettings    = "nav-settings"
+	IconNavSsh         = "nav-ssh"
+	IconNavTrace       = "nav-trace"
+	IconNetwork        = "network"
+	IconPause          = "pause"
+	IconPlay           = "play"
+	IconPlus           = "plus"
+	IconRefresh        = "refresh"
+	IconSave           = "save"
+	IconSearch         = "search"
+	IconSend           = "send"
+	IconServer         = "server"
+	IconSlash          = "slash"
+	IconSparkles       = "sparkles"
+	IconStop           = "stop"
+	IconTable          = "table"
+	IconTrash          = "trash"
+	IconX              = "x"
+	IconZap            = "zap"
+	IconWindowMinimize = "window-minimize"
+	IconWindowMaximize = "window-maximize"
+	IconWindowRestore  = "window-restore"
+	IconWindowClose    = "window-close"
 )

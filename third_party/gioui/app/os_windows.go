@@ -701,24 +701,38 @@ func (w *window) Configure(options []Option) {
 	windows.SetWindowText(w.hwnd, w.config.Title)
 
 	style := windows.GetWindowLong(w.hwnd, windows.GWL_STYLE)
+	oldStyle := style
 	var showMode int32
 	var x, y, width, height int32
-	swpStyle := uintptr(windows.SWP_NOZORDER | windows.SWP_FRAMECHANGED)
+	swpStyle := uintptr(windows.SWP_NOZORDER)
 	winStyle := uintptr(windows.WS_OVERLAPPEDWINDOW)
+	customStyle := uintptr(windows.WS_OVERLAPPED | windows.WS_SYSMENU | windows.WS_THICKFRAME | windows.WS_MINIMIZEBOX | windows.WS_MAXIMIZEBOX)
 	style &^= winStyle
 	switch w.config.Mode {
 	case Minimized:
-		style |= winStyle
+		if w.config.Decorated {
+			style |= winStyle
+		} else {
+			style |= customStyle
+		}
 		swpStyle |= windows.SWP_NOMOVE | windows.SWP_NOSIZE
 		showMode = windows.SW_SHOWMINIMIZED
 
 	case Maximized:
-		style |= winStyle
+		if w.config.Decorated {
+			style |= winStyle
+		} else {
+			style |= customStyle
+		}
 		swpStyle |= windows.SWP_NOMOVE | windows.SWP_NOSIZE
 		showMode = windows.SW_SHOWMAXIMIZED
 
 	case Windowed:
-		style |= winStyle
+		if w.config.Decorated {
+			style |= winStyle
+		} else {
+			style |= customStyle
+		}
 		showMode = windows.SW_SHOWNORMAL
 		// Get target for client area size.
 		width = int32(w.config.Size.X)
@@ -751,11 +765,19 @@ func (w *window) Configure(options []Option) {
 		height = mi.Monitor.Bottom - mi.Monitor.Top
 		showMode = windows.SW_SHOWMAXIMIZED
 	}
+	if style != oldStyle {
+		swpStyle |= windows.SWP_FRAMECHANGED
+	}
 	windows.SetWindowLong(w.hwnd, windows.GWL_STYLE, style)
 	windows.SetWindowPos(w.hwnd, 0, x, y, width, height, swpStyle)
 	windows.ShowWindow(w.hwnd, showMode)
+	windows.UpdateWindow(w.hwnd)
 
 	w.update()
+	// A resize can invalidate the D3D surface before WM_PAINT is delivered.
+	// Queue one Gio frame as well so a transient out-of-date surface cannot
+	// leave the maximized window blank until the next user interaction.
+	w.Invalidate()
 }
 
 func (w *window) WriteClipboard(mime string, s []byte) {
