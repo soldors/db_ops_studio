@@ -65,6 +65,7 @@ type window struct {
 
 type windowBoundsAnimation struct {
 	active     bool
+	finalizing bool
 	targetMode WindowMode
 	from, to   windows.Rect
 	started    time.Time
@@ -351,19 +352,25 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 			// Let Windows handle decorations.
 			break
 		}
-		if w.boundsAnim.active {
+		if w.boundsAnim.active && !w.boundsAnim.finalizing {
 			// During interpolation the outer rectangle is intentionally between
 			// normal and maximized sizes. Let the client follow that rectangle;
-			// the work-area adjustment is applied by the final ShowWindow call.
+			// the work-area adjustment is applied by the final native rectangle.
 			return 0
 		}
 		// No client areas; we draw decorations ourselves.
 		if wParam != 1 {
 			return 0
 		}
-		// lParam contains an NCCALCSIZE_PARAMS for us to adjust.
-		place := windows.GetWindowPlacement(w.hwnd)
-		if !place.IsMaximized() {
+		// lParam contains an NCCALCSIZE_PARAMS for us to adjust. During the
+		// custom bounds animation Windows does not transition its native
+		// placement state, so the Gio mode is the source of truth for the
+		// final maximized frame.
+		maximized := w.config.Mode == Maximized
+		if !w.boundsAnim.active && windows.GetWindowPlacement(w.hwnd).IsMaximized() {
+			maximized = true
+		}
+		if !maximized {
 			// Nothing do adjust.
 			return 0
 		}
@@ -688,20 +695,21 @@ func (w *window) advanceBoundsAnimation(now time.Time) {
 	}
 	if p >= 1 {
 		_ = windows.KillTimer(w.hwnd, a.timerID)
-		a.active = false
 		windowLogf("bounds_anim.finish hwnd=%#x target=%s", w.hwnd, a.targetMode)
 		w.config.Mode = a.targetMode
 		if w.hasNormalRect {
 			windows.SetWindowNormalRect(w.hwnd, w.normalRect)
 		}
-		showMode := int32(windows.SW_RESTORE)
-		if a.targetMode == Maximized {
-			showMode = windows.SW_SHOWMAXIMIZED
-		}
-		windows.ShowWindow(w.hwnd, showMode)
-		windows.UpdateWindow(w.hwnd)
+		a.finalizing = true
+		to := a.to
+		windows.SetWindowPos(w.hwnd, 0, to.Left, to.Top, to.Right-to.Left, to.Bottom-to.Top, windows.SWP_NOZORDER|windows.SWP_NOACTIVATE|windows.SWP_NOREDRAW|windows.SWP_FRAMECHANGED)
+		a.finalizing = false
+		a.active = false
+		// Deliver the final size before drawing. Forcing UpdateWindow here can
+		// paint once with the pre-resize Gio state, which is the visible flash
+		// seen when the native frame is committed.
 		w.update()
-		w.Invalidate()
+		w.draw(true)
 		windowLogf("bounds_anim.complete hwnd=%#x mode=%s rect=%s client=%dx%d normal=%s", w.hwnd, w.config.Mode, formatWindowRect(windows.GetWindowRect(w.hwnd)), w.config.Size.X, w.config.Size.Y, formatWindowRect(w.normalRect))
 		return
 	}
