@@ -49,7 +49,8 @@ type window struct {
 	// placement saves the previous window position when in full screen mode.
 	placement *windows.WindowPlacement
 
-	animating bool
+	animating  bool
+	configured bool
 
 	borderSize image.Point
 	config     Config
@@ -334,7 +335,6 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 	case windows.WM_PAINT:
 		w.draw(true)
 	case windows.WM_SIZE:
-		w.update()
 		switch wParam {
 		case windows.SIZE_MINIMIZED:
 			w.config.Mode = Minimized
@@ -345,6 +345,7 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 				w.config.Mode = Windowed
 			}
 		}
+		w.update()
 	case windows.WM_GETMINMAXINFO:
 		mm := (*windows.MinMaxInfo)(unsafe.Pointer(lParam))
 		var bw, bh int32
@@ -473,6 +474,15 @@ func (w *window) hitTest(x, y int) uintptr {
 		return windows.HTCLIENT
 	}
 	if w.config.Mode != Windowed {
+		// A maximized custom-decorated window cannot be resized, but its
+		// title-bar move region must remain a caption so Windows can process
+		// the standard double-click restore gesture.
+		if w.config.Mode == Maximized {
+			p := f32.Pt(float32(x), float32(y))
+			if a, ok := w.w.ActionAt(p); ok && a == system.ActionMove {
+				return windows.HTCAPTION
+			}
+		}
 		// Only windowed mode should allow resizing.
 		return windows.HTCLIENT
 	}
@@ -711,8 +721,15 @@ func (w *window) readClipboard() error {
 func (w *window) Configure(options []Option) {
 	dpi := windows.GetSystemDPI()
 	metric := configForDPI(dpi)
+	previousMode := w.config.Mode
 	w.config.apply(metric, options)
 	windows.SetWindowText(w.hwnd, w.config.Title)
+	transition := !w.config.Decorated && w.config.Mode != previousMode && w.config.Mode != Fullscreen && w.config.Title != ""
+	if transition && w.configured {
+		// Hide the old frame before changing native bounds so D3D surface
+		// recreation appears as a short, smooth transition instead of a flash.
+		windows.AnimateWindow(w.hwnd, 140, windows.AW_HIDE|windows.AW_BLEND)
+	}
 
 	style := windows.GetWindowLong(w.hwnd, windows.GWL_STYLE)
 	oldStyle := style
@@ -730,7 +747,7 @@ func (w *window) Configure(options []Option) {
 			style |= customStyle
 		}
 		swpStyle |= windows.SWP_NOMOVE | windows.SWP_NOSIZE
-		showMode = windows.SW_SHOWMINIMIZED
+		showMode = windows.SW_MINIMIZE
 
 	case Maximized:
 		if w.config.Decorated {
@@ -748,6 +765,9 @@ func (w *window) Configure(options []Option) {
 			style |= customStyle
 		}
 		showMode = windows.SW_SHOWNORMAL
+		if previousMode == Maximized || previousMode == Minimized {
+			showMode = windows.SW_RESTORE
+		}
 		// Get target for client area size.
 		width = int32(w.config.Size.X)
 		height = int32(w.config.Size.Y)
@@ -792,6 +812,10 @@ func (w *window) Configure(options []Option) {
 	// Queue one Gio frame as well so a transient out-of-date surface cannot
 	// leave the maximized window blank until the next user interaction.
 	w.Invalidate()
+	if transition && w.config.Mode != Minimized {
+		windows.AnimateWindow(w.hwnd, 140, windows.AW_CENTER|windows.AW_BLEND|windows.AW_ACTIVATE)
+	}
+	w.configured = true
 }
 
 func (w *window) WriteClipboard(mime string, s []byte) {
@@ -912,7 +936,8 @@ func (w *window) Perform(acts system.Action) {
 		case system.ActionRaise:
 			w.raise()
 		case system.ActionClose:
-			windows.PostMessage(w.hwnd, windows.WM_CLOSE, 0, 0)
+			windows.AnimateWindow(w.hwnd, 140, windows.AW_HIDE|windows.AW_BLEND)
+			windows.PostMessage(w.hwnd, windows.WM_SYSCOMMAND, windows.SC_CLOSE, 0)
 		}
 	})
 }

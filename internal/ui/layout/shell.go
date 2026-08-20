@@ -95,6 +95,12 @@ func (s *Shell) SetInvalidate(fn func()) {
 	}
 }
 
+// SetMaximized synchronizes the custom title-bar icon with the native window
+// state, including maximize/restore gestures handled by Windows itself.
+func (s *Shell) SetMaximized(maximized bool) {
+	s.maximized = maximized
+}
+
 func (s *Shell) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// 所有导航点击必须先于布局处理，避免同帧内旧/新激活背景同时绘制。
 	for i := range s.navClicks {

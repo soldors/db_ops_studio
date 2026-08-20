@@ -56,6 +56,9 @@ func run(w *app.Window) error {
 			gtx := app.NewContext(&ops, e)
 			shell.Layout(gtx, th)
 			e.Frame(gtx.Ops)
+		case app.ConfigEvent:
+			shell.SetMaximized(e.Config.Mode == app.Maximized)
+			w.Invalidate()
 		case app.DestroyEvent:
 			return e.Err
 		}

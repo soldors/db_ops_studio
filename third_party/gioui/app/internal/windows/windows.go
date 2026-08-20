@@ -185,6 +185,15 @@ const (
 	SW_SHOWMAXIMIZED = 3
 	SW_SHOWNORMAL    = 1
 	SW_SHOW          = 5
+	SW_MINIMIZE      = 6
+	SW_RESTORE       = 9
+
+	SC_CLOSE = 0xF060
+
+	AW_CENTER   = 0x00000010
+	AW_HIDE     = 0x00010000
+	AW_ACTIVATE = 0x00020000
+	AW_BLEND    = 0x00080000
 
 	SWP_FRAMECHANGED  = 0x0020
 	SWP_NOMOVE        = 0x0002
@@ -278,6 +287,7 @@ const (
 	WM_SYSKEYUP             = 0x0105
 	WM_RBUTTONDOWN          = 0x0204
 	WM_RBUTTONUP            = 0x0205
+	WM_SYSCOMMAND           = 0x0112
 	WM_TIMER                = 0x0113
 	WM_UNICHAR              = 0x0109
 	WM_USER                 = 0x0400
@@ -374,6 +384,7 @@ var (
 	_ReleaseDC                   = user32.NewProc("ReleaseDC")
 	_ScreenToClient              = user32.NewProc("ScreenToClient")
 	_ShowWindow                  = user32.NewProc("ShowWindow")
+	_AnimateWindow               = user32.NewProc("AnimateWindow")
 	_SetCapture                  = user32.NewProc("SetCapture")
 	_SetCursor                   = user32.NewProc("SetCursor")
 	_SetClipboardData            = user32.NewProc("SetClipboardData")
@@ -823,6 +834,11 @@ func ScreenToClient(hwnd syscall.Handle, p *Point) {
 
 func ShowWindow(hwnd syscall.Handle, nCmdShow int32) {
 	_ShowWindow.Call(uintptr(hwnd), uintptr(nCmdShow))
+}
+
+func AnimateWindow(hwnd syscall.Handle, duration uint32, flags uint32) bool {
+	r, _, _ := _AnimateWindow.Call(uintptr(hwnd), uintptr(duration), uintptr(flags))
+	return r != 0
 }
 
 func TranslateMessage(m *Msg) {
