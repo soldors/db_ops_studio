@@ -37,6 +37,7 @@ import (
 	"image/color"
 
 	"db_ops_studio/internal/config"
+	"db_ops_studio/internal/diagnostics"
 	"db_ops_studio/internal/ui/components"
 	"db_ops_studio/internal/ui/icons"
 	"db_ops_studio/internal/ui/theme"
@@ -542,8 +543,10 @@ func (v *View) schemaDBFor(profile *config.ConnectionProfile) (*sql.DB, error) {
 		v.schemaDBs = make(map[string]*sql.DB)
 	}
 	if db := v.schemaDBs[name]; db != nil {
+		diagnostics.Schemaf("db.cache_hit connection=%q type=%s", name, profile.Type)
 		return db, nil
 	}
+	started := time.Now()
 	driver, dsn, err := v.buildDSN(profile)
 	if err != nil {
 		return nil, err
@@ -558,6 +561,7 @@ func (v *View) schemaDBFor(profile *config.ConnectionProfile) (*sql.DB, error) {
 	db.SetMaxIdleConns(2)
 	db.SetConnMaxLifetime(15 * time.Minute)
 	v.schemaDBs[name] = db
+	diagnostics.Schemaf("db.pool_created connection=%q type=%s elapsed_ms=%d", name, profile.Type, time.Since(started).Milliseconds())
 	return db, nil
 }
 
@@ -626,12 +630,16 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 	if p == nil {
 		return
 	}
+	started := time.Now()
+	diagnostics.Schemaf("expand.begin path=%q type=%s node=%q connection=%q loaded=%t expanded=%t", path, node.NodeType, node.Name, p.Name, node.Loaded, node.Expanded)
 	v.loading[path] = true
 	node.Expanded = true
 	profile := *p
 
 	go func() {
+		workerStarted := time.Now()
 		children, ok := v.loadNodeChildrenData(node, &profile)
+		diagnostics.Schemaf("expand.worker.done path=%q type=%s ok=%t children=%d elapsed_ms=%d", path, node.NodeType, ok, len(children), time.Since(workerStarted).Milliseconds())
 		v.loadResults <- func() {
 			if ok {
 				assignSchemaConnection(children, node.Connection)
@@ -649,6 +657,7 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 				node.Expanded = false
 			}
 			delete(v.loading, path)
+			diagnostics.Schemaf("expand.ui.done path=%q type=%s ok=%t children=%d total_ms=%d", path, node.NodeType, ok, len(node.Children), time.Since(started).Milliseconds())
 		}
 	}()
 }
@@ -794,7 +803,9 @@ func (v *View) startCompletionColumnLoad(profile *config.ConnectionProfile, data
 }
 
 func (v *View) loadCompletionColumns(profile *config.ConnectionProfile, database string) (map[string][]string, error) {
+	started := time.Now()
 	if profile == nil {
+		diagnostics.Schemaf("completion_metadata.skip reason=missing_profile")
 		return nil, fmt.Errorf("missing connection profile")
 	}
 	connectionProfile := *profile
@@ -805,6 +816,7 @@ func (v *View) loadCompletionColumns(profile *config.ConnectionProfile, database
 	}
 	db, err := v.schemaDBFor(&connectionProfile)
 	if err != nil {
+		diagnostics.Schemaf("completion_metadata.pool_error connection=%q database=%q error=%q elapsed_ms=%d", profile.Name, database, err.Error(), time.Since(started).Milliseconds())
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -836,6 +848,7 @@ ORDER BY s.name, o.name, c.column_id`)
 		return nil, fmt.Errorf("unsupported database type")
 	}
 	if err != nil {
+		diagnostics.Schemaf("completion_metadata.query_error connection=%q database=%q error=%q elapsed_ms=%d", profile.Name, database, err.Error(), time.Since(started).Milliseconds())
 		return nil, err
 	}
 	defer rows.Close()
@@ -846,11 +859,15 @@ ORDER BY s.name, o.name, c.column_id`)
 		}
 		columns[table] = append(columns[table], column)
 	}
-	return columns, rows.Err()
+	err = rows.Err()
+	diagnostics.Schemaf("completion_metadata.done connection=%q database=%q tables=%d elapsed_ms=%d error=%v", profile.Name, database, len(columns), time.Since(started).Milliseconds(), err)
+	return columns, err
 }
 
 func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfile) ([]*SchemaNode, bool) {
+	started := time.Now()
 	if node == nil || p == nil {
+		diagnostics.Schemaf("metadata.skip reason=missing_node_or_profile")
 		return nil, false
 	}
 	if node.NodeType != "connection" && node.NodeType != "database" && node.NodeType != "schema" &&
@@ -864,6 +881,7 @@ func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfil
 	// is the main reason expansion felt slower than DBX.
 	db, err := v.schemaDBFor(p)
 	if err != nil {
+		diagnostics.Schemaf("metadata.pool_error connection=%q type=%s error=%q elapsed_ms=%d", p.Name, p.Type, err.Error(), time.Since(started).Milliseconds())
 		return nil, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -911,8 +929,10 @@ func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfil
 		}
 	}
 	if err != nil {
+		diagnostics.Schemaf("metadata.query_error connection=%q node=%q type=%s error=%q elapsed_ms=%d", p.Name, node.Name, node.NodeType, err.Error(), time.Since(started).Milliseconds())
 		return nil, false
 	}
+	diagnostics.Schemaf("metadata.query_done connection=%q node=%q type=%s children=%d elapsed_ms=%d", p.Name, node.Name, node.NodeType, len(children), time.Since(started).Milliseconds())
 	return children, true
 }
 
