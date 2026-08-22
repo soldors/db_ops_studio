@@ -42,7 +42,7 @@ type moduleMeta struct {
 }
 
 var moduleMetas = [...]moduleMeta{
-	{label: "SQL跟踪", title: "SQL Server 实时跟踪", icon: icons.IconNavTrace, status: "已捕获 1,420 条事件 | 绑定连接: 生产-ERP主库"},
+	{label: "SQL跟踪", title: "SQL Server 实时跟踪", icon: icons.IconNavTrace, status: "就绪 | XEvents 会话未启动"},
 	{label: "Oracle", title: "Oracle 性能与会话跟踪", icon: icons.IconNavOracle, status: "会话总数: 48 (活动: 3) | 绑定连接: 核心-账务库"},
 	{label: "SQL查询", title: "SQL 查询与分析器", icon: icons.IconNavQuery, status: "就绪 | 绑定数据源: 生产-ERP主库 (MSSQL) | 方言: T-SQL"},
 	{label: "API调试", title: "REST API 接口调试", icon: icons.IconNavApi, status: "环境: PROD_GATEWAY | 响应就绪"},
@@ -95,6 +95,9 @@ func (s *Shell) SetInvalidate(fn func()) {
 	}
 	if s.queryView != nil {
 		s.queryView.SetInvalidate(fn)
+	}
+	if v, ok := s.views[ModuleAPI].(interface{ SetInvalidate(func()) }); ok {
+		v.SetInvalidate(fn)
 	}
 }
 

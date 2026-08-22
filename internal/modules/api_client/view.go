@@ -1,9 +1,17 @@
 package api_client
 
 import (
+	"context"
+	"fmt"
 	"image/color"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
 
 	"gioui.org/font"
+	"gioui.org/io/clipboard"
 	gio "gioui.org/layout"
 	"gioui.org/unit"
 	"gioui.org/widget"
@@ -15,193 +23,982 @@ import (
 	"db_ops_studio/internal/ui/theme"
 )
 
-// View 是模块 4 的 Gio 视图，布局对标 /doc/index.html 的 tab-api。
+type kvEditorRow struct {
+	enabled widget.Bool
+	key     widget.Editor
+	value   widget.Editor
+	remove  *components.IconButton
+}
+
+type requestTab struct {
+	ID      string
+	Title   string
+	EnvName string
+	Method  string
+	URL     widget.Editor
+	Params  []*kvEditorRow
+	Headers []*kvEditorRow
+
+	BodyMode  *components.SelectBox
+	Body      widget.Editor
+	AuthMode  *components.SelectBox
+	Auth      AuthConfig
+	AuthToken widget.Editor
+	AuthUser  widget.Editor
+	AuthPass  widget.Editor
+	AuthKey   widget.Editor
+	AuthValue widget.Editor
+
+	requestSection  int
+	responseSection int
+	response        ResponseData
+	responseEditor  widget.Editor
+	responseKey     string
+	running         bool
+	cancel          context.CancelFunc
+}
+
+type apiResult struct {
+	tabID string
+	data  ResponseData
+	err   error
+}
+
+type sessionHistory struct {
+	At         time.Time
+	Method     string
+	URL        string
+	EnvName    string
+	StatusCode int
+	Duration   time.Duration
+}
+
+// View is the API debugger page. Request state is kept per tab; only the
+// active tab is projected into the compact toolbar.
 type View struct {
 	Env    *components.SelectBox
 	Method *components.SelectBox
-	URL    components.TextField
-	Send   *components.Button
+	Send   *components.IconButton
+	Stop   *components.IconButton
+	NewTab *components.Chip
 
-	BodyTab    *components.Chip
-	HeadersTab *components.Chip
-	ParamsTab  *components.Chip
-	AuthTab    *components.Chip
+	requestTabs   []*requestTab
+	tabChips      map[string]*components.Chip
+	active        int
+	profiles      []config.ConnectionProfile
+	client        *Client
+	results       chan apiResult
+	invalidate    func()
+	status        string
+	history       []sessionHistory
+	copyPending   string
+	copyButton    *components.IconButton
+	historyBtn    *components.IconButton
+	clearHistory  *components.IconButton
+	historyOpen   bool
+	historyClicks []widget.Clickable
 
-	urlEditor widget.Editor
+	BodyTab      *components.Chip
+	HeadersTab   *components.Chip
+	ParamsTab    *components.Chip
+	AuthTab      *components.Chip
+	PrettyTab    *components.Chip
+	RawTab       *components.Chip
+	ResponseHead *components.Chip
+	CookiesTab   *components.Chip
+	TimingTab    *components.Chip
+	RequestTab   *components.Chip
+	AddParam     *components.IconButton
+	AddHeader    *components.IconButton
+
+	requestSplitter float32
 }
 
-// NewView 创建带原型示例数据的模块视图。
 func NewView() *View {
 	v := &View{
-		Env: components.NewSelectBox([]string{
-			"PROD_GATEWAY (生产网关)",
-			"TEST_ENV (测试集群)",
-		}, icons.IconNetwork),
-		Method: components.NewSelectBox([]string{"POST", "GET", "PUT", "DELETE"}, ""),
-		URL:    components.TextField{Placeholder: "https://api.internal.corp/v2/auth/oauth/token"},
-		Send:   components.NewButton("发送", icons.IconSend, components.ButtonFilled),
-
-		BodyTab:    components.NewChip("Body (JSON)", ""),
-		HeadersTab: components.NewChip("Headers (3)", ""),
-		ParamsTab:  components.NewChip("Params", ""),
-		AuthTab:    components.NewChip("Auth (Inherit)", ""),
+		Env:             components.NewSelectBox(nil, icons.IconNetwork),
+		Method:          components.NewSelectBox([]string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}, ""),
+		Send:            components.NewIconButton(icons.IconSend, "发送请求 (Ctrl+Enter)"),
+		Stop:            components.NewIconButton(icons.IconStop, "停止请求"),
+		NewTab:          components.NewChip("", icons.IconPlus),
+		BodyTab:         components.NewChip("Body", ""),
+		HeadersTab:      components.NewChip("Headers", ""),
+		ParamsTab:       components.NewChip("Params", ""),
+		AuthTab:         components.NewChip("Auth", ""),
+		PrettyTab:       components.NewChip("Pretty", ""),
+		RawTab:          components.NewChip("Raw", ""),
+		ResponseHead:    components.NewChip("Headers", ""),
+		CookiesTab:      components.NewChip("Cookies", ""),
+		TimingTab:       components.NewChip("Timing", ""),
+		RequestTab:      components.NewChip("Request", ""),
+		AddParam:        components.NewIconButton(icons.IconPlus, "添加参数"),
+		AddHeader:       components.NewIconButton(icons.IconPlus, "添加请求头"),
+		copyButton:      components.NewIconButton(icons.IconFile, "复制响应"),
+		historyBtn:      components.NewIconButton(icons.IconFile, "会话历史"),
+		clearHistory:    components.NewIconButton(icons.IconTrash, "清空历史"),
+		client:          NewClient(),
+		results:         make(chan apiResult, 8),
+		tabChips:        make(map[string]*components.Chip),
+		requestSplitter: 0.48,
 	}
 	v.Env.Highlight = true
 	v.Method.Selected = 0
-	v.BodyTab.Selected = true
-	v.urlEditor = widget.Editor{SingleLine: true}
-	v.urlEditor.SetText("https://api.internal.corp/v2/auth/oauth/token")
+	v.Env.OnOpen = func() {
+		v.Method.Close()
+		if page := v.currentTab(); page != nil {
+			page.BodyMode.Close()
+			page.AuthMode.Close()
+		}
+	}
+	v.Method.OnOpen = func() {
+		v.Env.Close()
+		if page := v.currentTab(); page != nil {
+			page.BodyMode.Close()
+			page.AuthMode.Close()
+		}
+	}
+	v.NewTab.OnClick = v.addTab
+	v.Env.OnChange = func(index int) {
+		if page := v.currentTab(); page != nil && index >= 0 && index < len(v.Env.Options) {
+			page.EnvName = v.Env.Options[index]
+			v.status = "环境已切换: " + page.EnvName
+		}
+	}
+	v.Method.OnChange = func(index int) {
+		if page := v.currentTab(); page != nil && index >= 0 && index < len(v.Method.Options) {
+			page.Method = v.Method.Options[index]
+		}
+	}
+	v.Send.OnClick = v.sendCurrent
+	v.Stop.OnClick = v.stopCurrent
+	v.copyButton.OnClick = func() {
+		if page := v.currentTab(); page != nil {
+			v.copyPending = v.responseText(page)
+		}
+	}
+	v.historyBtn.OnClick = func() { v.historyOpen = !v.historyOpen }
+	v.clearHistory.OnClick = func() { v.history = nil; v.historyClicks = nil; v.status = "会话历史已清空" }
+	v.AddParam.OnClick = func() {
+		if page := v.currentTab(); page != nil {
+			page.Params = append(page.Params, newKVRow(v.removeParam))
+		}
+	}
+	v.AddHeader.OnClick = func() {
+		if page := v.currentTab(); page != nil {
+			page.Headers = append(page.Headers, newKVRow(v.removeHeader))
+		}
+	}
+	v.BodyTab.OnClick = func() { v.setRequestSection(0) }
+	v.HeadersTab.OnClick = func() { v.setRequestSection(1) }
+	v.ParamsTab.OnClick = func() { v.setRequestSection(2) }
+	v.AuthTab.OnClick = func() { v.setRequestSection(3) }
+	v.PrettyTab.OnClick = func() { v.setResponseSection(0) }
+	v.RawTab.OnClick = func() { v.setResponseSection(1) }
+	v.ResponseHead.OnClick = func() { v.setResponseSection(2) }
+	v.CookiesTab.OnClick = func() { v.setResponseSection(3) }
+	v.TimingTab.OnClick = func() { v.setResponseSection(4) }
+	v.RequestTab.OnClick = func() { v.setResponseSection(5) }
+	v.addTab()
 	return v
 }
 
+func newKVRow(remove func(*kvEditorRow)) *kvEditorRow {
+	row := &kvEditorRow{remove: components.NewIconButton(icons.IconTrash, "删除这一行")}
+	row.enabled.Value = true
+	row.key.SingleLine = true
+	row.value.SingleLine = true
+	row.remove.OnClick = func() { remove(row) }
+	return row
+}
+
+func (v *View) removeParam(target *kvEditorRow) {
+	if page := v.currentTab(); page != nil {
+		page.Params = removeKV(page.Params, target)
+	}
+}
+
+func (v *View) removeHeader(target *kvEditorRow) {
+	if page := v.currentTab(); page != nil {
+		page.Headers = removeKV(page.Headers, target)
+	}
+}
+
+func removeKV(rows []*kvEditorRow, target *kvEditorRow) []*kvEditorRow {
+	for i, row := range rows {
+		if row == target {
+			return append(rows[:i], rows[i+1:]...)
+		}
+	}
+	return rows
+}
+
+func (v *View) addTab() {
+	index := len(v.requestTabs) + 1
+	page := &requestTab{
+		ID:       fmt.Sprintf("api_%d", time.Now().UnixNano()),
+		Title:    "Request" + strconv.Itoa(index),
+		Method:   http.MethodGet,
+		BodyMode: components.NewSelectBox([]string{"None", "JSON", "XML", "Text", "Form URL Encoded", "Multipart"}, ""),
+		AuthMode: components.NewSelectBox([]string{"Inherit", "None", "Bearer Token", "Basic Auth", "API Key"}, ""),
+		Auth:     AuthConfig{Mode: AuthInherit},
+	}
+	page.URL.SingleLine = true
+	page.URL.SetText("{{base_url}}/")
+	page.Body.SingleLine = false
+	page.Body.HorizontalScroll = true
+	page.Body.SetText("{\n  \"message\": \"hello\"\n}")
+	page.BodyMode.Selected = 0
+	page.AuthMode.Selected = 0
+	page.BodyMode.OnOpen = func() { v.Env.Close(); v.Method.Close(); page.AuthMode.Close() }
+	page.AuthMode.OnOpen = func() { v.Env.Close(); v.Method.Close(); page.BodyMode.Close() }
+	paramRow := newKVRow(v.removeParam)
+	paramRow.key.SetText("page")
+	paramRow.value.SetText("1")
+	page.Params = append(page.Params, paramRow)
+	headerRow := newKVRow(v.removeHeader)
+	headerRow.key.SetText("Accept")
+	headerRow.value.SetText("application/json")
+	page.Headers = append(page.Headers, headerRow)
+	v.requestTabs = append(v.requestTabs, page)
+	v.active = len(v.requestTabs) - 1
+	chip := components.NewChip(page.Title, icons.IconNavApi)
+	chip.Closeable = true
+	chip.Selected = true
+	chip.OnClick = func() { v.switchTab(page.ID) }
+	chip.OnClose = func() { v.closeTab(page.ID) }
+	v.tabChips[page.ID] = chip
+	v.syncToolbar()
+}
+
+func (v *View) closeTab(id string) {
+	if len(v.requestTabs) <= 1 {
+		return
+	}
+	for i, page := range v.requestTabs {
+		if page.ID != id {
+			continue
+		}
+		if page.cancel != nil {
+			page.cancel()
+		}
+		v.requestTabs = append(v.requestTabs[:i], v.requestTabs[i+1:]...)
+		delete(v.tabChips, id)
+		if v.active >= len(v.requestTabs) {
+			v.active = len(v.requestTabs) - 1
+		}
+		v.syncToolbar()
+		return
+	}
+}
+
+func (v *View) switchTab(id string) {
+	for i, page := range v.requestTabs {
+		if page.ID == id {
+			v.active = i
+			v.syncToolbar()
+			return
+		}
+	}
+}
+
+func (v *View) currentTab() *requestTab {
+	if v.active < 0 || v.active >= len(v.requestTabs) {
+		return nil
+	}
+	return v.requestTabs[v.active]
+}
+
 func (v *View) syncProfiles() {
-	v.Env.Options = config.ProfileNames(config.ProfilesByType(config.ProfileAPI))
-	if v.Env.Selected >= len(v.Env.Options) {
+	v.profiles = config.ProfilesByType(config.ProfileAPI)
+	options := config.ProfileNames(v.profiles)
+	if len(options) == 0 {
+		options = []string{"(未配置 API 环境)"}
+	}
+	v.Env.Options = options
+	page := v.currentTab()
+	if page == nil {
+		return
+	}
+	for i, option := range options {
+		if option == page.EnvName {
+			v.Env.Selected = i
+			return
+		}
+	}
+	if page.EnvName == "" && len(options) > 0 {
+		page.EnvName = options[0]
+	}
+	if v.Env.Selected >= len(options) {
 		v.Env.Selected = 0
 	}
 }
 
+func (v *View) syncToolbar() {
+	page := v.currentTab()
+	for i := range v.requestTabs {
+		if chip := v.tabChips[v.requestTabs[i].ID]; chip != nil {
+			chip.Selected = i == v.active
+		}
+	}
+	if page == nil {
+		return
+	}
+	for i, method := range v.Method.Options {
+		if method == page.Method {
+			v.Method.Selected = i
+			break
+		}
+	}
+	v.BodyTab.Selected = page.requestSection == 0
+	v.HeadersTab.Selected = page.requestSection == 1
+	v.ParamsTab.Selected = page.requestSection == 2
+	v.AuthTab.Selected = page.requestSection == 3
+	v.PrettyTab.Selected = page.responseSection == 0
+	v.RawTab.Selected = page.responseSection == 1
+	v.ResponseHead.Selected = page.responseSection == 2
+	v.CookiesTab.Selected = page.responseSection == 3
+	v.TimingTab.Selected = page.responseSection == 4
+	v.RequestTab.Selected = page.responseSection == 5
+	v.Send.Disabled = page.running
+	v.Stop.Disabled = !page.running
+}
+
+func (v *View) setRequestSection(section int) {
+	if page := v.currentTab(); page != nil {
+		page.requestSection = section
+		v.syncToolbar()
+	}
+}
+
+func (v *View) setResponseSection(section int) {
+	if page := v.currentTab(); page != nil {
+		page.responseSection = section
+		v.syncToolbar()
+	}
+}
+
+func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
+
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.syncProfiles()
+	v.drainResults()
+	if v.copyPending != "" {
+		gtx.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(v.copyPending))})
+		v.status = "响应已复制"
+		v.copyPending = ""
+	}
+	v.syncToolbar()
 	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTabs(gtx, th) }),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(6)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutToolbar(gtx, th) }),
 		gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
-		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutBody(gtx, th) }),
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutMain(gtx, th) }),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutStatus(gtx, th) }),
 	)
 }
 
-func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-			v.Env.Width = unit.Dp(190)
-			return v.Env.Layout(gtx, th)
-		}),
-		gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-			v.Method.Width = unit.Dp(90)
-			return v.Method.Layout(gtx, th)
-		}),
-		gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
-		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutURLField(gtx, th) }),
-		gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Send.Layout(gtx, th) }),
-	)
-}
-
-func (v *View) layoutURLField(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	gtx.Constraints.Min.Y = gtx.Dp(30)
-	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
-	return components.Card(gtx, theme.ColorSurfaceContainerLow, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			ed := material.Editor(th.Theme, &v.urlEditor, "")
-			ed.TextSize = unit.Sp(11.5)
-			ed.Color = theme.ColorOnSurface
-			return ed.Layout(gtx)
+func (v *View) layoutTabs(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			children := make([]gio.FlexChild, 0, len(v.requestTabs)+1)
+			for _, page := range v.requestTabs {
+				chip := v.tabChips[page.ID]
+				if chip == nil {
+					continue
+				}
+				children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return chip.Layout(gtx, th) }))
+				children = append(children, gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout))
+			}
+			children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.NewTab.Layout(gtx, th) }))
+			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx, children...)
 		})
 	})
 }
 
-func (v *View) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
-		gio.Flexed(0.45, func(gtx gio.Context) gio.Dimensions { return v.layoutRequest(gtx, th) }),
-		gio.Rigid(gio.Spacer{Width: unit.Dp(10)}.Layout),
-		gio.Flexed(0.55, func(gtx gio.Context) gio.Dimensions { return v.layoutResponse(gtx, th) }),
+func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	page := v.currentTab()
+	if page == nil {
+		return gio.Dimensions{}
+	}
+	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { v.Env.Width = unit.Dp(190); return v.Env.Layout(gtx, th) }),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.historyBtn.Layout(gtx, th) }),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { v.Method.Width = unit.Dp(86); return v.Method.Layout(gtx, th) }),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+			return v.layoutEditorBox(gtx, th, &page.URL, "https://api.example.com/path", 30, false)
+		}),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Send.Layout(gtx, th) }),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Stop.Layout(gtx, th) }),
 	)
 }
 
-func (v *View) layoutRequest(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+func (v *View) layoutMain(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if v.historyOpen {
+		if gtx.Constraints.Max.X < gtx.Dp(850) {
+			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutHistory(gtx, th) }),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
+				gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutMainContent(gtx, th) }),
+			)
+		}
+		return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutHistory(gtx, th) }),
+			gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
+			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutMainContent(gtx, th) }),
+		)
+	}
+	return v.layoutMainContent(gtx, th)
+}
+
+func (v *View) layoutMainContent(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if gtx.Constraints.Max.X < gtx.Dp(850) {
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Flexed(v.requestSplitter, func(gtx gio.Context) gio.Dimensions { return v.layoutRequest(gtx, th) }),
+			gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
+			gio.Flexed(1-v.requestSplitter, func(gtx gio.Context) gio.Dimensions { return v.layoutResponse(gtx, th) }),
+		)
+	}
+	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
+		gio.Flexed(v.requestSplitter, func(gtx gio.Context) gio.Dimensions { return v.layoutRequest(gtx, th) }),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
+		gio.Flexed(1-v.requestSplitter, func(gtx gio.Context) gio.Dimensions { return v.layoutResponse(gtx, th) }),
+	)
+}
+
+func (v *View) layoutHistory(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	gtx.Constraints.Min.X = gtx.Dp(210)
+	gtx.Constraints.Max.X = gtx.Constraints.Min.X
 	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
-					return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.BodyTab.Layout(gtx, th) }),
-							gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.HeadersTab.Layout(gtx, th) }),
-							gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ParamsTab.Layout(gtx, th) }),
-							gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.AuthTab.Layout(gtx, th) }),
-						)
-					})
+				return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(8), Top: unit.Dp(8), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+						gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+							lbl := material.Body1(th.Theme, "最近请求")
+							lbl.Color = theme.ColorOnSurface
+							lbl.TextSize = unit.Sp(11.5)
+							lbl.Font.Weight = font.SemiBold
+							return lbl.Layout(gtx)
+						}),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.clearHistory.Layout(gtx, th) }),
+					)
 				})
 			}),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-				return components.Background(gtx, color.NRGBA{R: 0x0D, G: 0x0C, B: 0x11, A: 0xFF}, func(gtx gio.Context) gio.Dimensions {
-					return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(10), Bottom: unit.Dp(10)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						lbl := material.Body1(th.Theme, `{
-  "grant_type": "client_credentials",
-  "client_id": "{{GLOBAL_CLIENT_ID}}",
-  "client_secret": "{{GLOBAL_SECRET}}"
-}`)
-						lbl.Color = theme.ColorOnSurfaceVariant
-						lbl.TextSize = unit.Sp(12)
-						return lbl.Layout(gtx)
+				if len(v.history) == 0 {
+					lbl := material.Body1(th.Theme, "本次会话还没有请求")
+					lbl.Color = theme.ColorOnSurfaceVariant
+					lbl.TextSize = unit.Sp(10.5)
+					return gio.Inset{Left: unit.Dp(10), Top: unit.Dp(8)}.Layout(gtx, lbl.Layout)
+				}
+				if len(v.historyClicks) < len(v.history) {
+					v.historyClicks = append(v.historyClicks, make([]widget.Clickable, len(v.history)-len(v.historyClicks))...)
+				}
+				list := gio.List{Axis: gio.Vertical}
+				return list.Layout(gtx, len(v.history), func(gtx gio.Context, index int) gio.Dimensions {
+					historyIndex := len(v.history) - 1 - index
+					entry := v.history[historyIndex]
+					if v.historyClicks[index].Clicked(gtx) {
+						v.applyHistory(entry)
+					}
+					return v.historyClicks[index].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+						return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+							return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(8), Top: unit.Dp(7), Bottom: unit.Dp(7)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+								return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+										lbl := material.Body1(th.Theme, entry.Method+"  "+strconv.Itoa(entry.StatusCode))
+										lbl.Color = theme.ColorPrimary
+										lbl.TextSize = unit.Sp(10.5)
+										return lbl.Layout(gtx)
+									}),
+									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+										lbl := material.Body1(th.Theme, entry.URL)
+										lbl.Color = theme.ColorOnSurfaceVariant
+										lbl.TextSize = unit.Sp(9.5)
+										lbl.MaxLines = 2
+										return lbl.Layout(gtx)
+									}),
+								)
+							})
+						})
 					})
 				})
+			}),
+		)
+	})
+}
+
+func (v *View) applyHistory(entry sessionHistory) {
+	page := v.currentTab()
+	if page == nil {
+		return
+	}
+	page.Method = entry.Method
+	page.URL.SetText(entry.URL)
+	page.EnvName = entry.EnvName
+	v.historyOpen = false
+	v.status = "已回填最近请求"
+	v.syncToolbar()
+}
+
+func (v *View) layoutRequest(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	page := v.currentTab()
+	if page == nil {
+		return gio.Dimensions{}
+	}
+	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ParamsTab.Layout(gtx, th) }),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.HeadersTab.Layout(gtx, th) }),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.BodyTab.Layout(gtx, th) }),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.AuthTab.Layout(gtx, th) }),
+					)
+				})
+			}),
+			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+				switch page.requestSection {
+				case 1:
+					return v.layoutKV(gtx, th, page.Headers, v.AddHeader, "请求头", "Accept", "application/json")
+				case 2:
+					return v.layoutKV(gtx, th, page.Params, v.AddParam, "查询参数", "page", "1")
+				case 3:
+					return v.layoutAuth(gtx, th, page)
+				default:
+					return v.layoutBody(gtx, th, page)
+				}
+			}),
+		)
+	})
+}
+
+func (v *View) layoutKV(gtx gio.Context, th *theme.Theme, rows []*kvEditorRow, add *components.IconButton, title, keyHint, valueHint string) gio.Dimensions {
+	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(8), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+					gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+						lbl := material.Body1(th.Theme, title+" ("+strconv.Itoa(len(rows))+")")
+						lbl.Color = theme.ColorOnSurface
+						lbl.TextSize = unit.Sp(11.5)
+						lbl.Font.Weight = font.SemiBold
+						return lbl.Layout(gtx)
+					}),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return add.Layout(gtx, th) }),
+				)
+			})
+		}),
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+			list := gio.List{Axis: gio.Vertical}
+			return list.Layout(gtx, len(rows), func(gtx gio.Context, index int) gio.Dimensions {
+				row := rows[index]
+				return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(3), Bottom: unit.Dp(3)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return material.CheckBox(th.Theme, &row.enabled, "").Layout(gtx) }),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+						gio.Flexed(0.42, func(gtx gio.Context) gio.Dimensions { return v.layoutEditorBox(gtx, th, &row.key, keyHint, 28, false) }),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
+						gio.Flexed(0.58, func(gtx gio.Context) gio.Dimensions {
+							return v.layoutEditorBox(gtx, th, &row.value, valueHint, 28, false)
+						}),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return row.remove.Layout(gtx, th) }),
+					)
+				})
+			})
+		}),
+	)
+}
+
+func (v *View) layoutBody(gtx gio.Context, th *theme.Theme, page *requestTab) gio.Dimensions {
+	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(8), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						page.BodyMode.Width = unit.Dp(150)
+						return page.BodyMode.Layout(gtx, th)
+					}),
+					gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
+					gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+						lbl := material.Body1(th.Theme, "Body 内容")
+						lbl.Color = theme.ColorOnSurfaceVariant
+						lbl.TextSize = unit.Sp(11)
+						return lbl.Layout(gtx)
+					}),
+				)
+			})
+		}),
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+			return components.Background(gtx, color.NRGBA{R: 0x0D, G: 0x0C, B: 0x11, A: 0xFF}, func(gtx gio.Context) gio.Dimensions {
+				return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					// Keep the editor's event surface equal to the whole body pane.
+					// Without this, Gio sizes an empty/narrow editor to its natural
+					// text width, so clicks and Ctrl+V can miss the input target.
+					if gtx.Constraints.Max.X > 0 && gtx.Constraints.Max.Y > 0 {
+						gtx.Constraints.Min = gtx.Constraints.Max
+					}
+					page.Body.ReadOnly = false
+					page.Body.SingleLine = false
+					page.Body.HorizontalScroll = true
+					page.Body.LineHeight = unit.Sp(15)
+					ed := apiEditorStyle(th, &page.Body, "请求体")
+					ed.TextSize = unit.Sp(12)
+					ed.LineHeight = unit.Sp(15)
+					return ed.Layout(gtx)
+				})
+			})
+		}),
+	)
+}
+
+func (v *View) layoutAuth(gtx gio.Context, th *theme.Theme, page *requestTab) gio.Dimensions {
+	return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				page.AuthMode.Width = unit.Dp(150)
+				return page.AuthMode.Layout(gtx, th)
+			}),
+			gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
+			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+				switch page.AuthMode.Selected {
+				case 2:
+					return v.layoutEditorBox(gtx, th, &page.AuthToken, "Bearer Token 或 {{token}}", 30, false)
+				case 3:
+					return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutEditorBox(gtx, th, &page.AuthUser, "用户名", 30, false)
+						}),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(6)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutEditorBox(gtx, th, &page.AuthPass, "密码", 30, false)
+						}),
+					)
+				case 4:
+					return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutEditorBox(gtx, th, &page.AuthKey, "Header 名称，例如 X-API-Key", 30, false)
+						}),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(6)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutEditorBox(gtx, th, &page.AuthValue, "Key 值或 {{token}}", 30, false)
+						}),
+					)
+				default:
+					lbl := material.Body1(th.Theme, "当前请求不附加额外认证")
+					lbl.Color = theme.ColorOnSurfaceVariant
+					lbl.TextSize = unit.Sp(11)
+					return lbl.Layout(gtx)
+				}
 			}),
 		)
 	})
 }
 
 func (v *View) layoutResponse(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	page := v.currentTab()
+	if page == nil {
+		return gio.Dimensions{}
+	}
 	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutResponseHeader(gtx, th, page) }),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
-					return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-								lbl := material.Body1(th.Theme, "响应体 (Response)")
-								lbl.Color = theme.ColorOnSurface
-								lbl.TextSize = unit.Sp(12)
-								lbl.Font.Weight = font.SemiBold
-								return lbl.Layout(gtx)
-							}),
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-								return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-										return (components.Badge{Text: "200 OK", Kind: components.BadgeSuccess}).Layout(gtx, th)
-									}),
-									gio.Rigid(gio.Spacer{Width: unit.Dp(10)}.Layout),
-									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-										lbl := material.Body1(th.Theme, "耗时: 38ms")
-										lbl.Color = theme.ColorOnSurfaceVariant
-										lbl.TextSize = unit.Sp(11)
-										return lbl.Layout(gtx)
-									}),
-									gio.Rigid(gio.Spacer{Width: unit.Dp(10)}.Layout),
-									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-										lbl := material.Body1(th.Theme, "大小: 1.2 KB")
-										lbl.Color = theme.ColorOnSurfaceVariant
-										lbl.TextSize = unit.Sp(11)
-										return lbl.Layout(gtx)
-									}),
-								)
-							}),
-						)
-					})
+				return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(5), Bottom: unit.Dp(5)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.PrettyTab.Layout(gtx, th) }),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(3)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.RawTab.Layout(gtx, th) }),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(3)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ResponseHead.Layout(gtx, th) }),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(3)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.CookiesTab.Layout(gtx, th) }),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(3)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.TimingTab.Layout(gtx, th) }),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(3)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.RequestTab.Layout(gtx, th) }),
+						gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return gio.Dimensions{} }),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.copyButton.Layout(gtx, th) }),
+					)
 				})
 			}),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 				return components.Background(gtx, color.NRGBA{R: 0x0D, G: 0x0C, B: 0x11, A: 0xFF}, func(gtx gio.Context) gio.Dimensions {
-					return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(10), Bottom: unit.Dp(10)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						lbl := material.Body1(th.Theme, `{
-  "code": 0,
-  "message": "success",
-  "data": {
-    "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6...",
-    "token_type": "Bearer",
-    "expires_in": 7200
-  }
-}`)
-						lbl.Color = theme.ColorOnSurfaceVariant
-						lbl.TextSize = unit.Sp(12)
-						return lbl.Layout(gtx)
+					return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+						return v.layoutResponseContent(gtx, th, page)
 					})
 				})
 			}),
 		)
 	})
+}
+
+func (v *View) layoutResponseHeader(gtx gio.Context, th *theme.Theme, page *requestTab) gio.Dimensions {
+	return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			status := "未发送"
+			statusColor := theme.ColorOnSurfaceVariant
+			if page.running {
+				status, statusColor = "请求中", theme.ColorWarning
+			} else if page.response.Error != "" {
+				status, statusColor = "错误", theme.ColorError
+			} else if page.response.StatusCode != 0 {
+				status = fmt.Sprintf("%d %s", page.response.StatusCode, http.StatusText(page.response.StatusCode))
+				if page.response.OK() {
+					statusColor = theme.ColorSuccess
+				} else {
+					statusColor = theme.ColorError
+				}
+			}
+			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					lbl := material.Body1(th.Theme, "响应")
+					lbl.Color = theme.ColorOnSurface
+					lbl.TextSize = unit.Sp(12)
+					lbl.Font.Weight = font.SemiBold
+					return lbl.Layout(gtx)
+				}),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							lbl := material.Body1(th.Theme, status)
+							lbl.Color = statusColor
+							lbl.TextSize = unit.Sp(11)
+							return lbl.Layout(gtx)
+						}),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							lbl := material.Body1(th.Theme, fmt.Sprintf("%d bytes", page.response.Size))
+							lbl.Color = theme.ColorOnSurfaceVariant
+							lbl.TextSize = unit.Sp(10.5)
+							return lbl.Layout(gtx)
+						}),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							lbl := material.Body1(th.Theme, fmt.Sprintf("%d ms", page.response.Timing.Total.Milliseconds()))
+							lbl.Color = theme.ColorOnSurfaceVariant
+							lbl.TextSize = unit.Sp(10.5)
+							return lbl.Layout(gtx)
+						}),
+					)
+				}),
+			)
+		})
+	})
+}
+
+func (v *View) layoutResponseContent(gtx gio.Context, th *theme.Theme, page *requestTab) gio.Dimensions {
+	text := v.responseText(page)
+	switch page.responseSection {
+	case 2:
+		text = HeaderText(page.response.Headers)
+	case 3:
+		text = CookieText(page.response.Cookies)
+	case 4:
+		text = timingText(page.response.Timing)
+	case 5:
+		text = requestText(page.response)
+	}
+	if page.response.Error != "" && text == "" {
+		text = page.response.Error
+	}
+	key := fmt.Sprintf("%d:%d:%s", page.response.StatusCode, page.responseSection, text)
+	if page.responseKey != key {
+		page.responseEditor.SetText(text)
+		page.responseKey = key
+	}
+	page.responseEditor.ReadOnly = true
+	page.responseEditor.SingleLine = false
+	page.responseEditor.HorizontalScroll = true
+	page.responseEditor.LineHeight = unit.Sp(15)
+	ed := apiEditorStyle(th, &page.responseEditor, "发送请求后显示响应")
+	ed.TextSize = unit.Sp(12)
+	ed.LineHeight = unit.Sp(15)
+	return ed.Layout(gtx)
+}
+
+func (v *View) responseText(page *requestTab) string {
+	if page.responseSection == 1 {
+		return page.response.Body
+	}
+	return PrettyBody(page.response.Body, page.response.ContentType)
+}
+
+func timingText(t Timing) string {
+	return fmt.Sprintf("DNS       %d ms\nTCP       %d ms\nTLS       %d ms\nTTFB      %d ms\nDownload  %d ms\nTotal     %d ms", t.DNS.Milliseconds(), t.TCP.Milliseconds(), t.TLS.Milliseconds(), t.TTFB.Milliseconds(), t.Download.Milliseconds(), t.Total.Milliseconds())
+}
+
+func requestText(response ResponseData) string {
+	return fmt.Sprintf("%s %s\n\n%s\n\n%s", response.RequestMethod, response.RequestURL, HeaderText(redactHeader(response.RequestHeader)), response.RequestBody)
+}
+
+func redactHeader(headers http.Header) http.Header {
+	out := cloneHeader(headers)
+	for key, values := range out {
+		for i := range values {
+			values[i] = redactValue(key, values[i])
+		}
+	}
+	return out
+}
+
+func (v *View) layoutEditorBox(gtx gio.Context, th *theme.Theme, editor *widget.Editor, hint string, height int, readonly bool) gio.Dimensions {
+	gtx.Constraints.Min.Y = gtx.Dp(unit.Dp(height))
+	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
+	return components.Card(gtx, theme.ColorSurfaceContainerLow, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			editor.SingleLine = height <= 30
+			editor.ReadOnly = readonly
+			ed := apiEditorStyle(th, editor, hint)
+			ed.TextSize = unit.Sp(11.5)
+			ed.LineHeight = unit.Sp(13)
+			ed.Color = theme.ColorOnSurface
+			ed.HintColor = theme.ColorOutline
+			return ed.Layout(gtx)
+		})
+	})
+}
+
+// apiEditorStyle keeps all API editors readable on the dark surface. Gio's
+// material editor defaults to black text and a saturated blue selection, which
+// is unsuitable for this dark theme when the style is created directly.
+func apiEditorStyle(th *theme.Theme, editor *widget.Editor, hint string) material.EditorStyle {
+	ed := material.Editor(th.Theme, editor, hint)
+	ed.Color = theme.ColorOnSurface
+	ed.HintColor = theme.ColorOutline
+	ed.SelectionColor = color.NRGBA{R: 0x89, G: 0xB4, B: 0xFA, A: 0x66}
+	return ed
+}
+
+func (v *View) layoutStatus(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if v.status == "" {
+		return gio.Dimensions{}
+	}
+	lbl := material.Body1(th.Theme, v.status)
+	lbl.Color = theme.ColorInfo
+	lbl.TextSize = unit.Sp(10.5)
+	return gio.Inset{Left: unit.Dp(4), Top: unit.Dp(4)}.Layout(gtx, lbl.Layout)
+}
+
+func (v *View) buildSpec(page *requestTab) RequestSpec {
+	spec := RequestSpec{Method: page.Method, URL: page.URL.Text(), Body: page.Body.Text(), BodyMode: bodyModeFor(page.BodyMode.Current()), Auth: page.Auth, Timeout: 30 * time.Second, FollowRedirects: true}
+	for _, row := range page.Params {
+		spec.Params = append(spec.Params, KV{Enabled: row.enabled.Value, Key: row.key.Text(), Value: row.value.Text()})
+	}
+	for _, row := range page.Headers {
+		spec.Headers = append(spec.Headers, KV{Enabled: row.enabled.Value, Key: row.key.Text(), Value: row.value.Text()})
+	}
+	switch page.AuthMode.Selected {
+	case 0:
+		spec.Auth = AuthConfig{Mode: AuthInherit, Token: "{{token}}"}
+	case 1:
+		spec.Auth = AuthConfig{Mode: AuthNone}
+	case 2:
+		spec.Auth = AuthConfig{Mode: AuthBearer, Token: page.AuthToken.Text()}
+	case 3:
+		spec.Auth = AuthConfig{Mode: AuthBasic, Username: page.AuthUser.Text(), Password: page.AuthPass.Text()}
+	case 4:
+		spec.Auth = AuthConfig{Mode: AuthAPIKey, Key: page.AuthKey.Text(), Value: page.AuthValue.Text(), InHeader: true}
+	}
+	return spec
+}
+
+func bodyModeFor(label string) BodyMode {
+	switch label {
+	case "JSON":
+		return BodyJSON
+	case "XML":
+		return BodyXML
+	case "Text":
+		return BodyText
+	case "Form URL Encoded":
+		return BodyForm
+	case "Multipart":
+		return BodyMulti
+	default:
+		return BodyNone
+	}
+}
+
+func (v *View) sendCurrent() {
+	page := v.currentTab()
+	if page == nil || page.running {
+		return
+	}
+	profile := v.profileByName(page.EnvName)
+	baseURL, token := "", ""
+	if profile != nil {
+		baseURL, token = profile.BaseURL, profile.Token
+	}
+	spec := v.buildSpec(page)
+	ctx, cancel := context.WithCancel(context.Background())
+	page.cancel = cancel
+	page.running = true
+	v.status = "正在发送 " + spec.Method + " " + spec.URL
+	tabID := page.ID
+	go func() {
+		data, err := v.client.DoRequest(ctx, spec, profileVariables(baseURL, token))
+		v.results <- apiResult{tabID: tabID, data: data, err: err}
+		if v.invalidate != nil {
+			v.invalidate()
+		}
+	}()
+}
+
+func (v *View) stopCurrent() {
+	if page := v.currentTab(); page != nil && page.cancel != nil {
+		page.cancel()
+		v.status = "正在停止请求..."
+	}
+}
+
+func (v *View) drainResults() {
+	for {
+		select {
+		case result := <-v.results:
+			for _, page := range v.requestTabs {
+				if page.ID != result.tabID {
+					continue
+				}
+				page.running = false
+				page.cancel = nil
+				page.response = result.data
+				if result.err != nil && page.response.Error == "" {
+					page.response.Error = result.err.Error()
+				}
+				if result.err != nil {
+					v.status = "请求失败: " + result.err.Error()
+				} else {
+					v.status = fmt.Sprintf("请求完成: %d，耗时 %d ms", result.data.StatusCode, result.data.Timing.Total.Milliseconds())
+				}
+				v.history = append(v.history, sessionHistory{At: time.Now(), Method: result.data.RequestMethod, URL: result.data.RequestURL, EnvName: page.EnvName, StatusCode: result.data.StatusCode, Duration: result.data.Timing.Total})
+				if len(v.history) > 50 {
+					v.history = v.history[len(v.history)-50:]
+				}
+				break
+			}
+		default:
+			return
+		}
+	}
+}
+
+func (v *View) profileByName(name string) *config.ConnectionProfile {
+	for i := range v.profiles {
+		if v.profiles[i].Name == name {
+			return &v.profiles[i]
+		}
+	}
+	return nil
 }
