@@ -3,7 +3,6 @@ package api_client
 import (
 	"context"
 	"fmt"
-	"image/color"
 	"io"
 	"net/http"
 	"strconv"
@@ -641,7 +640,7 @@ func (v *View) layoutBody(gtx gio.Context, th *theme.Theme, page *requestTab) gi
 			})
 		}),
 		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-			return components.Background(gtx, color.NRGBA{R: 0x0D, G: 0x0C, B: 0x11, A: 0xFF}, func(gtx gio.Context) gio.Dimensions {
+			return components.Background(gtx, theme.ColorEditorSurface, func(gtx gio.Context) gio.Dimensions {
 				return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 					// Keep the editor's event surface equal to the whole body pane.
 					// Without this, Gio sizes an empty/narrow editor to its natural
@@ -734,7 +733,7 @@ func (v *View) layoutResponse(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				})
 			}),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-				return components.Background(gtx, color.NRGBA{R: 0x0D, G: 0x0C, B: 0x11, A: 0xFF}, func(gtx gio.Context) gio.Dimensions {
+				return components.Background(gtx, theme.ColorEditorSurface, func(gtx gio.Context) gio.Dimensions {
 					return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 						return v.layoutResponseContent(gtx, th, page)
 					})
@@ -870,14 +869,14 @@ func (v *View) layoutEditorBox(gtx gio.Context, th *theme.Theme, editor *widget.
 	})
 }
 
-// apiEditorStyle keeps all API editors readable on the dark surface. Gio's
-// material editor defaults to black text and a saturated blue selection, which
-// is unsuitable for this dark theme when the style is created directly.
+// apiEditorStyle keeps all API editors readable on the editor surface in both
+// themes. Gio's material editor defaults to black text and a saturated blue
+// selection, which is unsuitable when the style is created directly.
 func apiEditorStyle(th *theme.Theme, editor *widget.Editor, hint string) material.EditorStyle {
 	ed := material.Editor(th.Theme, editor, hint)
 	ed.Color = theme.ColorOnSurface
 	ed.HintColor = theme.ColorOutline
-	ed.SelectionColor = color.NRGBA{R: 0x89, G: 0xB4, B: 0xFA, A: 0x66}
+	ed.SelectionColor = theme.ColorTextSelection
 	return ed
 }
 

@@ -9,26 +9,26 @@ type BlockerNode struct {
 // BuildBlockerTree 根据 BLOCKING_SESSION 推导锁阻塞链。
 // 返回森林根节点（阻塞源会话）。
 func BuildBlockerTree(sessions []SessionRow) []*BlockerNode {
-	nodes := make(map[int]*BlockerNode, len(sessions))
+	nodes := make(map[SessionKey]*BlockerNode, len(sessions))
 	for _, s := range sessions {
 		sess := s
-		nodes[s.SID] = &BlockerNode{Session: sess}
+		nodes[s.Key()] = &BlockerNode{Session: sess}
 	}
 
-	blocked := make(map[int]bool)
 	var roots []*BlockerNode
-	for sid, node := range nodes {
+	for key, node := range nodes {
 		blocker := node.Session.BlockingSID
-		parent, ok := nodes[blocker]
-		if !ok || blocker == sid {
+		inst := node.Session.BlockingInstance
+		if inst == 0 {
+			inst = node.Session.InstID
+		}
+		parent, ok := nodes[SessionKey{InstID: inst, SID: blocker}]
+		if !ok || parent.Session.Key() == key {
 			roots = append(roots, node)
 			continue
 		}
 		parent.Children = append(parent.Children, node)
-		blocked[sid] = true
 	}
-	// 处理被阻塞但父节点确实存在的节点不会出现在 roots。
-	_ = blocked
 	return roots
 }
 

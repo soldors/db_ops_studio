@@ -15,6 +15,13 @@ const (
 	ProfileOracle ProfileType = "oracle"
 	ProfileAPI    ProfileType = "api"
 	ProfileSSH    ProfileType = "ssh"
+
+	// InternalMSSQLAppName identifies SQL connections opened by DB & Ops Studio.
+	// The SQL tracker uses it to hide the tool's own metadata and polling SQL.
+	InternalMSSQLAppName = "DBOpsStudio2026"
+	// InternalOracleProgramName is sent to Oracle as the client program name
+	// so the Oracle profiler can exclude its own monitoring SQL.
+	InternalOracleProgramName = "DBOpsStudio2026"
 )
 
 // profileCache 是全局 Profile 缓存，供设置中心与其他模块共享已保存的资产。
@@ -109,6 +116,31 @@ type ConnectionProfile struct {
 	BaseURL  string            `json:"base_url,omitempty"`
 	Token    string            `json:"token,omitempty"`
 	Options  map[string]string `json:"options,omitempty"`
+}
+
+// OracleService returns the configured Oracle service name, accepting legacy
+// profiles that stored it in Database or in Options.
+func (p ConnectionProfile) OracleService() string {
+	if p.Service != "" {
+		return p.Service
+	}
+	if p.Database != "" {
+		return p.Database
+	}
+	if p.Options != nil {
+		if s := p.Options["service_name"]; s != "" {
+			return s
+		}
+		return p.Options["service"]
+	}
+	return ""
+}
+
+func (p ConnectionProfile) OracleSID() string {
+	if p.Options != nil {
+		return p.Options["sid"]
+	}
+	return ""
 }
 
 // Validate 执行最小合法性校验。

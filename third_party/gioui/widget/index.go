@@ -37,6 +37,11 @@ type glyphIndex struct {
 	// currentLineGlyphs tracks how many glyphs are contained within the
 	// line that is being indexed.
 	currentLineGlyphs int
+	// currentLineAscent and currentLineDescent retain the full line metrics.
+	// A caret position can belong to a smaller glyph run (for example after
+	// mixed Latin/CJK text), but selections and carets must use the same line
+	// box.
+	currentLineAscent, currentLineDescent fixed.Int26_6
 	// pos tracks attributes of the next valid cursor position within the indexed
 	// text.
 	pos combinedPos
@@ -59,6 +64,8 @@ func (g *glyphIndex) reset() {
 	g.currentLineMin = 0
 	g.currentLineMax = 0
 	g.currentLineGlyphs = 0
+	g.currentLineAscent = 0
+	g.currentLineDescent = 0
 	g.pos = combinedPos{}
 	g.prog = 0
 	g.clusterAdvance = 0
@@ -130,6 +137,12 @@ func (g *glyphIndex) insertPosition(pos combinedPos) {
 func (g *glyphIndex) Glyph(gl text.Glyph) {
 	g.glyphs = append(g.glyphs, gl)
 	g.currentLineGlyphs++
+	if gl.Ascent > g.currentLineAscent {
+		g.currentLineAscent = gl.Ascent
+	}
+	if gl.Descent > g.currentLineDescent {
+		g.currentLineDescent = gl.Descent
+	}
 	if len(g.positions) == 0 {
 		// First-iteration setup.
 		g.currentLineMin = math.MaxInt32
@@ -213,12 +226,24 @@ func (g *glyphIndex) Glyph(gl text.Glyph) {
 		g.pos.runIndex++
 	}
 	if needsNewLine {
+		lineAscent := g.currentLineAscent
+		lineDescent := g.currentLineDescent
+		if len(g.positions) > 0 {
+			// Keep a fallback for synthetic/empty glyph streams used by tests.
+			last := g.positions[len(g.positions)-1]
+			if lineAscent == 0 {
+				lineAscent = last.ascent
+			}
+			if lineDescent == 0 {
+				lineDescent = last.descent
+			}
+		}
 		g.lines = append(g.lines, lineInfo{
 			xOff:    g.currentLineMin,
 			yOff:    int(gl.Y),
 			width:   g.currentLineMax - g.currentLineMin,
-			ascent:  g.positions[len(g.positions)-1].ascent,
-			descent: g.positions[len(g.positions)-1].descent,
+			ascent:  lineAscent,
+			descent: lineDescent,
 			glyphs:  g.currentLineGlyphs,
 		})
 		g.pos.lineCol.line++
@@ -227,6 +252,8 @@ func (g *glyphIndex) Glyph(gl text.Glyph) {
 		g.currentLineMin = math.MaxInt32
 		g.currentLineMax = 0
 		g.currentLineGlyphs = 0
+		g.currentLineAscent = 0
+		g.currentLineDescent = 0
 	}
 }
 

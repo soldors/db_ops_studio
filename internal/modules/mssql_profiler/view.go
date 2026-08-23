@@ -3,15 +3,20 @@ package mssql_profiler
 import (
 	"context"
 	"fmt"
+	"image"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"gioui.org/io/clipboard"
+	"gioui.org/io/event"
+	"gioui.org/io/pointer"
 	gio "gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -27,19 +32,29 @@ const maxVisibleEvents = 10000
 // View is the SQL Server XEvents workbench. The event slice is intentionally
 // bounded; the engine can continue collecting while the UI is paused.
 type View struct {
-	Instance   *components.SelectBox
-	TargetDB   *components.SelectBox
-	Start      *components.Button
-	Pause      *components.Button
-	Clear      *components.Button
-	ResetHost  *components.Button
-	ExportJSON *components.Button
-	ExportCSV  *components.Button
-	ExportTRC  *components.Button
+	Instance *components.SelectBox
+	TargetDB *components.SelectBox
+	Start    *components.Button
+	Pause    *components.Button
+	Clear    *components.Button
+	Advanced *components.Button
+	Export   *components.Button
 
-	HostInput *components.TextField
-	AppInput  *components.TextField
-	Search    *components.TextField
+	HostInput           *components.TextField
+	Search              *components.TextField
+	AdvancedApp         *components.TextField
+	AdvancedHost        *components.TextField
+	AdvancedDB          *components.TextField
+	AdvancedApply       *components.Button
+	AdvancedCancel      *components.Button
+	advancedOpen        bool
+	exportOpen          bool
+	advancedDismiss     int
+	exportDismiss       int
+	advancedApplication string
+	advancedHostname    string
+	advancedDatabase    string
+	exportClicks        [3]widget.Clickable
 
 	OnlyErrors  *components.Chip
 	Deadlocks   *components.Chip
@@ -66,8 +81,11 @@ type View struct {
 	rowToEvent  []int
 	detailTab   int
 	detailClick [4]widget.Clickable
+	detailCopy  *components.Button
 	status      string
 	seq         int64
+	profileName string
+	filterKey   string
 }
 
 // NewView creates the tracker view with a small local sample so the layout is
@@ -75,23 +93,33 @@ type View struct {
 func NewView() *View {
 	host, _ := os.Hostname()
 	v := &View{
-		Instance:   components.NewSelectBox(nil, icons.IconDatabase),
-		TargetDB:   components.NewSelectBox([]string{"全库事件"}, ""),
-		Start:      components.NewButton("捕获", icons.IconPlay, components.ButtonFilled),
-		Pause:      components.NewButton("暂停", icons.IconPause, components.ButtonTonal),
-		Clear:      components.NewButton("清空", icons.IconTrash, components.ButtonTonal),
-		ResetHost:  components.NewButton("本机", icons.IconRefresh, components.ButtonTonal),
-		ExportJSON: components.NewButton("JSON", icons.IconExport, components.ButtonTonal),
-		ExportCSV:  components.NewButton("CSV", icons.IconExport, components.ButtonTonal),
-		ExportTRC:  components.NewButton("TRC", icons.IconExport, components.ButtonTonal),
-		HostInput:  &components.TextField{Placeholder: "全部主机", PrefixIcon: icons.IconServer, Width: unit.Dp(150)},
-		AppInput:   &components.TextField{Placeholder: "程序名...", PrefixIcon: icons.IconFile, Width: unit.Dp(140)},
-		Search:     &components.TextField{Placeholder: "模糊搜索...", PrefixIcon: icons.IconSearch, Width: unit.Dp(170)},
-		selected:   -1,
-		status:     "就绪 | XEvents 会话未启动",
+		Instance:       components.NewSelectBox(nil, icons.IconDatabase),
+		TargetDB:       components.NewSelectBox([]string{"全库事件"}, ""),
+		Start:          components.NewButton("捕获", icons.IconPlay, components.ButtonFilled),
+		Pause:          components.NewButton("暂停", icons.IconPause, components.ButtonTonal),
+		Clear:          components.NewButton("清空", icons.IconTrash, components.ButtonTonal),
+		Advanced:       components.NewButton("高级筛选", icons.IconSearch, components.ButtonTonal),
+		Export:         components.NewButton("导出", icons.IconExport, components.ButtonTonal),
+		HostInput:      &components.TextField{Placeholder: "全部主机", PrefixIcon: icons.IconServer, SuffixIcon: icons.IconRefresh, Width: unit.Dp(150)},
+		Search:         &components.TextField{Placeholder: "模糊搜索...", PrefixIcon: icons.IconSearch, Width: unit.Dp(170)},
+		AdvancedApp:    &components.TextField{Placeholder: "程序名", PrefixIcon: icons.IconFile, Width: unit.Dp(230)},
+		AdvancedHost:   &components.TextField{Placeholder: "IP / 主机名", PrefixIcon: icons.IconServer, Width: unit.Dp(230)},
+		AdvancedDB:     &components.TextField{Placeholder: "数据库名", PrefixIcon: icons.IconDatabase, Width: unit.Dp(230)},
+		AdvancedApply:  components.NewButton("应用", "", components.ButtonFilled),
+		AdvancedCancel: components.NewButton("取消", "", components.ButtonTonal),
+		selected:       -1,
+		status:         "就绪 | XEvents 会话未启动",
 	}
 	v.HostInput.Editor.SetText(host)
+	// Stream tracking starts with automatic follow enabled. Rows are always
+	// kept in chronological order (oldest at the top, newest at the bottom).
+	v.AutoScroll.Value = true
 	v.Instance.Highlight = true
+	v.Instance.OnChange = func(index int) {
+		if index >= 0 && index < len(v.Instance.Options) {
+			v.profileName = v.Instance.Options[index]
+		}
+	}
 	v.OnlyErrors = newToggleChip("仅看报错", icons.IconZap, func() {})
 	v.Deadlocks = newToggleChip("死锁/阻塞", icons.IconSlash, func() {})
 	v.Hardcoded = newToggleChip("硬拼接 SQL", "", func() {})
@@ -136,20 +164,41 @@ func NewView() *View {
 		v.pending = v.pending[:0]
 		v.selected = -1
 		v.mu.Unlock()
+		// A new capture after clearing starts from the first row again.
+		v.Grid.ScrollTo(0)
 		v.status = "已清空"
 	}
-	v.ResetHost.OnClick = func() { v.HostInput.Editor.SetText(host) }
-	v.ExportJSON.OnClick = func() { v.export("json") }
-	v.ExportCSV.OnClick = func() { v.export("csv") }
-	v.ExportTRC.OnClick = func() { v.export("trc") }
+	v.HostInput.OnSuffixClick = func() {
+		h, _ := os.Hostname()
+		v.HostInput.Editor.SetText(h)
+	}
+	v.Advanced.OnClick = func() { v.advancedOpen = !v.advancedOpen; v.exportOpen = false }
+	v.AdvancedApply.OnClick = func() {
+		v.advancedApplication = strings.TrimSpace(v.AdvancedApp.Editor.Text())
+		v.advancedHostname = strings.TrimSpace(v.AdvancedHost.Editor.Text())
+		v.advancedDatabase = strings.TrimSpace(v.AdvancedDB.Editor.Text())
+		v.advancedOpen = false
+		// Filter changes always restart the result view from the first row.
+		// New events are handled separately by drainPending and never reverse
+		// the chronological order of the stream.
+		v.Grid.ScrollTo(0)
+	}
+	v.AdvancedCancel.OnClick = func() { v.advancedOpen = false }
+	v.Export.OnClick = func() { v.exportOpen = !v.exportOpen; v.advancedOpen = false }
 
 	v.Grid = components.NewDataGrid(traceColumns(), nil)
+	v.detailCopy = components.NewButton("复制", icons.IconExport, components.ButtonTonal)
+	v.detailCopy.OnClickContext = func(gtx gio.Context) {
+		if ev := v.selectedEvent(); ev != nil {
+			gtx.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(v.detailText(*ev)))})
+			v.status = "已复制当前详情"
+		}
+	}
 	v.Grid.OnRowClick = func(index int) {
 		if index >= 0 && index < len(v.rowToEvent) {
 			v.selected = v.rowToEvent[index]
 		}
 	}
-	v.Events = sampleEvents(host)
 	return v
 }
 
@@ -164,33 +213,26 @@ func traceColumns() []components.Column {
 		{Title: "#", Width: unit.Dp(42)},
 		{Title: "时间", Width: unit.Dp(78)},
 		{Title: "事件类型", Width: unit.Dp(132)},
-		{Title: "状态", Width: unit.Dp(74)},
-		{Title: "耗时(ms)", Width: unit.Dp(70)},
+		{Title: "状态", Width: unit.Dp(100)},
+		{Title: "耗时(ms)", Width: unit.Dp(90)},
 		{Title: "逻辑读", Width: unit.Dp(68)},
-		{Title: "SPID", Width: unit.Dp(48)},
+		{Title: "SPID", Width: unit.Dp(64)},
 		{Title: "数据库", Width: unit.Dp(100)},
 		{Title: "应用名", Width: unit.Dp(120)},
 		{Title: "SQL 语句 / 错误信息概要", Flex: 1},
 	}
 }
 
-func sampleEvents(host string) []TraceEvent {
-	now := time.Now()
-	return []TraceEvent{
-		{Seq: 108, Timestamp: now.Add(-5 * time.Second), EventClass: "sql_batch_completed", Status: "OK", DurationMS: 1.2, Reads: 14, SPID: 58, Hostname: host, App: "DapperApp.exe", Database: "db_local_dev", Statement: "SELECT UserID, NickName FROM Users WHERE IsActive = 1"},
-		{Seq: 109, Timestamp: now.Add(-4 * time.Second), EventClass: "error_reported", Status: "Msg 208", ErrorNo: 208, Severity: 16, State: 1, SPID: 58, Hostname: host, App: "DapperApp.exe", Database: "db_local_dev", Message: "Invalid object name 'Invalid_Table_Name'.", Statement: "SELECT * FROM Invalid_Table_Name"},
-		{Seq: 110, Timestamp: now.Add(-3 * time.Second), EventClass: "sql_batch_completed", Status: "HIGH READS", DurationMS: 18.4, Reads: 18420, SPID: 58, Hostname: host, App: "DapperApp.exe", Database: "db_local_dev", Statement: "SELECT * FROM Orders WHERE OrderDesc LIKE '%urgent%'"},
-		{Seq: 111, Timestamp: now.Add(-2 * time.Second), EventClass: "xml_deadlock_report", Status: "DEADLOCK", SPID: 64, Hostname: host, App: "OrderWorker", Database: "db_local_dev", Message: "Deadlock victim SPID: 64, Lock resource: KEY: db_local_dev.dbo.Wallet"},
-		{Seq: 112, Timestamp: now.Add(-time.Second), EventClass: "rpc_completed", Status: "SLOW", DurationMS: 342.1, Reads: 4120, SPID: 62, Hostname: host, App: "DapperApp.exe", Database: "db_local_dev", Statement: "EXEC sp_executesql N'UPDATE Orders SET Status = @p0'"},
-	}
-}
-
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
 
 func (v *View) filter() FilterState {
+	host := strings.TrimSpace(v.advancedHostname)
+	if host == "" {
+		host = strings.TrimSpace(v.HostInput.Editor.Text())
+	}
 	return FilterState{
-		Hostname: v.HostInput.Editor.Text(), Application: v.AppInput.Editor.Text(), Search: v.Search.Editor.Text(),
-		Database: v.TargetDB.Current(), OnlyErrors: v.OnlyErrors.Selected, Deadlocks: v.Deadlocks.Selected,
+		Hostname: host, Application: v.advancedApplication, Search: v.Search.Editor.Text(),
+		Database: v.TargetDB.Current(), DatabaseFilter: v.advancedDatabase, OnlyErrors: v.OnlyErrors.Selected, Deadlocks: v.Deadlocks.Selected,
 		HardcodedSQL: v.Hardcoded.Selected, SlowQueries: v.Slow.Selected, HighReads: v.HighReads.Selected,
 		CursorLoop: v.CursorLoop.Selected, WriteOperation: v.Writes.Selected, RPC: v.RPC.Selected,
 		Transaction: v.Transaction.Selected, DDL: v.DDL.Selected,
@@ -200,19 +242,29 @@ func (v *View) filter() FilterState {
 func (v *View) syncProfiles() {
 	profiles := config.ProfilesByType(config.ProfileMSSQL)
 	names := config.ProfileNames(profiles)
-	current := v.Instance.Current()
+	current := v.profileName
+	if current == "" {
+		current = v.Instance.Current()
+	}
 	v.Instance.Options = names
+	if len(names) == 0 {
+		v.Instance.Selected = -1
+		v.profileName = ""
+		return
+	}
 	if current != "" {
 		for i, name := range names {
 			if name == current {
 				v.Instance.Selected = i
+				v.profileName = name
 				return
 			}
 		}
 	}
-	if v.Instance.Selected >= len(names) {
+	if v.Instance.Selected < 0 || v.Instance.Selected >= len(names) {
 		v.Instance.Selected = 0
 	}
+	v.profileName = names[v.Instance.Selected]
 }
 
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -224,14 +276,17 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		gio.Rigid(gio.Spacer{Height: unit.Dp(7)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutFilters(gtx, th) }),
 		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-			return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions { return v.Grid.Layout(gtx, th) })
+			return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+				return v.Grid.Layout(gtx, th)
+			})
 		}),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutDetail(gtx, th) }),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutResultStatus(gtx, th) }),
 	)
 }
 
 func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+	main := gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -246,13 +301,144 @@ func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.HostInput.Layout(gtx, th) }), gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ResetHost.Layout(gtx, th) }), gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.AppInput.Layout(gtx, th) }), gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Advanced.Layout(gtx, th) }), gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Search.Layout(gtx, th) }), gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ExportJSON.Layout(gtx, th) }), gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ExportCSV.Layout(gtx, th) }), gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ExportTRC.Layout(gtx, th) }),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Export.Layout(gtx, th) }),
 			)
 		}),
 	)
+	if v.advancedOpen || v.exportOpen {
+		return gio.Stack{}.Layout(gtx,
+			gio.Stacked(func(gtx gio.Context) gio.Dimensions { return main }),
+			gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+				if v.advancedOpen {
+					return v.layoutAdvancedOverlay(gtx, th)
+				}
+				return v.layoutExportOverlay(gtx, th)
+			}),
+		)
+	}
+	return main
+}
+
+// layoutAdvancedOverlay renders the advanced filter panel without changing
+// the toolbar's measured height. Pointer events are passed through so a click
+// on another control can both dismiss the panel and activate that control.
+func (v *View) layoutAdvancedOverlay(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+	event.Op(gtx.Ops, &v.advancedDismiss)
+	for {
+		e, ok := gtx.Event(pointer.Filter{Target: &v.advancedDismiss, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		if _, ok := e.(pointer.Event); ok {
+			v.advancedOpen = false
+		}
+	}
+	width := gtx.Dp(250)
+	if width > gtx.Constraints.Max.X {
+		width = gtx.Constraints.Max.X
+	}
+	popup := gtx
+	popup.Constraints.Min.X, popup.Constraints.Max.X = width, width
+	macro := op.Record(gtx.Ops)
+	components.Card(popup, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(10), Bottom: unit.Dp(10)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.AdvancedApp.Layout(gtx, th) }),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(7)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.AdvancedHost.Layout(gtx, th) }),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(7)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.AdvancedDB.Layout(gtx, th) }),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.AdvancedCancel.Layout(gtx, th) }),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.AdvancedApply.Layout(gtx, th) }),
+					)
+				}),
+			)
+		})
+	})
+	call := macro.Stop()
+	var deferred op.CallOp
+	func() {
+		m := op.Record(gtx.Ops)
+		x := gtx.Constraints.Max.X - width
+		if x < 0 {
+			x = 0
+		}
+		trans := op.Offset(image.Pt(x, gtx.Dp(34))).Push(gtx.Ops)
+		call.Add(gtx.Ops)
+		trans.Pop()
+		deferred = m.Stop()
+	}()
+	op.Defer(gtx.Ops, deferred)
+	return gio.Dimensions{}
+}
+
+func (v *View) layoutExportOverlay(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+	event.Op(gtx.Ops, &v.exportDismiss)
+	for {
+		e, ok := gtx.Event(pointer.Filter{Target: &v.exportDismiss, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		if _, ok := e.(pointer.Event); ok {
+			v.exportOpen = false
+		}
+	}
+	labels := [3]string{"JSON", "CSV", "TRC"}
+	exts := [3]string{"json", "csv", "trc"}
+	width := gtx.Dp(115)
+	popup := gtx
+	popup.Constraints.Min.X, popup.Constraints.Max.X = width, width
+	macro := op.Record(gtx.Ops)
+	components.Card(popup, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				children := make([]gio.FlexChild, 0, len(labels))
+				for i := range labels {
+					idx := i
+					children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						if v.exportClicks[idx].Clicked(gtx) {
+							v.exportOpen = false
+							v.export(exts[idx])
+						}
+						return v.exportClicks[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+							return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
+								return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(7), Bottom: unit.Dp(7)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+									lbl := material.Body1(th.Theme, labels[idx])
+									lbl.Color, lbl.TextSize = theme.ColorOnSurface, unit.Sp(11.5)
+									return lbl.Layout(gtx)
+								})
+							})
+						})
+					}))
+				}
+				return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children...)
+			}),
+			gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
+		)
+	})
+	call := macro.Stop()
+	var deferred op.CallOp
+	func() {
+		m := op.Record(gtx.Ops)
+		x := gtx.Constraints.Max.X - width
+		if x < 0 {
+			x = 0
+		}
+		trans := op.Offset(image.Pt(x, gtx.Dp(34))).Push(gtx.Ops)
+		call.Add(gtx.Ops)
+		trans.Pop()
+		deferred = m.Stop()
+	}()
+	op.Defer(gtx.Ops, deferred)
+	return gio.Dimensions{}
 }
 
 func (v *View) layoutFilters(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -271,12 +457,24 @@ func (v *View) layoutFilters(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			cb.Color, cb.TextSize = theme.ColorOnSurfaceVariant, unit.Sp(11)
 			return cb.Layout(gtx)
 		}),
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-			lbl := material.Body1(th.Theme, v.status)
-			lbl.Color, lbl.TextSize, lbl.MaxLines = theme.ColorOutline, unit.Sp(10), 1
-			return lbl.Layout(gtx)
-		}),
 	)
+}
+
+// layoutResultStatus mirrors the SQL query result footer: capture state is
+// kept with the result stream instead of competing for space in the filter
+// row above the grid.
+func (v *View) layoutResultStatus(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	gtx.Constraints.Min.Y = gtx.Dp(24)
+	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
+	return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Body1(th.Theme, v.status)
+			lbl.Color = theme.ColorOnSurfaceVariant
+			lbl.TextSize = unit.Sp(10)
+			lbl.MaxLines = 1
+			return lbl.Layout(gtx)
+		})
+	})
 }
 
 func chipChild(c *components.Chip, th *theme.Theme) gio.FlexChild {
@@ -303,13 +501,7 @@ func (v *View) layoutDetailTabs(gtx gio.Context, th *theme.Theme) gio.Dimensions
 					return gio.Flex{Axis: gio.Horizontal}.Layout(gtx, tabChild(v, 0, "完整 SQL", th), tabChild(v, 1, "错误诊断", th), tabChild(v, 2, "I/O 与执行指标", th), tabChild(v, 3, "上下文", th))
 				}),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					btn := components.NewButton("复制", icons.IconExport, components.ButtonTonal)
-					if btn.Clicked().Clicked(gtx) {
-						if ev := v.selectedEvent(); ev != nil {
-							gtx.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(eventText(*ev)))})
-						}
-					}
-					return btn.Layout(gtx, th)
+					return v.detailCopy.Layout(gtx, th)
 				}),
 			)
 		})
@@ -319,10 +511,14 @@ func (v *View) layoutDetailTabs(gtx gio.Context, th *theme.Theme) gio.Dimensions
 func tabChild(v *View, index int, label string, th *theme.Theme) gio.FlexChild {
 	return gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 		btn := &v.detailClick[index]
+		// Process the click immediately before drawing the button. The
+		// clickable is laid out exactly once below, avoiding a second event
+		// read that could defer the visible tab change by one frame.
+		if btn.Clicked(gtx) {
+			v.detailTab = index
+			gtx.Execute(op.InvalidateCmd{})
+		}
 		return btn.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			if btn.Clicked(gtx) {
-				v.detailTab = index
-			}
 			bg, fg := theme.ColorSurfaceContainerHighest, theme.ColorOnSurface
 			if v.detailTab == index {
 				bg, fg = theme.ColorPrimary, theme.ColorOnPrimary
@@ -347,21 +543,54 @@ func (v *View) layoutDetailBody(gtx gio.Context, th *theme.Theme) gio.Dimensions
 			return lbl.Layout(gtx)
 		})
 	}
-	text := eventText(*ev)
-	switch v.detailTab {
-	case 1:
-		text = fmt.Sprintf("[SQL Error Reported] Msg: %d | Severity: %d | State: %d\n%s\n排查建议: 检查当前数据库、Schema 前缀与对象名称。", ev.ErrorNo, ev.Severity, ev.State, ev.Message)
-	case 2:
-		text = fmt.Sprintf("CPU: %d ms\n逻辑读: %d\n逻辑写: %d\n耗时: %.3f ms", ev.CPU, ev.Reads, ev.Writes, ev.DurationMS)
-	case 3:
-		text = fmt.Sprintf("SPID: %d\n数据库: %s\n登录用户: %s\nHostname: %s\n应用程序: %s", ev.SPID, ev.Database, ev.Username, ev.Hostname, ev.App)
-	}
+	// Gio's text shaper does not render tab/control runes as whitespace and
+	// shows them as square replacement glyphs. Keep the original text for
+	// clipboard export, but normalize only the visual copy for the detail pane.
+	text := displayDetailText(v.detailText(*ev))
 	return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 		lbl := material.Body1(th.Theme, text)
 		lbl.Color, lbl.TextSize, lbl.MaxLines = theme.ColorOnSurfaceVariant, unit.Sp(11.5), 6
 		lbl.Font.Typeface = "monospace"
 		return lbl.Layout(gtx)
 	})
+}
+
+// displayDetailText converts control whitespace into characters that Gio can
+// render consistently. SQL captured from Extended Events commonly contains
+// tabs for indentation; those tabs must remain intact in the copied payload.
+func displayDetailText(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	var b strings.Builder
+	b.Grow(len(text))
+	for _, r := range text {
+		switch r {
+		case '\n':
+			b.WriteByte('\n')
+		case '\t':
+			b.WriteString("    ")
+		default:
+			if unicode.IsControl(r) {
+				b.WriteByte(' ')
+				continue
+			}
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func (v *View) detailText(ev TraceEvent) string {
+	switch v.detailTab {
+	case 1:
+		return fmt.Sprintf("[SQL Error Reported] Msg: %d | Severity: %d | State: %d\n%s\n排查建议: 检查当前数据库、Schema 前缀与对象名称。", ev.ErrorNo, ev.Severity, ev.State, ev.Message)
+	case 2:
+		return fmt.Sprintf("CPU: %d ms\n逻辑读: %d\n逻辑写: %d\n耗时: %.3f ms", ev.CPU, ev.Reads, ev.Writes, ev.DurationMS)
+	case 3:
+		return fmt.Sprintf("SPID: %d\n数据库: %s\n登录用户: %s\nHostname: %s\n应用程序: %s", ev.SPID, ev.Database, ev.Username, ev.Hostname, ev.App)
+	default:
+		return eventText(ev)
+	}
 }
 
 func (v *View) selectedEvent() *TraceEvent {
@@ -379,6 +608,7 @@ func (v *View) drainPending() {
 	pending := append([]TraceEvent(nil), v.pending...)
 	v.pending = v.pending[:0]
 	v.mu.Unlock()
+	hadEvents := len(v.Events) > 0
 	for _, ev := range pending {
 		v.seq++
 		if ev.Seq == 0 {
@@ -389,13 +619,24 @@ func (v *View) drainPending() {
 	if len(v.Events) > maxVisibleEvents {
 		v.Events = append([]TraceEvent(nil), v.Events[len(v.Events)-maxVisibleEvents:]...)
 	}
-	if len(pending) > 0 && v.AutoScroll.Value {
-		v.Grid.ScrollToEnd()
+	if len(pending) > 0 && hadEvents {
+		if v.AutoScroll.Value {
+			// Once the initial batch has been shown from the top, follow later
+			// streaming batches at the bottom when auto-scroll is enabled.
+			v.Grid.ScrollToEnd()
+		}
 	}
 }
 
 func (v *View) refreshRows() {
 	filter := v.filter()
+	key := fmt.Sprintf("%+v", filter)
+	if v.filterKey != "" && v.filterKey != key {
+		// Every filter change starts at the first result row. Streaming follow
+		// is handled only when new events are drained below.
+		v.Grid.ScrollTo(0)
+	}
+	v.filterKey = key
 	v.rowToEvent = v.rowToEvent[:0]
 	rows := make([]components.Row, 0, len(v.Events))
 	for i, ev := range v.Events {

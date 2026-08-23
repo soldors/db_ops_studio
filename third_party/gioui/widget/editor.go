@@ -42,6 +42,11 @@ type Editor struct {
 	// LineHeightScale is multiplied by LineHeight to determine the final gap
 	// between baselines. If zero, a sensible default will be used.
 	LineHeightScale float32
+	// SelectionLineHeight expands selection rectangles to the full line cell
+	// instead of only the glyph bounds.
+	SelectionLineHeight bool
+	// CaretLineHeight makes the caret occupy the same line cell as the text.
+	CaretLineHeight bool
 	// SingleLine force the text to stay on a single line.
 	// SingleLine also sets the scrolling direction to
 	// horizontal.
@@ -603,6 +608,8 @@ func (e *Editor) initBuffer() {
 	e.text.Alignment = e.Alignment
 	e.text.LineHeight = e.LineHeight
 	e.text.LineHeightScale = e.LineHeightScale
+	e.text.SelectionLineHeight = e.SelectionLineHeight
+	e.text.CaretLineHeight = e.CaretLineHeight
 	e.text.SingleLine = e.SingleLine
 	e.text.HorizontalScroll = e.HorizontalScroll
 	e.text.Mask = e.Mask
@@ -641,7 +648,12 @@ func (e *Editor) Update(gtx layout.Context) (EditorEvent, bool) {
 // Layout lays out the editor using the provided textMaterial as the paint material
 // for the text glyphs+caret and the selectMaterial as the paint material for the
 // selection rectangle.
-func (e *Editor) Layout(gtx layout.Context, lt *text.Shaper, font font.Font, size unit.Sp, textMaterial, selectMaterial op.CallOp) layout.Dimensions {
+// Layout the editor. The textMaterial sets the fill of the glyphs,
+// selectMaterial the selection background. The optional caretMaterial, when
+// provided, overrides the caret rectangle fill; this lets callers keep a
+// visible caret while drawing the text through other means (for example a
+// syntax-colored overlay).
+func (e *Editor) Layout(gtx layout.Context, lt *text.Shaper, font font.Font, size unit.Sp, textMaterial, selectMaterial op.CallOp, caretMaterial ...op.CallOp) layout.Dimensions {
 	for {
 		_, ok := e.Update(gtx)
 		if !ok {
@@ -650,7 +662,11 @@ func (e *Editor) Layout(gtx layout.Context, lt *text.Shaper, font font.Font, siz
 	}
 
 	e.text.Layout(gtx, lt, font, size)
-	return e.layout(gtx, textMaterial, selectMaterial)
+	caret := textMaterial
+	if len(caretMaterial) > 0 {
+		caret = caretMaterial[0]
+	}
+	return e.layout(gtx, textMaterial, selectMaterial, caret)
 }
 
 // updateSnippet queues a key.SnippetCmd if the snippet content or position
@@ -696,7 +712,7 @@ func (e *Editor) updateSnippet(gtx layout.Context, start, end int) {
 	gtx.Execute(key.SnippetCmd{Tag: e, Snippet: newSnip})
 }
 
-func (e *Editor) layout(gtx layout.Context, textMaterial, selectMaterial op.CallOp) layout.Dimensions {
+func (e *Editor) layout(gtx layout.Context, textMaterial, selectMaterial, caretMaterial op.CallOp) layout.Dimensions {
 	// Adjust scrolling for new viewport and layout.
 	e.text.ScrollRel(0, 0)
 
@@ -733,7 +749,11 @@ func (e *Editor) layout(gtx layout.Context, textMaterial, selectMaterial op.Call
 		e.paintText(gtx, textMaterial)
 	}
 	if gtx.Enabled() {
-		e.paintCaret(gtx, textMaterial)
+		caret := textMaterial
+		if caretMaterial != (op.CallOp{}) {
+			caret = caretMaterial
+		}
+		e.paintCaret(gtx, caret)
 	}
 	return visibleDims
 }
@@ -799,6 +819,20 @@ func (e *Editor) CaretPos() (line, col int) {
 func (e *Editor) CaretCoords() f32.Point {
 	e.initBuffer()
 	return e.text.CaretCoords()
+}
+
+// CaretInfo returns the caret position and the current font ascent/descent in
+// editor-local pixels.
+func (e *Editor) CaretInfo() (pos image.Point, ascent, descent int) {
+	e.initBuffer()
+	return e.text.CaretInfo()
+}
+
+// LineRegion expands a region to the editor's full line cell while preserving
+// its horizontal bounds and baseline.
+func (e *Editor) LineRegion(region Region) Region {
+	e.initBuffer()
+	return expandRegionToLine(region, e.text.params.LineHeight.Round())
 }
 
 // ScrollBounds returns the scrollable offset range of the editor content.

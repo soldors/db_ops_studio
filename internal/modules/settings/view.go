@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"fmt"
-	"image/color"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,6 +21,7 @@ import (
 	gio "gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
+	"gioui.org/widget"
 	"gioui.org/widget/material"
 
 	"db_ops_studio/internal/config"
@@ -41,7 +41,18 @@ const (
 	CategoryDB Category = iota
 	CategorySSH
 	CategoryAPI
+	// CategoryGlobal 全局设置（外观主题等应用级偏好）。
+	CategoryGlobal
 )
+
+// themeOption 是全局设置中的单个主题选项。
+type themeOption struct {
+	mode  theme.Mode
+	label string
+	hint  string
+	icon  string
+	click widget.Clickable
+}
 
 // View 是模块 6 的 Gio 视图。
 type View struct {
@@ -52,9 +63,10 @@ type View struct {
 	status      string
 	statusSetAt time.Time
 
-	DBTab  *components.Chip
-	SSHTab *components.Chip
-	APITab *components.Chip
+	DBTab     *components.Chip
+	SSHTab    *components.Chip
+	APITab    *components.Chip
+	GlobalTab *components.Chip
 
 	NewItem *components.Button
 	Delete  *components.Button
@@ -76,6 +88,10 @@ type View struct {
 	Database components.TextField
 	BaseURL  components.TextField
 	Token    components.TextField
+
+	confirmOnExit widget.Bool
+	themeOptions  []themeOption
+	invalidate    func()
 }
 
 // NewView 创建设置中心视图，并从 %APPDATA%\DBOpsStudio2026\app_config.enc 加载数据。
@@ -83,9 +99,10 @@ func NewView() *View {
 	v := &View{
 		category: CategoryDB,
 
-		DBTab:  components.NewChip("数据库连接库", icons.IconNavQuery),
-		SSHTab: components.NewChip("SSH 主机凭据", icons.IconNavSsh),
-		APITab: components.NewChip("API 环境变量", icons.IconNavApi),
+		DBTab:     components.NewChip("数据库连接库", icons.IconNavQuery),
+		SSHTab:    components.NewChip("SSH 主机凭据", icons.IconNavSsh),
+		APITab:    components.NewChip("API 环境变量", icons.IconNavApi),
+		GlobalTab: components.NewChip("全局设置", icons.IconNavSettings),
 
 		NewItem: components.NewButton("新建连接项", icons.IconPlus, components.ButtonFilled),
 		Delete:  components.NewButton("删除", icons.IconTrash, components.ButtonTonal),
@@ -112,12 +129,14 @@ func NewView() *View {
 
 	v.Password.Editor.Mask = '●'
 	v.Token.Editor.Mask = '●'
+	v.confirmOnExit.Value = config.LoadAppSettings().ConfirmOnExit
 
 	v.initStore()
 
 	v.DBTab.OnClick = func() { v.switchCategory(CategoryDB) }
 	v.SSHTab.OnClick = func() { v.switchCategory(CategorySSH) }
 	v.APITab.OnClick = func() { v.switchCategory(CategoryAPI) }
+	v.GlobalTab.OnClick = func() { v.switchCategory(CategoryGlobal) }
 	v.NewItem.OnClick = v.newProfile
 	v.Delete.OnClick = v.askDelete
 	v.confirmCancel.OnClick = func() { v.confirmDelete = false }
@@ -128,19 +147,56 @@ func NewView() *View {
 	v.Grid = components.NewDataGrid(nil, nil)
 	v.Grid.OnRowClick = v.selectRow
 
+	v.themeOptions = []themeOption{
+		{mode: theme.ModeLight, label: "浅色主题", hint: "MD3 Light · 明亮环境", icon: icons.IconSun},
+		{mode: theme.ModeDark, label: "深色主题", hint: "MD3 Dark · 默认配色", icon: icons.IconMoon},
+	}
+
 	v.switchCategory(CategoryDB)
 	return v
+}
+
+// SetInvalidate 供 Shell 注入整窗重绘回调（主题切换后立即刷新）。
+func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
+
+// applyTheme 切换全局配色模式并持久化到 app_settings.json。
+func (v *View) applyTheme(m theme.Mode) {
+	if theme.CurrentMode() == m {
+		return
+	}
+	theme.SetMode(m)
+	s := config.LoadAppSettings()
+	s.Theme = config.ThemeDark
+	label := "深色主题"
+	if m == theme.ModeLight {
+		s.Theme = config.ThemeLight
+		label = "浅色主题"
+	}
+	if err := config.SaveAppSettings(s); err != nil {
+		v.setStatus("已切换至" + label + "，但保存偏好失败: " + err.Error())
+	} else {
+		v.setStatus("已切换至" + label + "，偏好已保存")
+	}
+	if v.invalidate != nil {
+		v.invalidate()
+	}
 }
 
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// 所有按钮点击必须先于布局处理，避免弹窗/删除等状态变化延迟到下一帧才显示。
 	v.processButtons(gtx)
+	// 主题选项卡片的点击同样提前处理，保证同帧即以新色板渲染。
+	for i := range v.themeOptions {
+		if v.themeOptions[i].click.Clicked(gtx) {
+			v.applyTheme(v.themeOptions[i].mode)
+		}
+	}
 
 	if v.confirmDelete {
 		// 遮罩层必须占满整个设置区，弹窗由 Stack 的 Center 对齐居中。
 		return gio.Stack{Alignment: gio.Center}.Layout(gtx,
 			gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-				return components.Background(gtx, color.NRGBA{R: 0, G: 0, B: 0, A: 0x80}, func(gtx gio.Context) gio.Dimensions {
+				return components.Background(gtx, theme.ColorScrimDialog, func(gtx gio.Context) gio.Dimensions {
 					return gio.Dimensions{Size: gtx.Constraints.Max}
 				})
 			}),
@@ -222,13 +278,24 @@ func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.SSHTab.Layout(gtx, th) }),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.APITab.Layout(gtx, th) }),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.GlobalTab.Layout(gtx, th) }),
 			)
 		}),
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.NewItem.Layout(gtx, th) }),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			if v.category == CategoryGlobal {
+				// 全局设置页没有资产操作，隐藏“新建连接项”。
+				return gio.Dimensions{}
+			}
+			return v.NewItem.Layout(gtx, th)
+		}),
 	)
 }
 
 func (v *View) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if v.category == CategoryGlobal {
+		return v.layoutGlobalSettings(gtx, th)
+	}
 	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
 		gio.Flexed(0.35, func(gtx gio.Context) gio.Dimensions { return v.layoutProfiles(gtx, th) }),
 		gio.Rigid(gio.Spacer{Width: unit.Dp(12)}.Layout),
@@ -393,6 +460,167 @@ func (v *View) formField(gtx gio.Context, th *theme.Theme, label string, field f
 	)
 }
 
+// ---------- 全局设置 ----------
+
+func (v *View) layoutGlobalSettings(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: unit.Dp(16), Right: unit.Dp(16), Top: unit.Dp(16), Bottom: unit.Dp(16)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					lbl := material.Body1(th.Theme, "外观 (Appearance)")
+					lbl.Color = theme.ColorPrimary
+					lbl.TextSize = unit.Sp(14)
+					lbl.Font.Weight = font.SemiBold
+					return lbl.Layout(gtx)
+				}),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					lbl := material.Body1(th.Theme, "选择界面配色主题。切换立即生效，并自动保存到本地偏好（app_settings.json）。")
+					lbl.Color = theme.ColorOnSurfaceVariant
+					lbl.TextSize = unit.Sp(11)
+					return lbl.Layout(gtx)
+				}),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					// 限制主题卡片最大宽度，避免超宽窗口下被拉伸得过长。
+					cardW := gtx.Dp(240)
+					return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							gtx.Constraints.Min.X = cardW
+							if gtx.Constraints.Max.X > cardW {
+								gtx.Constraints.Max.X = cardW
+							}
+							return v.layoutThemeCard(gtx, th, 0)
+						}),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(12)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							gtx.Constraints.Min.X = cardW
+							if gtx.Constraints.Max.X > cardW {
+								gtx.Constraints.Max.X = cardW
+							}
+							if len(v.themeOptions) < 2 {
+								return gio.Dimensions{}
+							}
+							return v.layoutThemeCard(gtx, th, 1)
+						}),
+					)
+				}),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					lbl := material.Body1(th.Theme, "通用 (General)")
+					lbl.Color = theme.ColorPrimary
+					lbl.TextSize = unit.Sp(14)
+					lbl.Font.Weight = font.SemiBold
+					return lbl.Layout(gtx)
+				}),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					lbl := material.Body1(th.Theme, "退出程序前显示确认弹窗，默认关闭。")
+					lbl.Color = theme.ColorOnSurfaceVariant
+					lbl.TextSize = unit.Sp(11)
+					return lbl.Layout(gtx)
+				}),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					return v.layoutConfirmOnExit(gtx, th)
+				}),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutStatus(gtx, th) }),
+			)
+		})
+	})
+}
+
+func (v *View) layoutConfirmOnExit(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	before := v.confirmOnExit.Value
+	dims := gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					lbl := material.Body1(th.Theme, "退出确认")
+					lbl.Color = theme.ColorOnSurface
+					lbl.TextSize = unit.Sp(12.5)
+					lbl.Font.Weight = font.SemiBold
+					return lbl.Layout(gtx)
+				}),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(3)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					lbl := material.Body1(th.Theme, "关闭程序时要求确认，取消则继续使用。")
+					lbl.Color = theme.ColorOnSurfaceVariant
+					lbl.TextSize = unit.Sp(11)
+					return lbl.Layout(gtx)
+				}),
+			)
+		}),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return material.Switch(th.Theme, &v.confirmOnExit, "退出确认").Layout(gtx)
+		}),
+	)
+	if before != v.confirmOnExit.Value {
+		s := config.LoadAppSettings()
+		s.ConfirmOnExit = v.confirmOnExit.Value
+		if err := config.SaveAppSettings(s); err != nil {
+			v.setStatus("退出确认已修改，但保存偏好失败: " + err.Error())
+		} else if v.confirmOnExit.Value {
+			v.setStatus("退出确认已开启，偏好已保存")
+		} else {
+			v.setStatus("退出确认已关闭，偏好已保存")
+		}
+	}
+	return dims
+}
+
+// layoutThemeCard 渲染单个主题选项卡片：图标 + 名称 + 描述，
+// 当前生效的主题以 SecondaryContainer 背景 + Primary 描边高亮。
+// idx 必须传下标而非值拷贝：Clickable 的输入 tag 是其内部 gesture 状态的
+// 指针地址，按值传递会导致地址逐帧变化，Gio 输入路由无法配对按下/抬起，
+// 点击将永远失效。
+func (v *View) layoutThemeCard(gtx gio.Context, th *theme.Theme, idx int) gio.Dimensions {
+	opt := &v.themeOptions[idx]
+	selected := theme.CurrentMode() == opt.mode
+	bg := theme.ColorSurfaceContainerLow
+	border := theme.ColorOutlineVariant
+	iconCol := theme.ColorOnSurfaceVariant
+	titleCol := theme.ColorOnSurface
+	if selected {
+		bg = theme.ColorSecondaryContainer
+		border = theme.ColorPrimary
+		iconCol = theme.ColorPrimary
+		titleCol = theme.ColorOnSecondaryContainer
+	}
+
+	return opt.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		return components.Card(gtx, bg, border, func(gtx gio.Context) gio.Dimensions {
+			gtx.Constraints.Min.Y = gtx.Dp(92)
+			return gio.Inset{Left: unit.Dp(14), Right: unit.Dp(14), Top: unit.Dp(12), Bottom: unit.Dp(12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						return icons.Draw(gtx, opt.icon, iconCol, unit.Dp(22))
+					}),
+					gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						lbl := material.Body1(th.Theme, opt.label)
+						lbl.Color = titleCol
+						lbl.TextSize = unit.Sp(12.5)
+						lbl.Font.Weight = font.SemiBold
+						return lbl.Layout(gtx)
+					}),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						if opt.hint == "" {
+							return gio.Dimensions{}
+						}
+						lbl := material.Body1(th.Theme, opt.hint)
+						lbl.Color = theme.ColorOnSurfaceVariant
+						lbl.TextSize = unit.Sp(10)
+						lbl.MaxLines = 1
+						return lbl.Layout(gtx)
+					}),
+				)
+			})
+		})
+	})
+}
+
 // ---------- 数据逻辑 ----------
 
 func (v *View) initStore() {
@@ -444,8 +672,13 @@ func (v *View) switchCategory(c Category) {
 	v.DBTab.Selected = c == CategoryDB
 	v.SSHTab.Selected = c == CategorySSH
 	v.APITab.Selected = c == CategoryAPI
+	v.GlobalTab.Selected = c == CategoryGlobal
 	v.selected = 0
 	v.clearStatus()
+	if c == CategoryGlobal {
+		// 全局设置页不展示资产列表与表单。
+		return
+	}
 	v.refresh()
 	v.Grid.ScrollTo(0)
 	v.loadSelectedIntoForm()
@@ -710,12 +943,24 @@ func (v *View) collectForm() (config.ConnectionProfile, error) {
 		p.User = strings.TrimSpace(v.Username.Editor.Text())
 		p.Password = v.Password.Editor.Text()
 		p.Database = strings.TrimSpace(v.Database.Editor.Text())
+		if v.Engine.Selected == 1 {
+			p.Options = map[string]string{"service_name": p.Database}
+		}
 		if p.Type == config.ProfileOracle {
-			if p.Database != "" {
-				p.Service = p.Database
-			} else {
-				p.Database = p.Service
+			// The single Oracle target field is a Service Name by default. Keep
+			// legacy Database/Service values compatible and fail early with a
+			// useful message instead of letting go-ora report an empty target.
+			p.Service = strings.TrimSpace(p.Database)
+			if p.Service == "" {
+				p.Service = strings.TrimSpace(v.Database.Editor.Text())
 			}
+			if p.Service == "" && p.Options != nil {
+				p.Service = strings.TrimSpace(p.Options["service_name"])
+			}
+			if p.Service == "" {
+				return p, fmt.Errorf("Oracle Service Name/SID 不能为空")
+			}
+			p.Database = p.Service
 		}
 		port, err := parsePort(v.Port.Editor.Text())
 		if err != nil {
@@ -766,6 +1011,9 @@ func testProfile(ctx context.Context, p config.ConnectionProfile) error {
 	case config.ProfileMSSQL:
 		return testDatabase(ctx, "sqlserver", mssqlDSN(p))
 	case config.ProfileOracle:
+		if strings.TrimSpace(p.OracleService()) == "" && strings.TrimSpace(p.OracleSID()) == "" {
+			return fmt.Errorf("Oracle Service Name/SID 不能为空")
+		}
 		return testDatabase(ctx, "oracle", oracleDSN(p))
 	case config.ProfileSSH:
 		return testSSH(ctx, p)
@@ -840,6 +1088,7 @@ func mssqlDSN(p config.ConnectionProfile) string {
 	if p.Database != "" {
 		q.Set("database", p.Database)
 	}
+	q.Set("app name", config.InternalMSSQLAppName)
 	u.RawQuery = q.Encode()
 	return u.String()
 }
@@ -854,7 +1103,16 @@ func oracleDSN(p config.ConnectionProfile) string {
 		u.User = url.UserPassword(p.User, p.Password)
 	}
 	u.Host = host
-	u.Path = p.Service
+	service := p.OracleService()
+	if service != "" {
+		u.Path = strings.Trim(service, "/")
+	}
+	q := url.Values{}
+	if sid := p.OracleSID(); sid != "" {
+		q.Set("SID", sid)
+	}
+	q.Set("PROGRAM", config.InternalOracleProgramName)
+	u.RawQuery = q.Encode()
 	return u.String()
 }
 

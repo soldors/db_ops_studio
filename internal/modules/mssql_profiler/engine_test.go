@@ -27,6 +27,17 @@ func TestBuildXEventSessionDDL(t *testing.T) {
 	}
 }
 
+func TestInternalClientAppIsHidden(t *testing.T) {
+	for _, app := range []string{"DBOpsStudio2026", "go-mssqldb", "dbopsstudio2026"} {
+		if !isInternalClientApp(app) {
+			t.Fatalf("expected internal app %q to be hidden", app)
+		}
+	}
+	if isInternalClientApp("His6.exe") {
+		t.Fatal("external application must remain visible")
+	}
+}
+
 func TestParseRingBuffer(t *testing.T) {
 	raw := `<RingBufferTarget><event name="sql_batch_completed" timestamp="2026-08-20T15:04:05.123Z">
 <data name="duration"><value>250000</value></data>

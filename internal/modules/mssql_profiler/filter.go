@@ -9,9 +9,11 @@ import (
 // FilterState mirrors the three quick-filter groups in SQL跟踪.html.
 type FilterState struct {
 	Hostname       string
+	RemoteHost     string
 	Application    string
 	Search         string
 	Database       string
+	DatabaseFilter string
 	OnlyErrors     bool
 	Deadlocks      bool
 	HardcodedSQL   bool
@@ -46,12 +48,20 @@ func (f FilterState) Match(ev TraceEvent) bool {
 	if host != "" && !strings.Contains(strings.ToLower(ev.Hostname), host) {
 		return false
 	}
+	remote := strings.TrimSpace(strings.ToLower(f.RemoteHost))
+	if remote != "" && !strings.Contains(strings.ToLower(ev.Hostname), remote) {
+		return false
+	}
 	app := strings.TrimSpace(strings.ToLower(f.Application))
 	if app != "" && !strings.Contains(strings.ToLower(ev.App), app) {
 		return false
 	}
 	db := strings.TrimSpace(strings.ToLower(f.Database))
 	if db != "" && db != "全库事件" && !strings.EqualFold(ev.Database, f.Database) {
+		return false
+	}
+	dbFilter := strings.TrimSpace(strings.ToLower(f.DatabaseFilter))
+	if dbFilter != "" && !strings.Contains(strings.ToLower(ev.Database), dbFilter) {
 		return false
 	}
 	search := strings.TrimSpace(strings.ToLower(f.Search))

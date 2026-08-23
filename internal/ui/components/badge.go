@@ -46,11 +46,11 @@ func badgeColors(kind BadgeKind) (color.NRGBA, color.NRGBA) {
 	case BadgeSuccess:
 		return theme.ColorSuccessContainer, theme.ColorOnSuccessContainer
 	case BadgeWarning:
-		return color.NRGBA{R: 0xFF, G: 0xD9, B: 0x66, A: 0x33}, theme.ColorWarning
+		return theme.ColorWarningContainer, theme.ColorOnWarningContainer
 	case BadgeError:
 		return theme.ColorErrorContainer, theme.ColorOnErrorContainer
 	case BadgeInfo:
-		return color.NRGBA{R: 0x89, G: 0xB4, B: 0xFA, A: 0x33}, theme.ColorInfo
+		return theme.ColorInfoContainer, theme.ColorOnInfoContainer
 	default:
 		return theme.ColorSurfaceContainerHigh, theme.ColorOnSurfaceVariant
 	}

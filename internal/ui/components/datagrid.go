@@ -11,7 +11,6 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"image"
-	"image/color"
 	"io"
 	"strings"
 
@@ -62,6 +61,7 @@ type DataGrid struct {
 	resizeCol        int
 	resizeStartX     float32
 	resizeStartW     unit.Dp
+	scrollEndPending bool
 }
 
 // centeredCell keeps the full grid-cell bounds while laying out its content
@@ -160,6 +160,22 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			}, g.viewportW, g.contentW)
 		}),
 		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+			if g.scrollEndPending {
+				// Keep short result sets anchored at the top. Only enable the
+				// end anchor once rows exceed the visible viewport.
+				rowHeight := gtx.Dp(28)
+				if rowHeight <= 0 {
+					rowHeight = 28
+				}
+				if len(g.Rows)*rowHeight > gtx.Constraints.Max.Y {
+					g.list.ScrollToEnd = true
+					g.list.Position.BeforeEnd = false
+				} else {
+					g.list.ScrollToEnd = false
+					g.list.ScrollTo(0)
+				}
+				g.scrollEndPending = false
+			}
 			return listStyle.Layout(gtx, len(g.Rows), func(gtx gio.Context, index int) gio.Dimensions {
 				return g.layoutHorizontal(gtx, func(gtx gio.Context) gio.Dimensions {
 					return g.layoutRow(gtx, th, index)
@@ -360,7 +376,7 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, index int) gio.Di
 
 	bg := theme.ColorSurfaceContainer
 	if row.Selected {
-		bg = color.NRGBA{R: 0xD0, G: 0xBC, B: 0xFF, A: 0x24}
+		bg = theme.ColorPrimaryHighlight
 	}
 
 	rowWidget := func(gtx gio.Context) gio.Dimensions {
@@ -393,7 +409,7 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, index int) gio.Di
 					})
 				}
 				if g.selectedRow == index && (g.selectedWholeRow || g.selectedCol == i) {
-					return g.gridCell(gtx, i, Background(gtx, color.NRGBA{R: 0xD0, G: 0xBC, B: 0xFF, A: 0x38}, cell))
+					return g.gridCell(gtx, i, Background(gtx, theme.ColorPrimarySelected, cell))
 				}
 				return g.gridCell(gtx, i, cell(gtx))
 			})
@@ -430,13 +446,17 @@ func (g *DataGrid) gridCell(gtx gio.Context, column int, dims gio.Dimensions) gi
 
 // ScrollTo 将指定行滚动到可视区域顶部。
 func (g *DataGrid) ScrollTo(index int) {
+	// Clear the end-anchor first. Gio keeps ScrollToEnd as a persistent list
+	// mode; leaving it enabled makes short result sets appear at the bottom
+	// even after a caller requests the first row.
+	g.list.ScrollToEnd = false
+	g.scrollEndPending = false
 	g.list.ScrollTo(index)
 }
 
 // ScrollToEnd 将列表滚动到底部，适合新增行后让新行可见且保留上方行。
 func (g *DataGrid) ScrollToEnd() {
-	g.list.ScrollToEnd = true
-	g.list.Position.BeforeEnd = false
+	g.scrollEndPending = true
 }
 
 func (g *DataGrid) ensureRowClicks(n int) {

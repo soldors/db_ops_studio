@@ -1,5 +1,5 @@
-// Package oracle_profiler 实现模块 2：Oracle 动态视图与会话性能。
-// 驱动：github.com/sijms/go-ora/v2 (纯 Go，免除 Oracle Client / OCI 依赖)。
+// Package oracle_profiler implements Oracle session monitoring and targeted
+// diagnostics without requiring an Oracle Client/OCI installation.
 package oracle_profiler
 
 import (
@@ -8,172 +8,664 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"sync"
 	"time"
+
+	"db_ops_studio/internal/config"
+	"db_ops_studio/internal/diagnostics"
 
 	_ "github.com/sijms/go-ora/v2"
 )
 
-// SessionRow 对应 V$SESSION 轮询结果。
-type SessionRow struct {
-	SID           int
-	Serial        int
-	Status        string
-	Username      string
-	Machine       string
-	Program       string
-	WaitEvent     string
-	SecondsInWait float64
-	BlockingSID   int
-	SQLID         string
-}
-
-// EngineConfig 是 Oracle 连接配置。
 type EngineConfig struct {
 	Host     string
 	Port     int
 	Service  string
 	User     string
 	Password string
+	SID      string
+	Program  string
+	Interval time.Duration
 }
 
-// Engine 是 Oracle 会话轮询引擎。
 type Engine struct {
-	cfg    EngineConfig
-	conn   *sql.DB
-	stopCh chan struct{}
+	cfg           EngineConfig
+	mu            sync.RWMutex
+	conn          *sql.DB
+	stopCh        chan struct{}
+	stopOnce      sync.Once
+	stopDone      chan struct{}
+	pollerStarted chan struct{}
+	startOnce     sync.Once
+	pollerOnce    sync.Once
+	calls         sync.WaitGroup
+	closed        bool
+	selfInstID    int
+	selfSID       int
+	selfSerial    int
+	selfMachine   string
+	onRows        func([]SessionRow)
+	onErr         func(error)
 }
 
-// NewEngine 创建引擎并自动确定本机 hostname，用于默认 machine 过滤。
 func NewEngine(cfg EngineConfig) *Engine {
-	return &Engine{cfg: cfg, stopCh: make(chan struct{})}
+	if cfg.Port == 0 {
+		cfg.Port = 1521
+	}
+	if cfg.Interval <= 0 {
+		cfg.Interval = 500 * time.Millisecond
+	}
+	return &Engine{cfg: cfg, stopCh: make(chan struct{}), stopDone: make(chan struct{}), pollerStarted: make(chan struct{})}
 }
 
-// BuildDSN 生成 go-ora 纯 Go 连接串。
 func (e *Engine) BuildDSN() string {
 	u := &url.URL{Scheme: "oracle"}
 	host := e.cfg.Host
 	if e.cfg.Port != 0 {
 		host = fmt.Sprintf("%s:%d", host, e.cfg.Port)
 	}
+	u.Host = host
+	u.Path = strings.TrimPrefix(e.cfg.Service, "/")
 	if e.cfg.User != "" {
 		u.User = url.UserPassword(e.cfg.User, e.cfg.Password)
 	}
-	u.Host = host
-	u.Path = e.cfg.Service
+	q := url.Values{}
+	program := e.cfg.Program
+	if program == "" {
+		program = config.InternalOracleProgramName
+	}
+	q.Set("PROGRAM", program)
+	if e.cfg.SID != "" {
+		q.Set("SID", e.cfg.SID)
+	}
+	u.RawQuery = q.Encode()
 	return u.String()
 }
 
-// Open 打开纯 Go Oracle 连接。
 func (e *Engine) Open(ctx context.Context) error {
+	diagnostics.Oraclef("engine.open.begin host=%q port=%d service=%q sid=%q program=%q", e.cfg.Host, e.cfg.Port, e.cfg.Service, e.cfg.SID, e.cfg.Program)
 	conn, err := sql.Open("oracle", e.BuildDSN())
 	if err != nil {
+		diagnostics.Oraclef("engine.open.sql_open_error error=%q", err.Error())
 		return err
 	}
+	// Keep one physical Oracle session.  Besides reducing session churn this
+	// makes the SID captured below the same SID used by the polling queries,
+	// which is important when filtering the profiler's own activity.
+	conn.SetMaxOpenConns(1)
+	conn.SetMaxIdleConns(1)
+	conn.SetConnMaxIdleTime(2 * time.Minute)
+	if err := conn.PingContext(ctx); err != nil {
+		diagnostics.Oraclef("engine.open.ping_error error=%q dsn=%q", err.Error(), redactDSN(e.BuildDSN()))
+		_ = conn.Close()
+		return err
+	}
+	e.mu.Lock()
 	e.conn = conn
+	e.closed = false
+	e.mu.Unlock()
+	// Mark the physical session explicitly. PROGRAM is driver/listener
+	// dependent, while MODULE/ACTION are stable values visible in GV$SESSION.
+	if _, err := conn.ExecContext(ctx, `BEGIN DBMS_APPLICATION_INFO.SET_MODULE(:1, :2); END;`, config.InternalOracleProgramName, "oracle-profiler"); err != nil {
+		diagnostics.Oraclef("self_session.set_module_error error=%q", err.Error())
+	}
+	e.loadSelfSession(ctx)
+	diagnostics.Oraclef("engine.open.done dsn=%q", redactDSN(e.BuildDSN()))
 	return nil
 }
 
-// Close 释放连接。
+func (e *Engine) loadSelfSession(ctx context.Context) {
+	db := e.db()
+	if db == nil {
+		return
+	}
+	var inst, sid, serial sql.NullInt64
+	var machine sql.NullString
+	err := db.QueryRowContext(ctx, `SELECT inst_id, sid, serial#, machine FROM gv$session WHERE sid = TO_NUMBER(SYS_CONTEXT('USERENV','SID')) AND ROWNUM = 1`).Scan(&inst, &sid, &serial, &machine)
+	if err != nil {
+		diagnostics.Oraclef("self_session.lookup_error error=%q", err.Error())
+		return
+	}
+	e.selfInstID, e.selfSID, e.selfSerial = int(inst.Int64), int(sid.Int64), int(serial.Int64)
+	e.selfMachine = machine.String
+	diagnostics.Oraclef("self_session.loaded inst_id=%d sid=%d serial=%d machine=%q", e.selfInstID, e.selfSID, e.selfSerial, e.selfMachine)
+}
+
+// PollerDone is useful to callers that need to observe orderly shutdown in
+// tests or diagnostics without touching internal synchronization.
+func (e *Engine) PollerDone() <-chan struct{} { return e.stopDone }
+
 func (e *Engine) Close() error {
-	if e.conn != nil {
-		return e.conn.Close()
+	diagnostics.Oraclef("engine.close.begin")
+	e.Stop()
+	// Stop only guarantees that the periodic poller exited. A manual refresh
+	// can still be inside database/sql, so wait for every in-flight operation
+	// before closing the physical connection.
+	e.mu.Lock()
+	e.closed = true
+	e.mu.Unlock()
+	e.calls.Wait()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.conn == nil {
+		return nil
 	}
-	return nil
+	err := e.conn.Close()
+	e.conn = nil
+	diagnostics.Oraclef("engine.close.done error=%v", err)
+	return err
 }
 
-// PollSessions 查询 V$SESSION 与关联动态视图。
-// 默认 WHERE machine = 本机主机名，localOnly=false 时切换全局全库监听。
-func (e *Engine) PollSessions(ctx context.Context, localOnly bool) ([]SessionRow, error) {
-	host, _ := os.Hostname()
-	where := "1=1"
-	args := []any{}
-	if localOnly && host != "" {
-		where = "s.machine = :1"
-		args = append(args, host)
+func (e *Engine) acquireDB() (*sql.DB, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.conn == nil || e.closed {
+		return nil, false
 	}
-	q := `
-SELECT s.sid, s.serial#, s.status, s.username, s.machine, s.program,
-       s.event, s.seconds_in_wait, s.blocking_session, s.sql_id
-  FROM v$session s
+	e.calls.Add(1)
+	return e.conn, true
+}
+
+func (e *Engine) releaseDB() { e.calls.Done() }
+
+func (e *Engine) SetHandlers(onRows func([]SessionRow), onErr func(error)) {
+	e.onRows, e.onErr = onRows, onErr
+}
+func (e *Engine) db() *sql.DB { e.mu.RLock(); defer e.mu.RUnlock(); return e.conn }
+
+func (e *Engine) PollSessions(ctx context.Context, localOnly bool) ([]SessionRow, error) {
+	started := time.Now()
+	db, ok := e.acquireDB()
+	if !ok {
+		diagnostics.Oraclef("poll.error reason=connection_closed")
+		return nil, fmt.Errorf("oracle connection is not open")
+	}
+	defer e.releaseDB()
+	host, _ := os.Hostname()
+	diagnostics.Oraclef("poll.begin local_only=%t host=%q", localOnly, host)
+	where := "1=1"
+	args := make([]any, 0, 1)
+	selfBind := fmt.Sprintf(":%d", len(args)+1)
+	args = append(args, config.InternalOracleProgramName)
+	where += " AND UPPER(NVL(s.program, '')) NOT LIKE UPPER(" + selfBind + ") || '%'"
+	// Some Oracle listeners/drivers normalize PROGRAM and expose the
+	// executable name instead.  MODULE/ACTION are also set by the driver or
+	// deployment wrapper, so exclude the internal marker in all three fields.
+	moduleBind := fmt.Sprintf(":%d", len(args)+1)
+	actionBind := fmt.Sprintf(":%d", len(args)+2)
+	args = append(args, config.InternalOracleProgramName, config.InternalOracleProgramName)
+	where += " AND UPPER(NVL(s.module, '')) NOT LIKE UPPER(" + moduleBind + ") || '%'"
+	where += " AND UPPER(NVL(s.action, '')) NOT LIKE UPPER(" + actionBind + ") || '%'"
+	if e.selfSID > 0 {
+		instBind := fmt.Sprintf(":%d", len(args)+1)
+		sidBind := fmt.Sprintf(":%d", len(args)+2)
+		args = append(args, e.selfInstID, e.selfSID)
+		where += " AND NOT (s.inst_id = " + instBind + " AND s.sid = " + sidBind + ")"
+	}
+	q := `SELECT s.inst_id, s.sid, s.serial#, s.status, s.username, s.machine,
+       s.program, s.module, s.action, s.service_name, s.event, s.wait_class,
+       s.state, s.seconds_in_wait, s.blocking_instance, s.blocking_session,
+       s.sql_id, s.sql_child_number, s.last_call_et, s.sql_exec_start,
+       q.cpu_time, q.elapsed_time, q.buffer_gets, q.disk_reads,
+       q.rows_processed, q.plan_hash_value, q.sql_fulltext
+  FROM gv$session s
+  LEFT JOIN gv$sql q ON q.inst_id = s.inst_id AND q.sql_id = s.sql_id
+                     AND q.child_number = NVL(s.sql_child_number, 0)
+ WHERE ` + where + ` AND s.type = 'USER'
+ ORDER BY s.inst_id, s.sid`
+	rows, err := db.QueryContext(ctx, q, args...)
+	if err != nil {
+		diagnostics.Oraclef("poll.primary_error local_only=%t elapsed_ms=%d error=%q", localOnly, time.Since(started).Milliseconds(), err.Error())
+		return e.pollSessionsFallback(ctx, localOnly, host)
+	}
+	defer rows.Close()
+	result, scanErr := scanSessions(rows)
+	diagnostics.Oraclef("poll.scan local_only=%t rows=%d error=%v", localOnly, len(result), scanErr)
+	if scanErr != nil {
+		return nil, scanErr
+	}
+	result = e.removeSelfSessions(result)
+	// GV$SESSION only exposes the statement currently running. Fast SQL can
+	// finish between two 500 ms polls, so also read the recent SQL cache.
+	if !localOnly || host != "" {
+		recent, recentErr := e.pollRecentSQL(ctx, false, host)
+		if recentErr != nil {
+			diagnostics.Oraclef("poll.recent_error error=%q", recentErr.Error())
+		} else {
+			seen := make(map[string]struct{}, len(result))
+			for _, row := range result {
+				if row.SQLID != "" {
+					seen[row.SQLID] = struct{}{}
+				}
+			}
+			for _, row := range recent {
+				if _, ok := seen[row.SQLID]; ok && row.SID != 0 {
+					continue
+				}
+				result = append(result, row)
+			}
+			diagnostics.Oraclef("poll.recent_done rows=%d total=%d", len(recent), len(result))
+		}
+	}
+	if localOnly {
+		before := len(result)
+		result = filterLocalRows(result, append(localMachineAliases(host), e.selfMachine)...)
+		diagnostics.Oraclef("poll.local_filter host=%q self_machine=%q before=%d after=%d", host, e.selfMachine, before, len(result))
+	}
+	diagnostics.Oraclef("poll.done local_only=%t rows=%d elapsed_ms=%d error=%v", localOnly, len(result), time.Since(started).Milliseconds(), scanErr)
+	return result, scanErr
+}
+
+func (e *Engine) pollRecentSQL(ctx context.Context, localOnly bool, host string) ([]SessionRow, error) {
+	db, ok := e.acquireDB()
+	if !ok {
+		return nil, fmt.Errorf("oracle connection is not open")
+	}
+	defer e.releaseDB()
+	started := time.Now()
+	where := `q.last_active_time >= SYSDATE - (15 / 86400)
+   AND q.sql_id IS NOT NULL
+   AND (s.program IS NULL OR UPPER(s.program) NOT LIKE UPPER(:1) || '%')
+   AND (s.module IS NULL OR UPPER(s.module) NOT LIKE UPPER(:2) || '%')
+   AND (s.action IS NULL OR UPPER(s.action) NOT LIKE UPPER(:3) || '%')`
+	args := []any{config.InternalOracleProgramName, config.InternalOracleProgramName, config.InternalOracleProgramName}
+	q := `SELECT q.inst_id,
+       NVL(s.sid, 0), NVL(s.serial#, 0), NVL(s.status, 'INACTIVE'),
+       NVL(s.username, q.parsing_schema_name), NVL(s.machine, ''),
+       NVL(s.program, ''), NVL(s.module, ''), NVL(s.action, ''),
+       NVL(s.service_name, ''), NVL(s.event, ''), NVL(s.wait_class, ''),
+       NVL(s.state, ''), NVL(s.seconds_in_wait, 0),
+       NVL(s.blocking_instance, 0), NVL(s.blocking_session, 0),
+       q.sql_id, q.child_number, q.last_active_time,
+       q.cpu_time, q.elapsed_time, q.buffer_gets, q.disk_reads,
+       q.rows_processed, q.plan_hash_value, q.sql_fulltext
+  FROM gv$sql q
+  LEFT JOIN gv$session s ON s.inst_id = q.inst_id
+                         AND (s.sql_id = q.sql_id OR s.prev_sql_id = q.sql_id)
  WHERE ` + where + `
- ORDER BY s.sid`
-	rows, err := e.conn.QueryContext(ctx, q, args...)
+   ORDER BY q.last_active_time DESC`
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
-	var out []SessionRow
+	result := make([]SessionRow, 0, 32)
+	seen := make(map[string]struct{})
 	for rows.Next() {
 		var r SessionRow
-		var blocking sql.NullInt64
-		var wait sql.NullFloat64
-		if err := rows.Scan(&r.SID, &r.Serial, &r.Status, &r.Username, &r.Machine, &r.Program, &r.WaitEvent, &wait, &blocking, &r.SQLID); err != nil {
+		var status, username, machine, program, module, action, service, eventName, waitClass, state, sqlID, sqlText sql.NullString
+		var seconds sql.NullFloat64
+		var sid, serial, blockingInst, blockingSID, child sql.NullInt64
+		var lastActive sql.NullTime
+		var cpuUS, elapsedUS, bufferGets, diskReads, rowsProcessed, planHash sql.NullInt64
+		if err := rows.Scan(&r.InstID, &sid, &serial, &status, &username, &machine, &program, &module, &action, &service, &eventName, &waitClass, &state, &seconds, &blockingInst, &blockingSID, &sqlID, &child, &lastActive, &cpuUS, &elapsedUS, &bufferGets, &diskReads, &rowsProcessed, &planHash, &sqlText); err != nil {
 			return nil, err
 		}
-		r.BlockingSID = int(blocking.Int64)
-		r.SecondsInWait = wait.Float64
-		out = append(out, r)
+		r.SID, r.Serial = int(sid.Int64), int(serial.Int64)
+		r.Status = status.String
+		if r.Status == "" || r.Status == "INACTIVE" {
+			r.Status = "COMPLETED"
+		}
+		r.Username, r.Machine, r.Program = username.String, machine.String, program.String
+		r.Module, r.Action, r.ServiceName = module.String, action.String, service.String
+		r.WaitEvent, r.WaitClass, r.State = eventName.String, waitClass.String, state.String
+		r.SecondsInWait = seconds.Float64
+		r.BlockingInstance, r.BlockingSID = int(blockingInst.Int64), int(blockingSID.Int64)
+		r.SQLID, r.ChildNumber, r.SQLText = sqlID.String, int(child.Int64), sqlText.String
+		r.LastActiveTime = lastActive.Time
+		if cpuUS.Valid {
+			r.CPUUS = cpuUS.Int64
+		}
+		if elapsedUS.Valid {
+			r.ElapsedUS = elapsedUS.Int64
+			r.LastCallET = elapsedUS.Int64 / 1000000
+		}
+		if bufferGets.Valid {
+			r.BufferGets = bufferGets.Int64
+		}
+		if diskReads.Valid {
+			r.DiskReads = diskReads.Int64
+		}
+		if rowsProcessed.Valid {
+			r.RowsProcessed = rowsProcessed.Int64
+		}
+		if planHash.Valid {
+			r.PlanHashValue = planHash.Int64
+		}
+		if r.SQLID == "" {
+			continue
+		}
+		r.SyntheticKey = fmt.Sprintf("sql:%d:%s:%d", r.InstID, r.SQLID, r.ChildNumber)
+		if _, exists := seen[r.SyntheticKey]; exists {
+			continue
+		}
+		seen[r.SyntheticKey] = struct{}{}
+		if e.isSelfRow(r) {
+			continue
+		}
+		result = append(result, r)
 	}
-	return out, rows.Err()
+	diagnostics.Oraclef("poll.recent_query elapsed_ms=%d rows=%d", time.Since(started).Milliseconds(), len(result))
+	return result, rows.Err()
 }
 
-// StartPolling 启动 1 秒轮询 goroutine，结果写入 sink 通道。
+func (e *Engine) pollSessionsFallback(ctx context.Context, localOnly bool, host string) ([]SessionRow, error) {
+	db, ok := e.acquireDB()
+	if !ok {
+		return nil, fmt.Errorf("oracle connection is not open")
+	}
+	defer e.releaseDB()
+	where := "s.type = 'USER'"
+	args := make([]any, 0, 1)
+	selfBind := fmt.Sprintf(":%d", len(args)+1)
+	args = append(args, config.InternalOracleProgramName)
+	where += " AND UPPER(NVL(s.program, '')) NOT LIKE UPPER(" + selfBind + ") || '%'"
+	moduleBind := fmt.Sprintf(":%d", len(args)+1)
+	actionBind := fmt.Sprintf(":%d", len(args)+2)
+	args = append(args, config.InternalOracleProgramName, config.InternalOracleProgramName)
+	where += " AND UPPER(NVL(s.module, '')) NOT LIKE UPPER(" + moduleBind + ") || '%'"
+	where += " AND UPPER(NVL(s.action, '')) NOT LIKE UPPER(" + actionBind + ") || '%'"
+	if e.selfSID > 0 {
+		sidBind := fmt.Sprintf(":%d", len(args)+1)
+		args = append(args, e.selfSID)
+		where += " AND s.sid <> " + sidBind
+	}
+	rows, err := db.QueryContext(ctx, `SELECT s.sid, s.serial#, s.status, s.username, s.machine, s.program,
+       s.module, s.action, s.service_name, s.event, s.wait_class, s.state,
+       s.seconds_in_wait, s.blocking_session, s.sql_id, s.sql_child_number, s.last_call_et
+  FROM v$session s WHERE `+where+` ORDER BY s.sid`, args...)
+	if err != nil {
+		diagnostics.Oraclef("poll.fallback_error error=%q", err.Error())
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]SessionRow, 0)
+	for rows.Next() {
+		var r SessionRow
+		var status string
+		var username, machine, program, module, action, service, eventName, waitClass, state, sqlID, child, blocking sql.NullString
+		var seconds, lastCall sql.NullFloat64
+		if err := rows.Scan(&r.SID, &r.Serial, &status, &username, &machine, &program, &module, &action, &service, &eventName, &waitClass, &state, &seconds, &blocking, &sqlID, &child, &lastCall); err != nil {
+			return nil, err
+		}
+		r.Status, r.Username, r.Machine, r.Program = status, username.String, machine.String, program.String
+		r.Module, r.Action, r.ServiceName, r.WaitEvent, r.WaitClass, r.State = module.String, action.String, service.String, eventName.String, waitClass.String, state.String
+		r.SecondsInWait, r.LastCallET, r.SQLID = seconds.Float64, int64(lastCall.Float64), sqlID.String
+		if child.Valid {
+			_, _ = fmt.Sscan(child.String, &r.ChildNumber)
+		}
+		if blocking.Valid {
+			_, _ = fmt.Sscan(blocking.String, &r.BlockingSID)
+		}
+		result = append(result, r)
+	}
+	return e.removeSelfSessions(result), rows.Err()
+}
+
+func filterLocalRows(rows []SessionRow, aliases ...string) []SessionRow {
+	allowed := make([]string, 0, len(aliases))
+	for _, alias := range aliases {
+		if strings.TrimSpace(alias) != "" {
+			allowed = append(allowed, alias)
+		}
+	}
+	if len(allowed) == 0 {
+		return rows
+	}
+	out := rows[:0]
+	for _, row := range rows {
+		// SQL-cache rows may not have a live GV$SESSION record. Keep these
+		// unknown-source rows visible; they cannot be classified as remote.
+		if row.Machine == "" || sameMachineAny(row.Machine, allowed) {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+func oracleMachinePredicate(column, bind string) string {
+	value := "LOWER(NVL(" + column + ", ''))"
+	host := "LOWER(" + bind + ")"
+	return "(" + value + " = " + host + " OR " + value + " LIKE " + host + " || '.%' OR " + value + " LIKE '%.' || " + host + ")"
+}
+
+func (e *Engine) removeSelfSessions(rows []SessionRow) []SessionRow {
+	if len(rows) == 0 {
+		return rows
+	}
+	out := rows[:0]
+	removed := 0
+	for _, row := range rows {
+		self := e.isSelfRow(row)
+		if self {
+			removed++
+			continue
+		}
+		out = append(out, row)
+	}
+	if removed > 0 {
+		diagnostics.Oraclef("poll.self_filtered rows=%d", removed)
+	}
+	return out
+}
+
+func (e *Engine) isSelfRow(row SessionRow) bool {
+	marker := strings.ToUpper(config.InternalOracleProgramName)
+	if e.selfSID > 0 && row.SID == e.selfSID && (e.selfInstID == 0 || row.InstID == e.selfInstID) {
+		return true
+	}
+	for _, value := range []string{row.Program, row.Module, row.Action} {
+		if strings.Contains(strings.ToUpper(value), marker) {
+			return true
+		}
+	}
+	sqlText := strings.ToUpper(row.SQLText)
+	// Last-resort defense for installations where V$SESSION.PROGRAM is
+	// rewritten by a proxy and the current SID cannot be resolved.
+	return strings.Contains(sqlText, "GV$SESSION") ||
+		strings.Contains(sqlText, "GV$SQL") ||
+		strings.Contains(sqlText, "DBMS_APPLICATION_INFO.SET_MODULE")
+}
+
+func scanSessions(rows *sql.Rows) ([]SessionRow, error) {
+	result := make([]SessionRow, 0)
+	for rows.Next() {
+		var r SessionRow
+		var status, username, machine, program, module, action, service, eventName, waitClass, state, sqlID, sqlText sql.NullString
+		var seconds, lastCall sql.NullFloat64
+		var blockingInst, blockingSID, child sql.NullInt64
+		var cpuUS, elapsedUS, bufferGets, diskReads, rowsProcessed, planHash sql.NullInt64
+		var execStart sql.NullTime
+		if err := rows.Scan(&r.InstID, &r.SID, &r.Serial, &status, &username, &machine, &program, &module, &action, &service, &eventName, &waitClass, &state, &seconds, &blockingInst, &blockingSID, &sqlID, &child, &lastCall, &execStart, &cpuUS, &elapsedUS, &bufferGets, &diskReads, &rowsProcessed, &planHash, &sqlText); err != nil {
+			return nil, err
+		}
+		r.Status, r.Username, r.Machine, r.Program = status.String, username.String, machine.String, program.String
+		r.Module, r.Action, r.ServiceName = module.String, action.String, service.String
+		r.WaitEvent, r.WaitClass, r.State, r.SQLID, r.SQLText = eventName.String, waitClass.String, state.String, sqlID.String, sqlText.String
+		r.SecondsInWait, r.LastCallET = seconds.Float64, int64(lastCall.Float64)
+		r.BlockingInstance, r.BlockingSID, r.ChildNumber = int(blockingInst.Int64), int(blockingSID.Int64), int(child.Int64)
+		if cpuUS.Valid {
+			r.CPUUS = cpuUS.Int64
+		}
+		if elapsedUS.Valid {
+			r.ElapsedUS = elapsedUS.Int64
+		}
+		if bufferGets.Valid {
+			r.BufferGets = bufferGets.Int64
+		}
+		if diskReads.Valid {
+			r.DiskReads = diskReads.Int64
+		}
+		if rowsProcessed.Valid {
+			r.RowsProcessed = rowsProcessed.Int64
+		}
+		if planHash.Valid {
+			r.PlanHashValue = planHash.Int64
+		}
+		if execStart.Valid {
+			r.SQLExecStart = execStart.Time
+		}
+		result = append(result, r)
+	}
+	return result, rows.Err()
+}
+
 func (e *Engine) StartPolling(ctx context.Context, sink chan<- []SessionRow, localOnly bool) {
-	go func() {
-		t := time.NewTicker(time.Second)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-e.stopCh:
-				return
-			case <-t.C:
-				if e.conn == nil {
-					continue
+	e.pollerOnce.Do(func() {
+		e.startOnce.Do(func() { close(e.pollerStarted) })
+		go func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					diagnostics.Oraclef("poller.panic value=%v stack=%s", recovered, debug.Stack())
 				}
-				rows, err := e.PollSessions(ctx, localOnly)
-				if err != nil {
-					continue
-				}
+			}()
+			defer close(e.stopDone)
+			diagnostics.Oraclef("poller.start interval_ms=%d local_only=%t goroutines=%d", e.cfg.Interval.Milliseconds(), localOnly, runtime.NumGoroutine())
+			ticker := time.NewTicker(e.cfg.Interval)
+			defer ticker.Stop()
+			for {
 				select {
-				case sink <- rows:
-				default:
+				case <-ctx.Done():
+					diagnostics.Oraclef("poller.stop reason=context_done")
+					return
+				case <-e.stopCh:
+					diagnostics.Oraclef("poller.stop reason=stop_requested")
+					return
+				case <-ticker.C:
+					rows, err := e.PollSessions(ctx, localOnly)
+					if err != nil {
+						if e.onErr != nil {
+							func() {
+								defer func() {
+									if r := recover(); r != nil {
+										diagnostics.Oraclef("handler.error_panic value=%v stack=%s", r, debug.Stack())
+									}
+								}()
+								e.onErr(err)
+							}()
+						}
+						continue
+					}
+					if e.onRows != nil {
+						func() {
+							defer func() {
+								if r := recover(); r != nil {
+									diagnostics.Oraclef("handler.rows_panic value=%v stack=%s", r, debug.Stack())
+								}
+							}()
+							e.onRows(rows)
+						}()
+					}
+					select {
+					case sink <- rows:
+					default:
+					}
 				}
 			}
-		}
-	}()
+		}()
+	})
 }
 
-// Stop 停止轮询。
 func (e *Engine) Stop() {
+	e.stopOnce.Do(func() { close(e.stopCh) })
 	select {
-	case <-e.stopCh:
+	case <-e.pollerStarted:
 	default:
-		close(e.stopCh)
+		return
+	}
+	select {
+	case <-e.stopDone:
+		diagnostics.Oraclef("poller.stop.wait_done")
+	case <-time.After(3 * time.Second):
+		diagnostics.Oraclef("poller.stop.wait_timeout")
 	}
 }
 
-// KillSession 执行 ALTER SYSTEM KILL SESSION。
-func (e *Engine) KillSession(ctx context.Context, sid, serial int, immediate bool) error {
+func redactDSN(dsn string) string {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "<invalid dsn>"
+	}
+	if u.User != nil {
+		if user := u.User.Username(); user != "" {
+			u.User = url.User(user)
+		}
+	}
+	return u.String()
+}
+
+func (e *Engine) KillSession(ctx context.Context, instID, sid, serial int, immediate bool) error {
+	db := e.db()
+	if db == nil {
+		return fmt.Errorf("oracle connection is not open")
+	}
 	sqlText := fmt.Sprintf("ALTER SYSTEM KILL SESSION '%d,%d'", sid, serial)
+	if instID > 0 {
+		sqlText = fmt.Sprintf("ALTER SYSTEM KILL SESSION '%d,%d,@%d'", sid, serial, instID)
+	}
 	if immediate {
 		sqlText += " IMMEDIATE"
 	}
-	_, err := e.conn.ExecContext(ctx, sqlText)
+	_, err := db.ExecContext(ctx, sqlText)
 	return err
 }
 
-// Set10046Trace 开启或关闭指定会话的 10046 Trace。
-func (e *Engine) Set10046Trace(ctx context.Context, sid, serial int, enable bool) error {
-	level := "0"
-	if enable {
-		level = "12"
+func (e *Engine) SetSessionTrace(ctx context.Context, instID, sid, serial int, enable, waits, binds bool) error {
+	db := e.db()
+	if db == nil {
+		return fmt.Errorf("oracle connection is not open")
 	}
-	_, err := e.conn.ExecContext(ctx,
-		"BEGIN sys.dbms_system.set_ev(?, ?, 10046, ?, ''); END;",
-		sid, serial, level,
-	)
+	if enable {
+		w, b := "FALSE", "FALSE"
+		if waits {
+			w = "TRUE"
+		}
+		if binds {
+			b = "TRUE"
+		}
+		stmt := fmt.Sprintf("BEGIN DBMS_MONITOR.SESSION_TRACE_ENABLE(:1, :2, %s, %s); END;", w, b)
+		_, err := db.ExecContext(ctx, stmt, sid, serial)
+		return err
+	}
+	_, err := db.ExecContext(ctx, `BEGIN DBMS_MONITOR.SESSION_TRACE_DISABLE(:1, :2); END;`, sid, serial)
 	return err
+}
+
+func (e *Engine) Set10046Trace(ctx context.Context, sid, serial int, enable bool) error {
+	return e.SetSessionTrace(ctx, 0, sid, serial, enable, true, false)
+}
+
+func (e *Engine) DisplayCursor(ctx context.Context, sqlID string, child int) (string, error) {
+	db := e.db()
+	if db == nil {
+		return "", fmt.Errorf("oracle connection is not open")
+	}
+	rows, err := db.QueryContext(ctx, `SELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(:1, :2, 'ALLSTATS LAST +PEEKED_BINDS'))`, sqlID, child)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var b strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return "", err
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	return b.String(), rows.Err()
+}
+
+func (e *Engine) CurrentSQLText(ctx context.Context, sqlID string) (string, error) {
+	db := e.db()
+	if db == nil {
+		return "", fmt.Errorf("oracle connection is not open")
+	}
+	var text sql.NullString
+	err := db.QueryRowContext(ctx, `SELECT SQL_FULLTEXT FROM V$SQL WHERE SQL_ID = :1 AND ROWNUM = 1`, sqlID).Scan(&text)
+	return text.String, err
 }

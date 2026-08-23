@@ -155,6 +155,23 @@ func (c *completionCatalog) addEntities(names []string) {
 	}
 }
 
+// Version 返回目录版本号，实体集合变化时递增（供着色层做缓存失效）。
+func (c *completionCatalog) Version() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.version
+}
+
+// EntitySet 返回实体名的小写集合副本（表/视图），供语法着色判定表名。
+func (c *completionCatalog) EntitySet() map[string]struct{} {
+	out := make(map[string]struct{}, len(c.entities))
+	for _, name := range c.entities {
+		out[strings.ToLower(name)] = struct{}{}
+	}
+	return out
+}
+
 func (c *completionCatalog) addColumns(columns map[string][]string) {
 	if c == nil {
 		return
@@ -277,6 +294,29 @@ func isIdentifierByte(b byte) bool {
 		(b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
+// isIdentifierRune 是 isIdentifierByte 的 rune 版本（含 CJK 标识符）。
+func isIdentifierRune(r rune) bool {
+	if r >= 0x80 {
+		return true // CJK 等宽字符可作标识符
+	}
+	return r == '_' || r == '$' || r == '#' ||
+		(r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+}
+
+// insertedSegment 当编辑为「纯插入」（无删除）时返回插入的文本。
+func insertedSegment(previous, current string) (string, bool) {
+	prevRunes := []rune(previous)
+	currRunes := []rune(current)
+	prefix := 0
+	for prefix < len(prevRunes) && prefix < len(currRunes) && prevRunes[prefix] == currRunes[prefix] {
+		prefix++
+	}
+	if len(currRunes) <= prefix {
+		return "", false
+	}
+	return string(currRunes[prefix:]), true
+}
+
 func skipSQLSpaceBack(s string, at int) int {
 	for at > 0 {
 		switch s[at-1] {
@@ -316,7 +356,6 @@ func (s *completionState) refresh(text string, caret int, catalog *completionCat
 	}
 	textChanged := text != s.lastText
 	previousText := s.lastText
-	caretChanged := caret != s.lastCaret
 	aliasChanged := s.aliasApplied != s.lastAlias
 	catalogChanged := catalog.version != s.lastCatalog
 
@@ -325,19 +364,27 @@ func (s *completionState) refresh(text string, caret int, catalog *completionCat
 	if manual {
 		s.suppressed = false
 	}
-	// Moving the caret by clicking or using the arrow keys is navigation, not
-	// an autocomplete trigger. Hide the popup and wait for a real edit.
-	if !textChanged && caretChanged {
+	if textChanged {
+		// 抑制（Esc）解除收紧：仅当本次编辑在光标处插入了
+		// 标识符字符或点号时才唤醒；退格/空格不唤醒。
+		if kind := classifyCompletionEdit(previousText, text); kind == completionEditInsert {
+			if seg, ok := insertedSegment(previousText, text); ok {
+				rs := []rune(seg)
+				tail := rs[len(rs)-1]
+				if tail == '.' || isIdentifierRune(tail) {
+					s.suppressed = false
+				}
+			}
+		}
+	}
+	// 光标移动（点击/方向键）是导航而非触发：隐藏并等待真实编辑。
+	if !textChanged && caret != s.lastCaret {
 		s.lastCaret = caret
 		s.visible = false
 		s.count = 0
 		s.active = 0
 		s.first = 0
-		s.suppressed = false
 		return false
-	}
-	if textChanged {
-		s.suppressed = false
 	}
 	if s.suppressed {
 		s.lastText = text
@@ -368,6 +415,11 @@ func (s *completionState) refresh(text string, caret int, catalog *completionCat
 		s.visible = false
 		return true
 	}
+	metadataOnly := !textChanged && !manual
+	activeText := ""
+	if s.active >= 0 && s.active < s.count {
+		activeText = s.items[s.active].Text
+	}
 	s.context = completionContextAt(text, caret)
 	s.count = 0
 	s.active = 0
@@ -375,7 +427,17 @@ func (s *completionState) refresh(text string, caret int, catalog *completionCat
 
 	ctx := s.context
 	editKind := classifyCompletionEdit(previousText, text)
-	if !manual && textChanged && !completionEditShouldTrigger(text, caret, ctx, editKind) {
+	if metadataOnly {
+		// 仅异步元数据更新（别名解析 / 目录加载完成，文本与光标未变）：
+		// 弹窗可见时静默重建候选并保持可见——元数据到达绝不能关闭弹窗；
+		// 弹窗未显示时也不得凭空弹出（沿用目录变更不开窗的既有约定）。
+		if !s.visible {
+			return true
+		}
+	} else if !manual && !completionEditShouldTrigger(text, caret, ctx, editKind) {
+		// 触发门禁只约束真实文本编辑：
+		// 仅「光标处于标识符尾部 / 限定符 / 点号触发」才允许弹出，
+		// 空格、退格到词外等一律不弹。
 		s.visible = false
 		return true
 	}
@@ -400,6 +462,21 @@ func (s *completionState) refresh(text string, caret int, catalog *completionCat
 		s.addFuzzyMatches(catalog, ctx)
 	}
 	s.visible = s.count > 0
+	if activeText != "" && metadataOnly {
+		// 元数据刷新后尽量保持原高亮候选不变。
+		for i := 0; i < s.count; i++ {
+			if equalFoldASCII(s.items[i].Text, activeText) {
+				s.active = i
+				break
+			}
+		}
+		if s.active < s.first {
+			s.first = s.active
+		}
+		if s.active >= s.first+completionPopupRows {
+			s.first = s.active - completionPopupRows + 1
+		}
+	}
 	return true
 }
 
@@ -576,7 +653,19 @@ func (s *completionState) addFuzzyItemMatches(items []string, query string, kind
 	}
 }
 
+// shortName 返回限定名的末段（去掉 schema 前缀），如 "dbo.orders" → "orders"。
+// 无 '.' 的原样返回，用于补全候选只显示表/视图名而非 "schema.table"。
+func shortName(name string) string {
+	if at := strings.LastIndexByte(name, '.'); at >= 0 && at+1 < len(name) {
+		return name[at+1:]
+	}
+	return name
+}
+
 func (s *completionState) add(text, detail string, kind completionKind) {
+	// 仅显示/插入表名（去掉 schema 前缀，如 dbo.orders → orders）；
+	// 匹配不受影响：匹配仍按 catalog 中完整限定名进行。
+	text = shortName(text)
 	if text == "" || s.count >= completionLimit {
 		return
 	}

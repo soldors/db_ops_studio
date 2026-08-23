@@ -49,7 +49,9 @@ type textView struct {
 	LineHeight unit.Sp
 	// LineHeightScale applies a scaling factor to the LineHeight. If zero, a
 	// sensible default will be used.
-	LineHeightScale float32
+	LineHeightScale     float32
+	SelectionLineHeight bool
+	CaretLineHeight     bool
 	// SingleLine forces the text to stay on a single line.
 	// SingleLine also sets the scrolling direction to
 	// horizontal.
@@ -306,6 +308,9 @@ func (e *textView) PaintSelection(gtx layout.Context, material op.CallOp) {
 	defer clip.Rect(localViewport).Push(gtx.Ops).Pop()
 	e.regions = e.index.locate(docViewport, e.caret.start, e.caret.end, e.regions)
 	for _, region := range e.regions {
+		if e.SelectionLineHeight {
+			region = expandRegionToLine(region, e.params.LineHeight.Round())
+		}
 		area := clip.Rect(region.Bounds).Push(gtx.Ops)
 		material.Add(gtx.Ops)
 		paint.PaintOp{}.Add(gtx.Ops)
@@ -369,6 +374,17 @@ func (e *textView) PaintCaret(gtx layout.Context, material op.CallOp) {
 		Min: caretPos.Sub(image.Pt(carWidth2, carAsc)),
 		Max: caretPos.Add(image.Pt(carWidth2, carDesc)),
 	}
+	if e.CaretLineHeight {
+		region := expandRegionToLine(Region{
+			Bounds: image.Rectangle{
+				Min: caretPos.Sub(image.Pt(0, carAsc)),
+				Max: caretPos.Add(image.Pt(0, carDesc)),
+			},
+			Baseline: carDesc,
+		}, e.params.LineHeight.Round())
+		carRect.Min.Y = region.Bounds.Min.Y
+		carRect.Max.Y = region.Bounds.Max.Y
+	}
 	cl := image.Rectangle{Max: e.viewSize}
 	carRect = cl.Intersect(carRect)
 	if !carRect.Empty() {
@@ -378,11 +394,43 @@ func (e *textView) PaintCaret(gtx layout.Context, material op.CallOp) {
 	}
 }
 
+// expandRegionToLine centers the glyph box inside the configured line cell.
+// Keeping this calculation here makes selection and caret geometry identical.
+func expandRegionToLine(region Region, lineHeight int) Region {
+	baseline := region.Bounds.Max.Y - region.Baseline
+	ascent := baseline - region.Bounds.Min.Y
+	descent := region.Bounds.Max.Y - baseline
+	if lineHeight <= 0 {
+		lineHeight = ascent + descent
+	}
+	contentHeight := ascent + descent
+	if lineHeight < contentHeight {
+		lineHeight = contentHeight
+	}
+	leadingTop := (lineHeight - contentHeight) / 2
+	top := baseline - ascent - leadingTop
+	region.Bounds.Min.Y = top
+	region.Bounds.Max.Y = top + lineHeight
+	region.Baseline = region.Bounds.Max.Y - baseline
+	return region
+}
+
 func (e *textView) CaretInfo() (pos image.Point, ascent, descent int) {
 	caretStart := e.closestToRune(e.caret.start)
 
 	ascent = caretStart.ascent.Ceil()
 	descent = caretStart.descent.Ceil()
+	// Use the complete line metrics rather than the metrics of the glyph at
+	// the caret. This keeps the caret/current-line band identical to selection
+	// regions when a line contains mixed scripts or glyph runs.
+	if line := caretStart.lineCol.line; line >= 0 && line < len(e.index.lines) {
+		if lineAscent := e.index.lines[line].ascent.Ceil(); lineAscent > 0 {
+			ascent = lineAscent
+		}
+		if lineDescent := e.index.lines[line].descent.Ceil(); lineDescent > 0 {
+			descent = lineDescent
+		}
+	}
 
 	pos = image.Point{
 		X: caretStart.x.Round(),

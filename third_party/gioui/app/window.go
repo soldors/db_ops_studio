@@ -112,6 +112,23 @@ type eventSummary struct {
 	destroy *DestroyEvent
 }
 
+// frameDiagnostics is implemented by native window backends that can expose
+// first-frame/GPU timing without making the shared Gio window code depend on a
+// particular platform type.
+type frameDiagnostics interface {
+	frameBegin(size image.Point, sync bool) (uint64, bool)
+	frameLogging() bool
+	frameLogf(format string, args ...any)
+	frameEnd()
+	showInitial()
+}
+
+func (w *Window) frameLogf(format string, args ...any) {
+	if d, ok := w.driver.(frameDiagnostics); ok {
+		d.frameLogf(format, args...)
+	}
+}
+
 type callbacks struct {
 	w *Window
 }
@@ -134,17 +151,22 @@ func (w *Window) validateAndProcess(size image.Point, sync bool, frame *op.Ops, 
 	defer signal()
 	for {
 		if w.gpu == nil && !w.nocontext {
+			started := time.Now()
 			var err error
 			if w.ctx == nil {
 				w.ctx, err = w.driver.NewContext()
 				if err != nil {
+					w.frameLogf("gpu.context.error elapsed_ms=%d error=%v", time.Since(started).Milliseconds(), err)
 					return err
 				}
+				w.frameLogf("gpu.context.ready elapsed_ms=%d", time.Since(started).Milliseconds())
 				sync = true
 			}
 		}
 		if sync && w.ctx != nil {
+			started := time.Now()
 			if err := w.ctx.Refresh(); err != nil {
+				w.frameLogf("gpu.refresh.error elapsed_ms=%d error=%v", time.Since(started).Milliseconds(), err)
 				if errors.Is(err, errOutOfDate) {
 					// Surface couldn't be created for transient reasons. Skip
 					// this frame and wait for the next.
@@ -156,6 +178,7 @@ func (w *Window) validateAndProcess(size image.Point, sync bool, frame *op.Ops, 
 				}
 				return err
 			}
+			w.frameLogf("gpu.refresh.done elapsed_ms=%d", time.Since(started).Milliseconds())
 		}
 		if w.ctx != nil {
 			if err := w.ctx.Lock(); err != nil {
@@ -164,16 +187,21 @@ func (w *Window) validateAndProcess(size image.Point, sync bool, frame *op.Ops, 
 			}
 		}
 		if w.gpu == nil && !w.nocontext {
+			started := time.Now()
 			gpu, err := gpu.New(w.ctx.API())
 			if err != nil {
+				w.frameLogf("gpu.pipeline.error elapsed_ms=%d error=%v", time.Since(started).Milliseconds(), err)
 				w.ctx.Unlock()
 				w.destroyGPU()
 				return err
 			}
 			w.gpu = gpu
+			w.frameLogf("gpu.pipeline.done elapsed_ms=%d", time.Since(started).Milliseconds())
 		}
 		if w.gpu != nil {
+			started := time.Now()
 			if err := w.frame(frame, size); err != nil {
+				w.frameLogf("gpu.frame.error elapsed_ms=%d error=%v", time.Since(started).Milliseconds(), err)
 				w.ctx.Unlock()
 				if errors.Is(err, errOutOfDate) {
 					// GPU surface needs refreshing.
@@ -186,6 +214,7 @@ func (w *Window) validateAndProcess(size image.Point, sync bool, frame *op.Ops, 
 				}
 				return err
 			}
+			w.frameLogf("gpu.frame.done elapsed_ms=%d", time.Since(started).Milliseconds())
 		}
 		w.queue.Frame(frame)
 		// Let the client continue as soon as possible, in particular before
@@ -193,7 +222,9 @@ func (w *Window) validateAndProcess(size image.Point, sync bool, frame *op.Ops, 
 		signal()
 		var err error
 		if w.gpu != nil {
+			started := time.Now()
 			err = w.ctx.Present()
+			w.frameLogf("gpu.present.done elapsed_ms=%d error=%v", time.Since(started).Milliseconds(), err)
 			w.ctx.Unlock()
 		}
 		return err
@@ -206,7 +237,10 @@ func (w *Window) frame(frame *op.Ops, viewport image.Point) error {
 		// foreign content below.
 		w.gpu.Clear(color.NRGBA{A: 0x00, R: 0x00, G: 0x00, B: 0x00})
 	} else {
-		w.gpu.Clear(color.NRGBA{A: 0xff, R: 0xff, G: 0xff, B: 0xff})
+		// Match the application's dark surface while the first frame or a
+		// resized swap chain is being presented. A white clear is especially
+		// noticeable on Win7 while D3D11 initializes or recreates a surface.
+		w.gpu.Clear(color.NRGBA{A: 0xff, R: 0x14, G: 0x12, B: 0x18})
 	}
 	target, err := w.ctx.RenderTarget()
 	if err != nil {
@@ -216,15 +250,34 @@ func (w *Window) frame(frame *op.Ops, viewport image.Point) error {
 }
 
 func (w *Window) processFrame(frame *op.Ops, ack chan<- struct{}) {
+	driver, _ := w.driver.(frameDiagnostics)
+	frameNo, frameLog := uint64(0), false
+	if driver != nil {
+		frameNo, frameLog = driver.frameBegin(w.lastFrame.size, w.lastFrame.sync)
+		if frameLog {
+			driver.frameLogf("frame.begin no=%d size=%dx%d sync=%t", frameNo, w.lastFrame.size.X, w.lastFrame.size.Y, w.lastFrame.sync)
+		}
+	}
+	started := time.Now()
 	wrapper := &w.decorations.Ops
 	off := op.Offset(w.lastFrame.off).Push(wrapper)
 	ops.AddCall(&wrapper.Internal, &frame.Internal, ops.PC{}, ops.PCFor(&frame.Internal))
 	off.Pop()
 	w.lastFrame.deco.Add(wrapper)
 	if err := w.validateAndProcess(w.lastFrame.size, w.lastFrame.sync, wrapper, ack); err != nil {
+		if frameLog {
+			driver.frameLogf("frame.validate.error no=%d elapsed_ms=%d error=%v", frameNo, time.Since(started).Milliseconds(), err)
+		}
 		w.destroyGPU()
 		w.driver.ProcessEvent(DestroyEvent{Err: err})
 		return
+	}
+	if frameLog {
+		driver.frameLogf("frame.validate.done no=%d elapsed_ms=%d", frameNo, time.Since(started).Milliseconds())
+		driver.showInitial()
+	}
+	if driver != nil {
+		driver.frameEnd()
 	}
 	w.updateState()
 	w.updateCursor()

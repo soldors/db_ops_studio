@@ -32,7 +32,11 @@ type EditorStyle struct {
 	HintColor color.NRGBA
 	// SelectionColor is the color of the background for selected text.
 	SelectionColor color.NRGBA
-	Editor         *widget.Editor
+	// CaretColor is the color of the caret rectangle. When zero, Color is
+	// used. Setting it independently allows invisible text with a visible
+	// caret (syntax-colored overlays).
+	CaretColor color.NRGBA
+	Editor     *widget.Editor
 
 	shaper *text.Shaper
 }
@@ -64,6 +68,14 @@ func (e EditorStyle) Layout(gtx layout.Context) layout.Dimensions {
 	paint.ColorOp{Color: blendDisabledColor(!gtx.Enabled(), e.SelectionColor)}.Add(gtx.Ops)
 	selectionColor := selectionColorMacro.Stop()
 
+	caretColorMacro := op.Record(gtx.Ops)
+	caretCol := e.CaretColor
+	if caretCol == (color.NRGBA{}) {
+		caretCol = e.Color
+	}
+	paint.ColorOp{Color: caretCol}.Add(gtx.Ops)
+	caretColor := caretColorMacro.Stop()
+
 	var maxlines int
 	if e.Editor.SingleLine {
 		maxlines = 1
@@ -87,7 +99,7 @@ func (e EditorStyle) Layout(gtx layout.Context) layout.Dimensions {
 	}
 	e.Editor.LineHeight = e.LineHeight
 	e.Editor.LineHeightScale = e.LineHeightScale
-	dims = e.Editor.Layout(gtx, e.shaper, e.Font, e.TextSize, textColor, selectionColor)
+	dims = e.Editor.Layout(gtx, e.shaper, e.Font, e.TextSize, textColor, selectionColor, caretColor)
 	if e.Editor.Len() == 0 {
 		call.Add(gtx.Ops)
 	}

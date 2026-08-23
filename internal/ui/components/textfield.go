@@ -12,10 +12,13 @@ import (
 
 // TextField 是带可选前缀图标的 M3 输入框。
 type TextField struct {
-	Editor      widget.Editor
-	Placeholder string
-	PrefixIcon  string
-	Width       unit.Dp
+	Editor        widget.Editor
+	Placeholder   string
+	PrefixIcon    string
+	SuffixIcon    string
+	Width         unit.Dp
+	SuffixClick   widget.Clickable
+	OnSuffixClick func()
 }
 
 func (t *TextField) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -27,6 +30,9 @@ func (t *TextField) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	if t.Width > 0 {
 		gtx.Constraints.Min.X = gtx.Dp(t.Width)
 		gtx.Constraints.Max.X = gtx.Constraints.Min.X
+	}
+	if t.SuffixClick.Clicked(gtx) && t.OnSuffixClick != nil {
+		t.OnSuffixClick()
 	}
 
 	return Card(gtx, theme.ColorSurfaceContainerLow, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
@@ -52,6 +58,16 @@ func (t *TextField) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 						ed.Color = theme.ColorOnSurface
 						ed.HintColor = theme.ColorOutline
 						return ed.Layout(gtx)
+					}),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						if t.SuffixIcon == "" {
+							return gio.Dimensions{}
+						}
+						return t.SuffixClick.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+							return gio.Inset{Left: unit.Dp(6), Right: unit.Dp(1)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+								return icons.Draw(gtx, t.SuffixIcon, theme.ColorOutline, unit.Dp(14))
+							})
+						})
 					}),
 				)
 			})

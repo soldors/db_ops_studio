@@ -3,6 +3,12 @@
 # 工具链: 必须使用 Go 1.20.x（Go 1.21+ 不支持 Windows 7）
 $ErrorActionPreference = "Stop"
 
+$goVersion = (go version)
+if ($goVersion -notmatch 'go1\.20(?:\.|\s)') {
+    throw "Win7 build requires Go 1.20.x; detected: $goVersion"
+}
+Write-Host "Using $goVersion"
+
 $env:CGO_ENABLED = "0"
 $env:GOOS = "windows"
 

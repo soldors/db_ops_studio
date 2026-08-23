@@ -4,13 +4,17 @@ import (
 	"image"
 	"image/color"
 
+	"gioui.org/font"
 	gio "gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
+	"db_ops_studio/internal/config"
 	"db_ops_studio/internal/modules/api_client"
+	"db_ops_studio/internal/modules/format"
+	"db_ops_studio/internal/modules/home"
 	"db_ops_studio/internal/modules/mssql_profiler"
 	"db_ops_studio/internal/modules/oracle_profiler"
 	"db_ops_studio/internal/modules/settings"
@@ -22,13 +26,15 @@ import (
 	"db_ops_studio/internal/ui/theme"
 )
 
-// ModuleID 是 6 大核心模块的路由 ID。
+// ModuleID 是 8 大核心模块的路由 ID。
 type ModuleID uint8
 
 const (
-	ModuleMSSQL ModuleID = iota
+	ModuleHome ModuleID = iota
+	ModuleMSSQL
 	ModuleOracle
 	ModuleQuery
+	ModuleFormat
 	ModuleAPI
 	ModuleSSH
 	ModuleSettings
@@ -42,9 +48,11 @@ type moduleMeta struct {
 }
 
 var moduleMetas = [...]moduleMeta{
+	{label: "工作台", title: "工作台", icon: icons.IconHome, status: "工作台 | 从常用资产一键开始"},
 	{label: "SQL跟踪", title: "SQL Server 实时跟踪", icon: icons.IconNavTrace, status: "就绪 | XEvents 会话未启动"},
 	{label: "Oracle", title: "Oracle 性能与会话跟踪", icon: icons.IconNavOracle, status: "会话总数: 48 (活动: 3) | 绑定连接: 核心-账务库"},
 	{label: "SQL查询", title: "SQL 查询与分析器", icon: icons.IconNavQuery, status: "就绪 | 绑定数据源: 生产-ERP主库 (MSSQL) | 方言: T-SQL"},
+	{label: "格式化", title: "文本格式化", icon: icons.IconCode, status: "就绪 | 支持 SQL / JSON / XML | 自动识别"},
 	{label: "API调试", title: "REST API 接口调试", icon: icons.IconNavApi, status: "环境: PROD_GATEWAY | 响应就绪"},
 	{label: "SSH终端", title: "SSH 远程终端 & SFTP", icon: icons.IconNavSsh, status: "连接正常 | 绑定主机: 生产-Node01 | 延迟: 2ms"},
 	{label: "设置配置", title: "全局连接与凭据配置中心", icon: icons.IconNavSettings, status: "配置中心 | 凭据存储状态: 本地加密已生效 (AES-GCM)"},
@@ -54,50 +62,85 @@ var moduleMetas = [...]moduleMeta{
 type Shell struct {
 	Active ModuleID
 
-	views     [6]ModuleView
+	views     [8]ModuleView
 	queryView *sql_query.View
 
 	// OnWindowAction 由 main 注入 app.Window.Perform 动作。
 	OnWindowAction func(kind string)
+	invalidate     func()
 
-	maximized bool
+	maximized   bool
+	confirmExit bool
 
 	// deco 提供标题栏拖动 (ActionMove) 支持。
 	deco widget.Decorations
 
-	navClicks          [6]widget.Clickable
+	navClicks          [8]widget.Clickable
 	minClick, maxClick widget.Clickable
 	closeClick         widget.Clickable
+	confirmExitScrim   widget.Clickable
+	confirmExitCancel  *components.Button
+	confirmExitOK      *components.Button
 }
 
-// NewShell 创建主窗口骨架，默认激活 SQL Server 跟踪模块。
+// NewShell 创建主窗口骨架，默认激活工作台模块。
 func NewShell() *Shell {
 	queryView := sql_query.NewView()
-	return &Shell{
-		Active:    ModuleMSSQL,
-		queryView: queryView,
-		views: [6]ModuleView{
+	homeView := home.NewView()
+	s := &Shell{
+		Active:            ModuleHome,
+		queryView:         queryView,
+		confirmExitCancel: components.NewButton("取消", "", components.ButtonTonal),
+		confirmExitOK:     components.NewButton("退出程序", icons.IconWindowClose, components.ButtonFilled),
+		views: [8]ModuleView{
+			homeView,
 			mssql_profiler.NewView(),
 			oracle_profiler.NewView(),
 			queryView,
+			format.NewView(),
 			api_client.NewView(),
 			ssh_terminal.NewView(),
 			settings.NewView(),
 		},
 	}
+	// 工作台跨模块导航回调。
+	homeView.OnNewQuery = func() {
+		s.Active = ModuleQuery
+		queryView.OpenBlankQuery()
+	}
+	homeView.OnOpenQueryProfile = func(profileName string) {
+		s.Active = ModuleQuery
+		queryView.OpenWithProfile(profileName)
+	}
+	homeView.OnGoSSH = func() { s.Active = ModuleSSH }
+	homeView.OnGoAPI = func() { s.Active = ModuleAPI }
+	homeView.OnGoSettings = func() { s.Active = ModuleSettings }
+	s.confirmExitCancel.OnClick = func() {
+		s.confirmExit = false
+		if s.invalidate != nil {
+			s.invalidate()
+		}
+	}
+	s.confirmExitOK.OnClick = func() {
+		s.confirmExit = false
+		if s.OnWindowAction != nil {
+			s.OnWindowAction("close-confirmed")
+		}
+	}
+	return s
 }
 
-// SetInvalidate wires the application window's redraw callback into the SQL
-// query view so background metadata loads render as soon as they finish.
+// SetInvalidate wires the application window's redraw callback into views
+// with background work so their async results render as soon as they finish.
 func (s *Shell) SetInvalidate(fn func()) {
-	if v, ok := s.views[ModuleMSSQL].(interface{ SetInvalidate(func()) }); ok {
-		v.SetInvalidate(fn)
+	s.invalidate = fn
+	for i := range s.views {
+		if v, ok := s.views[i].(interface{ SetInvalidate(func()) }); ok {
+			v.SetInvalidate(fn)
+		}
 	}
 	if s.queryView != nil {
 		s.queryView.SetInvalidate(fn)
-	}
-	if v, ok := s.views[ModuleAPI].(interface{ SetInvalidate(func()) }); ok {
-		v.SetInvalidate(fn)
 	}
 }
 
@@ -108,20 +151,40 @@ func (s *Shell) SetMaximized(maximized bool) {
 }
 
 func (s *Shell) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	// 每帧将当前全局色板同步到 material 调色板，主题切换后立即生效。
+	theme.SyncMaterial(th.Theme)
 	// 所有导航点击必须先于布局处理，避免同帧内旧/新激活背景同时绘制。
-	for i := range s.navClicks {
-		if s.navClicks[i].Clicked(gtx) {
-			s.Active = ModuleID(i)
+	if !s.confirmExit {
+		for i := range s.navClicks {
+			if s.navClicks[i].Clicked(gtx) {
+				s.Active = ModuleID(i)
+			}
 		}
 	}
 
-	return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
-		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutTitleBar(gtx, th) }),
-			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return s.layoutBody(gtx, th) }),
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutStatusBar(gtx, th) }),
-		)
-	})
+	base := func(gtx gio.Context) gio.Dimensions {
+		return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutTitleBar(gtx, th) }),
+				gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return s.layoutBody(gtx, th) }),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutStatusBar(gtx, th) }),
+			)
+		})
+	}
+	if !s.confirmExit {
+		return base(gtx)
+	}
+	return gio.Stack{Alignment: gio.Center}.Layout(gtx,
+		gio.Expanded(base),
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+			return s.confirmExitScrim.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return components.Background(gtx, theme.ColorScrimDialog, func(gtx gio.Context) gio.Dimensions {
+					return gio.Dimensions{Size: gtx.Constraints.Max}
+				})
+			})
+		}),
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions { return s.layoutExitConfirm(gtx, th) }),
+	)
 }
 
 // vCenterLeft 清除子项的高度约束后，按原始 bounds 将内容垂直居中；
@@ -213,6 +276,18 @@ func (s *Shell) layoutWindowButton(gtx gio.Context, th *theme.Theme, btn *widget
 				s.OnWindowAction("max")
 			}
 		case "min", "close":
+			if kind == "close" {
+				if s.confirmExit {
+					break
+				}
+				if config.LoadAppSettings().ConfirmOnExit {
+					s.confirmExit = true
+					if s.invalidate != nil {
+						s.invalidate()
+					}
+					break
+				}
+			}
 			s.OnWindowAction(kind)
 		}
 	}
@@ -229,7 +304,7 @@ func (s *Shell) layoutWindowButton(gtx gio.Context, th *theme.Theme, btn *widget
 			bg = color.NRGBA{R: 0xC4, G: 0x2B, B: 0x1C, A: 0xFF} // #C42B1C
 			iconCol = color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}
 		case hovered:
-			bg = color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0x14} // rgba(255,255,255,0.08)
+			bg = theme.ColorHoverControl
 			iconCol = theme.ColorOnSurface
 		}
 
@@ -237,6 +312,36 @@ func (s *Shell) layoutWindowButton(gtx gio.Context, th *theme.Theme, btn *widget
 			return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 				return drawWindowControlIcon(gtx, kind, iconCol)
 			})
+		})
+	})
+}
+
+func (s *Shell) layoutExitConfirm(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return components.Card(gtx, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: unit.Dp(24), Right: unit.Dp(24), Top: unit.Dp(20), Bottom: unit.Dp(20)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					lbl := material.Body1(th.Theme, "确认退出")
+					lbl.Color = theme.ColorOnSurface
+					lbl.TextSize = unit.Sp(15)
+					lbl.Font.Weight = font.SemiBold
+					return lbl.Layout(gtx)
+				}),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					lbl := material.Body1(th.Theme, "确定要关闭 DB & Ops Studio 2026 吗？")
+					lbl.Color = theme.ColorOnSurfaceVariant
+					lbl.TextSize = unit.Sp(12)
+					return lbl.Layout(gtx)
+				}),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(18)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.confirmExitCancel.Layout(gtx, th) }),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.confirmExitOK.Layout(gtx, th) }),
+					)
+				}),
+			)
 		})
 	})
 }
@@ -271,11 +376,15 @@ func (s *Shell) layoutNavRail(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 				return gio.Inset{Top: unit.Dp(12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 					return gio.Flex{Axis: gio.Vertical, Alignment: gio.Middle}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleHome) }),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleMSSQL) }),
 						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleOracle) }),
 						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleQuery) }),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleFormat) }),
 						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleAPI) }),
 						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),

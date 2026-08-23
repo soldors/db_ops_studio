@@ -38,12 +38,23 @@ import (
 
 	"db_ops_studio/internal/config"
 	"db_ops_studio/internal/diagnostics"
+	"db_ops_studio/internal/textformat"
 	"db_ops_studio/internal/ui/components"
 	"db_ops_studio/internal/ui/icons"
 	"db_ops_studio/internal/ui/theme"
 )
 
-// View 是模块 3 的 Gio 视图，布局对标 /doc/index.html 的 tab-query。
+// editorTextSize 是 SQL 编辑器、行号栏与补全浮层共用的字号；
+// editorLinePitch 是共用的行距（行号对齐、悬停行带、补全锚定均依赖它），
+// 两者必须同时作用于编辑器与行号栏，任何调整需保持成对。
+const (
+	editorTextSize  = unit.Sp(12.5)
+	editorLinePitch = unit.Sp(19)
+	// 编辑器列上边缘的内边距：行号栏与编辑器文字基线共享同一行 Flex，
+	// 但编辑器列有 Top 内边距，导致行号栏原点比编辑器原点高 editorInsetTop。
+	editorInsetTop = unit.Dp(8)
+)
+
 type schemaRow struct {
 	node  *SchemaNode
 	depth int
@@ -83,6 +94,21 @@ type View struct {
 	CancelQuery *components.IconButton
 	Format      *components.IconButton
 
+	hlText   string
+	hlTokens []hlToken
+	hlCatKey string
+	hlTables map[string]struct{}
+
+	// 可见行几何缓存：由着色层每帧从 Editor.Regions 提取，
+	// 行号栏与当前行高亮带共用（一帧滞后，视觉无感）。
+	visLines []visLine
+
+	// 行号栏诊断：仅当关键几何量变化时打印一次，避免刷屏。
+	gutterSig     string
+	gutterDrawSig string
+
+	// ---- 当前行高亮 ----
+
 	pages      []*QueryPage
 	pageChips  map[string]*components.Chip
 	activePage int
@@ -107,6 +133,7 @@ type View struct {
 	schemaSearchLoading bool
 	treeClicks          map[string]*widget.Clickable
 	lastProfileName     string
+	instanceReal        []string // 与 Instance.Options 平行的真实资产名（菜单项带引擎类型后缀）
 	refreshing          bool
 	queryRunning        bool
 	exportRunning       bool
@@ -164,11 +191,8 @@ type exportCompletion struct {
 // NewView 创建带原型示例数据的模块视图。
 func NewView() *View {
 	v := &View{
-		Instance: components.NewSelectBox([]string{
-			"生产-ERP主库 (MSSQL)",
-			"核心-账务库 (Oracle 19c)",
-		}, icons.IconDatabase),
-		Schema:   components.NewSelectBox([]string{"dbo", "sys"}, ""),
+		Instance: components.NewSelectBox(nil, icons.IconDatabase),
+		Schema:   components.NewSelectBox(nil, ""),
 		QueryTab: components.NewChip("Query_ERP.sql", icons.IconNavQuery),
 		NewTab:   components.NewChip("", icons.IconPlus),
 
@@ -220,7 +244,7 @@ func NewView() *View {
 	// available below and can still be resized with the divider.
 	v.splitterValue = 0.70
 	v.schemaWidth = 245
-	v.activeScope.Connection = v.Instance.Current()
+	v.activeScope.Connection = v.currentProfileName()
 	v.Schema.OnChange = func(i int) {
 		if len(v.Schema.Options) > i {
 			page := v.currentPage()
@@ -235,9 +259,9 @@ func NewView() *View {
 		}
 	}
 	v.Instance.OnChange = func(i int) {
-		if i < len(v.Instance.Options) {
+		if i < len(v.instanceReal) {
 			page := v.currentPage()
-			page.Connection = v.Instance.Options[i]
+			page.Connection = v.instanceReal[i]
 			page.Database = ""
 			v.activeScope.Connection = page.Connection
 			v.activeScope.Database = ""
@@ -290,7 +314,7 @@ func (v *View) clearStatus() {
 }
 
 func (v *View) selectedProfile() *config.ConnectionProfile {
-	return v.profileByName(v.Instance.Current())
+	return v.profileByName(v.currentProfileName())
 }
 
 func (v *View) profileForPage(page *QueryPage) *config.ConnectionProfile {
@@ -328,6 +352,7 @@ func (v *View) buildDSN(p *config.ConnectionProfile) (string, string, error) {
 		if p.Database != "" {
 			q.Set("database", p.Database)
 		}
+		q.Set("app name", config.InternalMSSQLAppName)
 		u.RawQuery = q.Encode()
 		return "sqlserver", u.String(), nil
 	case config.ProfileOracle:
@@ -336,10 +361,15 @@ func (v *View) buildDSN(p *config.ConnectionProfile) (string, string, error) {
 			u.User = url.UserPassword(p.User, p.Password)
 		}
 		u.Host = host
-		u.Path = p.Service
-		if u.Path == "" {
-			u.Path = p.Database
+		if service := p.OracleService(); service != "" {
+			u.Path = strings.Trim(service, "/")
 		}
+		q := url.Values{}
+		q.Set("PROGRAM", config.InternalOracleProgramName)
+		if sid := p.OracleSID(); sid != "" {
+			q.Set("SID", sid)
+		}
+		u.RawQuery = q.Encode()
 		return "oracle", u.String(), nil
 	default:
 		return "", "", fmt.Errorf("不支持的数据库类型 %q", p.Type)
@@ -439,6 +469,11 @@ func (v *View) runQuery() {
 		}
 		queryProfile.Database = ""
 	}
+	if p.Type == config.ProfileOracle && isOracleNonSchemaTarget(databaseName, p) {
+		// 服务名/SID 不是可切换的 Schema：置空以跳过 ALTER SESSION，
+		// 让查询运行在登录用户默认 Schema 下。
+		databaseName = ""
+	}
 	driver, dsn, err := v.buildDSN(&queryProfile)
 	if err != nil {
 		v.setStatus("连接信息错误: " + err.Error())
@@ -516,6 +551,29 @@ func mssqlUseDatabaseSQL(databaseName string) string {
 	return "USE [" + strings.ReplaceAll(databaseName, "]", "]]") + "];"
 }
 
+// isOracleNonSchemaTarget 报告给定“库名”实为服务名/SID 而非可切换的
+// Schema。设置中心会把 Oracle 服务名写入 Database 字段，历史页签可能
+// 仍带着该值；此时不应发出 ALTER SESSION。
+func isOracleNonSchemaTarget(dbName string, p *config.ConnectionProfile) bool {
+	target := strings.ToUpper(strings.TrimSpace(dbName))
+	if target == "" {
+		return true
+	}
+	if p == nil {
+		return false
+	}
+	if svc := strings.ToUpper(strings.TrimSpace(p.OracleService())); svc != "" && svc == target {
+		return true
+	}
+	if sid := strings.ToUpper(strings.TrimSpace(p.OracleSID())); sid != "" && sid == target {
+		return true
+	}
+	if d := strings.ToUpper(strings.TrimSpace(p.Database)); d != "" && d == target {
+		return true
+	}
+	return false
+}
+
 func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 	rs = normalizeResultSet(rs)
 	cols := make([]components.Column, 0, len(rs.Columns)+1)
@@ -537,14 +595,24 @@ func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 	v.ResultTab.Selected = true
 }
 
+// formatSQL 美化当前页签 SQL：关键字大写、主子句换行、WHERE/SELECT 列表缩进。
+// 光标按原 rune 偏移尽量回位。
 func (v *View) formatSQL() {
-	// 简单 SQL 美化：统一大小写关键字，后续可扩展为完整 formatter。
-	sqlText := strings.TrimSpace(v.currentPage().Editor.Text())
-	if sqlText == "" {
+	page := v.currentPage()
+	sqlText := page.Editor.Text()
+	if strings.TrimSpace(sqlText) == "" {
+		v.setStatus("请输入 SQL 语句")
 		return
 	}
-	// 为避免破坏字符串字面量，这里只做基础首字母大写/换行提示。
-	v.setStatus("已调用 SQL 美化（当前为基础版）")
+	caretStart, _ := page.Editor.Selection()
+	formatted := textformat.FormatSQL(sqlText)
+	page.Editor.SetText(formatted)
+	if n := len([]rune(formatted)); caretStart >= 0 && caretStart <= n {
+		page.Editor.SetCaret(caretStart, caretStart)
+	} else {
+		page.Editor.SetCaret(n, n)
+	}
+	v.setStatus("SQL 已美化")
 }
 
 func (v *View) loadSchema() {
@@ -607,7 +675,7 @@ func (v *View) schemaDBFor(profile *config.ConnectionProfile) (*sql.DB, error) {
 }
 
 func (v *View) connectionNode(p *config.ConnectionProfile) *SchemaNode {
-	name := v.Instance.Current()
+	name := v.currentProfileName()
 	if p != nil && p.Name != "" {
 		name = p.Name
 	}
@@ -1299,7 +1367,7 @@ func (v *View) newPage(title, sqlText string) *QueryPage {
 	page := &QueryPage{
 		ID:         fmt.Sprintf("page_%d", time.Now().UnixNano()),
 		Title:      title,
-		Connection: v.Instance.Current(),
+		Connection: v.currentProfileName(),
 		Database:   v.Schema.Current(),
 		Grid:       components.NewDataGrid(nil, nil),
 	}
@@ -1308,9 +1376,12 @@ func (v *View) newPage(title, sqlText string) *QueryPage {
 		page.Status = v.status
 	}
 	page.Editor = widget.Editor{SingleLine: false, HorizontalScroll: true}
+	page.Editor.SelectionLineHeight = true
+	page.Editor.CaretLineHeight = true
 	page.Editor.SetText(sqlText)
-	v.pages = append(v.pages, page)
-	v.activePage = len(v.pages) - 1
+	// 新页签插入队首并立即激活：标签再多也始终在第一位可见。
+	v.pages = append([]*QueryPage{page}, v.pages...)
+	v.activePage = 0
 
 	chip := components.NewChip(page.Title, icons.IconNavQuery)
 	chip.Closeable = true
@@ -1322,8 +1393,20 @@ func (v *View) newPage(title, sqlText string) *QueryPage {
 	return page
 }
 
+// nextQueryTitle 生成不与现有页签冲突的 QueryN.sql 标题。
+func nextQueryTitle(pages []*QueryPage) string {
+	maxN := 0
+	for _, p := range pages {
+		var n int
+		if _, err := fmt.Sscanf(p.Title, "Query%d.sql", &n); err == nil && n > maxN {
+			maxN = n
+		}
+	}
+	return fmt.Sprintf("Query%d.sql", maxN+1)
+}
+
 func (v *View) addPage() {
-	title := fmt.Sprintf("Query%d.sql", len(v.pages)+1)
+	title := nextQueryTitle(v.pages)
 	sqlText := ""
 	if v.activeScope.Table != "" {
 		title = v.activeScope.Table
@@ -1334,10 +1417,25 @@ func (v *View) addPage() {
 		sqlText = "SELECT TOP 100 * FROM " + v.quoteObjectName(name)
 	}
 	page := v.newPage(title, sqlText)
-	page.Connection = v.Instance.Current()
-	page.Database = v.activeScope.Database
+	scopeApplied := false
+	if v.activeScope.Connection != "" {
+		page.Connection = v.activeScope.Connection
+	}
+	if v.activeScope.Database != "" {
+		page.Database = v.activeScope.Database
+		scopeApplied = true
+	}
+	v.syncDatabaseOptions()
 	v.syncPageSelection()
 	v.syncEnvironmentSelection()
+	diagnostics.Schemaf("add_page title=%q conn=%q db=%q scope_applied=%t scope=%+v schema_options=%v selected=%d current=%q",
+		page.Title, page.Connection, page.Database, scopeApplied, v.activeScope,
+		v.Schema.Options, v.Schema.Selected, v.Schema.Current())
+	// 作用域一次性消费：避免残留选中影响后续无选择的「新建」。
+	if scopeApplied {
+		v.activeScope = activeScope{}
+		v.selectedTreePath = ""
+	}
 }
 
 func (v *View) switchPage(id string) {
@@ -1352,14 +1450,43 @@ func (v *View) switchPage(id string) {
 	}
 }
 
+// OpenBlankQuery 供工作台调用：切到查询模块并新建空白页签。
+func (v *View) OpenBlankQuery() {
+	v.activeScope = activeScope{}
+	v.addPage()
+	if v.invalidate != nil {
+		v.invalidate()
+	}
+}
+
+// OpenWithProfile 供工作台调用：新建页签并绑定指定资产（按真实资产名）。
+func (v *View) OpenWithProfile(profileName string) {
+	v.syncProfiles()
+	found := false
+	for _, real := range v.instanceReal {
+		if real == profileName {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	v.activeScope = activeScope{Connection: profileName}
+	v.addPage()
+	if v.invalidate != nil {
+		v.invalidate()
+	}
+}
+
 func (v *View) syncEnvironmentSelection() {
 	page := v.currentPage()
 	if page == nil {
 		return
 	}
 	if page.Connection != "" {
-		for i, option := range v.Instance.Options {
-			if option == page.Connection {
+		for i, real := range v.instanceReal {
+			if real == page.Connection {
 				v.Instance.Selected = i
 				break
 			}
@@ -1567,7 +1694,7 @@ func exportResultXLS(path string, page *QueryPage) error {
 
 func (v *View) syncDatabaseOptions() {
 	page := v.currentPage()
-	connectionName := v.Instance.Current()
+	connectionName := v.currentProfileName()
 	if page != nil && page.Connection != "" {
 		connectionName = page.Connection
 	}
@@ -1601,9 +1728,25 @@ func (v *View) syncDatabaseOptions() {
 		opts = append(opts, page.Database)
 	}
 	if len(opts) == 0 && page != nil {
-		if profile := v.profileForPage(page); profile != nil && profile.Database != "" {
+		// 仅 MSSQL 可用 profile.Database 兜底——Oracle 的该字段存的是
+		// 服务名而非 Schema，注入会让 ALTER SESSION / 对象过滤全部失效。
+		if profile := v.profileForPage(page); profile != nil && profile.Database != "" &&
+			profile.Type == config.ProfileMSSQL {
 			opts = append(opts, profile.Database)
 			page.Database = profile.Database
+		}
+	}
+	// Oracle：把登录用户的同名 Schema 排到首位，作为默认查询目标。
+	if page != nil {
+		if profile := v.profileForPage(page); profile != nil &&
+			profile.Type == config.ProfileOracle && strings.TrimSpace(profile.User) != "" {
+			want := strings.ToUpper(strings.TrimSpace(profile.User))
+			for i, opt := range opts {
+				if strings.ToUpper(opt) == want && i > 0 {
+					opts[0], opts[i] = opts[i], opts[0]
+					break
+				}
+			}
 		}
 	}
 	v.Schema.Options = opts
@@ -1621,7 +1764,10 @@ func (v *View) syncDatabaseOptions() {
 		v.Schema.Selected = 0
 	}
 	v.syncEnvironmentSelection()
-	v.activeScope.Database = page.Database
+	// 注意：这里绝不能把 page.Database 回写进 activeScope——
+	// activeScope 现在承载「用户单击库节点后的待新建作用域」，
+	// 本函数每帧执行，回写会立刻冲掉用户刚选中的库
+	// （症状：选中后点「新建」绑定的是工具栏旧值）。
 	if p := v.profileForPage(page); p != nil && page.Database != "" {
 		catalog := v.completionCatalog(p, page.Database)
 		v.startCompletionColumnLoad(p, page.Database, catalog)
@@ -1638,17 +1784,59 @@ func containsString(list []string, s string) bool {
 }
 
 func (v *View) syncProfiles() {
-	v.Instance.Options = config.ProfileNames(config.ProfilesByTypes(config.ProfileMSSQL, config.ProfileOracle))
+	profiles := config.ProfilesByTypes(config.ProfileMSSQL, config.ProfileOracle)
+	reals := make([]string, len(profiles))
+	displays := make([]string, len(profiles))
+	for i, p := range profiles {
+		reals[i] = p.Name
+		displays[i] = profileDisplayLabel(p)
+	}
+	if strings.Join(reals, "|") != strings.Join(v.instanceReal, "|") {
+		cur := v.currentProfileName()
+		v.instanceReal = reals
+		v.Instance.Options = displays
+		// 尽量保持原选择。
+		idx := 0
+		for i, r := range reals {
+			if r == cur {
+				idx = i
+				break
+			}
+		}
+		v.Instance.Selected = idx
+	} else {
+		// 名称未变但类型后缀可能变化（资产编辑），刷新显示串。
+		v.Instance.Options = displays
+	}
 	if v.Instance.Selected >= len(v.Instance.Options) {
 		v.Instance.Selected = 0
 	}
 	// 切换资产后自动刷新对象浏览器，无需手动点刷新。
-	current := v.Instance.Current()
+	current := v.currentProfileName()
 	if current != v.lastProfileName {
 		v.lastProfileName = current
 		v.activeScope.Connection = current
 		v.loadSchema()
 	}
+}
+
+// profileDisplayLabel 数据源菜单显示串：真实名 + 引擎类型，
+// 让 Oracle / MSSQL 资产在菜单中一目了然。
+func profileDisplayLabel(p config.ConnectionProfile) string {
+	switch p.Type {
+	case config.ProfileOracle:
+		return p.Name + " · Oracle"
+	default:
+		return p.Name + " · MSSQL"
+	}
+}
+
+// currentProfileName 返回工具栏当前选中的真实资产名。
+func (v *View) currentProfileName() string {
+	if v.Instance.Selected >= 0 && v.Instance.Selected < len(v.instanceReal) {
+		return v.instanceReal[v.Instance.Selected]
+	}
+	return ""
 }
 
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -1672,6 +1860,23 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	}
 	v.processButtons(gtx)
 	v.processEditorShortcuts(gtx, v.currentPage())
+	// 「显示所有页签」浮层打开时，在根布局注册全区域按下监听：
+	// 点击浮层以外的任何位置（编辑器/对象树/结果集…）都会收起。
+	// PassOp 保证该按下的原始语义（如切换其他页签）不受影响。
+	if v.tabOverflowOpen {
+		defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+		defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+		event.Op(gtx.Ops, &v.tabOverflowDismissTag)
+		for {
+			e, ok := gtx.Event(pointer.Filter{Target: &v.tabOverflowDismissTag, Kinds: pointer.Press})
+			if !ok {
+				break
+			}
+			if _, ok := e.(pointer.Event); ok {
+				v.tabOverflowOpen = false
+			}
+		}
+	}
 	v.drainLoadResults()
 	v.drainExportResults()
 	v.drainAliasResults()
@@ -1682,7 +1887,7 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	if v.confirmClose {
 		return gio.Stack{Alignment: gio.Center}.Layout(gtx,
 			gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-				return components.Background(gtx, color.NRGBA{R: 0, G: 0, B: 0, A: 0x60}, func(gtx gio.Context) gio.Dimensions {
+				return components.Background(gtx, theme.ColorScrimOverlay, func(gtx gio.Context) gio.Dimensions {
 					return gio.Dimensions{Size: gtx.Constraints.Max}
 				})
 			}),
@@ -1705,13 +1910,56 @@ func (v *View) processEditorShortcuts(gtx gio.Context, page *QueryPage) {
 	for {
 		e, ok := gtx.Event(key.Filter{Focus: &page.Editor, Name: key.NameF5})
 		if !ok {
-			return
+			break
 		}
 		ke, ok := e.(key.Event)
 		if ok && ke.State == key.Press {
 			v.runQuery()
 		}
 	}
+	// Shift 切换输入法可能残留半提交的 IME 组合状态，表现为
+	// 「文字卡在界面上且无法删除」。Shift 释放时若文本含非 ASCII
+	//（说明确有中文输入场景），以当前文本重建编辑器内部缓冲并把
+	// 光标归位到文末，彻底清掉残留。
+	for {
+		e, ok := gtx.Event(key.Filter{Focus: &page.Editor, Name: key.NameShift})
+		if !ok {
+			break
+		}
+		if ke, isKey := e.(key.Event); isKey && ke.State == key.Release &&
+			hasNonASCII(page.Editor.Text()) {
+			txt := page.Editor.Text()
+			page.Editor.SetText(txt)
+			n := len([]rune(txt))
+			page.Editor.SetCaret(n, n)
+		}
+	}
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func hasNonASCII(s string) bool {
+	for _, r := range s {
+		if r >= 0x80 {
+			return true
+		}
+	}
+	return false
 }
 
 func (v *View) layoutCloseConfirm(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -2141,7 +2389,6 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 		click := v.treeClick(path)
 		if cl, ok := click.Update(gtx); ok {
 			v.selectedTreePath = path
-			v.setActiveScope(node)
 			if cl.NumClicks >= 2 {
 				// Connections are closed by default. The first double-click opens
 				// that specific profile and loads its database list; later double-
@@ -2150,6 +2397,16 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 					v.startLoadNode(node, path)
 				} else {
 					node.Expanded = !node.Expanded
+				}
+			} else if cl.NumClicks == 1 {
+				switch node.NodeType {
+				case "database", "schema":
+					// 单击库/Schema 仅选中：高亮并记录作用域，
+					// 由用户手动点击「新建」生成绑定该库的标签页；
+					// 不改当前页签绑定，也不自动建页。
+					v.selectDatabaseNode(node, path)
+				default:
+					v.setActiveScope(node)
 				}
 			}
 		}
@@ -2204,6 +2461,43 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 	})
 }
 
+// openSchemaDatabase 已由手动模式取代：单击库节点仅选中
+// （selectDatabaseNode），点击「新建」时按选中作用域建页（见 addPage）。
+
+// selectDatabaseNode 单击库/Schema 节点：高亮并记录待新建作用域。
+// 刻意不修改任何页签的 Connection/Database，也不切换工具栏选择。
+func (v *View) selectDatabaseNode(node *SchemaNode, path string) {
+	if node == nil {
+		return
+	}
+	conn := node.Connection
+	if conn == "" {
+		conn = v.currentProfileName()
+	}
+	db := firstNonEmptyString(node.Database, node.Payload, node.Name)
+	v.selectedTreePath = path
+	v.activeScope.Connection = conn
+	v.activeScope.Database = db
+	if node.NodeType == "schema" {
+		v.activeScope.Schema = node.Name
+	} else {
+		v.activeScope.Schema = ""
+	}
+	v.activeScope.Table = ""
+	v.activeScope.ObjType = ""
+	diagnostics.Schemaf("db_node_selected path=%q conn=%q db=%q schema=%q", path, v.activeScope.Connection, v.activeScope.Database, v.activeScope.Schema)
+	v.setStatus("已选择数据库 " + db + "（不影响当前页签），点击「新建」为其创建查询页")
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, s := range values {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
 // openSchemaTable links the object browser to the active SQL page. Keeping the
 // action on the existing page preserves editor focus and makes the generated
 // statement immediately editable before or after execution.
@@ -2219,7 +2513,7 @@ func (v *View) openSchemaTable(node *SchemaNode) {
 	page := v.newPage(title, "")
 	page.Connection = node.Connection
 	if page.Connection == "" {
-		page.Connection = v.Instance.Current()
+		page.Connection = v.currentProfileName()
 	}
 	page.Database = node.Database
 	if page.Database == "" {
@@ -2255,7 +2549,7 @@ func (v *View) setActiveScope(node *SchemaNode) {
 	if node == nil {
 		return
 	}
-	v.activeScope.Connection = v.Instance.Current()
+	v.activeScope.Connection = v.currentProfileName()
 	if node.Connection != "" {
 		v.activeScope.Connection = node.Connection
 	}
@@ -2273,9 +2567,8 @@ func (v *View) setActiveScope(node *SchemaNode) {
 		v.activeScope.Table = node.Name
 		v.activeScope.ObjType = node.NodeType
 	}
-	if v.activeScope.Database != "" {
-		v.currentPage().Database = v.activeScope.Database
-	}
+	// 注意：这里刻意不改写当前页签的 Database——单击库节点会新建
+	// 绑定该库的独立标签页（见 openSchemaDatabase），避免劫持既有页签。
 }
 
 func (v *View) quoteObjectName(name string) string {
@@ -2377,7 +2670,7 @@ func (v *View) schemaNode(gtx gio.Context, th *theme.Theme, expander, icon, name
 
 func schemaNodeColor(active bool) color.NRGBA {
 	if active {
-		return color.NRGBA{R: 0xD0, G: 0xBC, B: 0xFF, A: 0x1F}
+		return theme.ColorPrimarySubtle
 	}
 	return theme.ColorSurfaceContainerLow
 }
@@ -2494,16 +2787,265 @@ func (v *View) layoutSplitterOverlay(gtx gio.Context, th *theme.Theme) gio.Dimen
 	return gio.Dimensions{Size: gtx.Constraints.Max}
 }
 
-func (v *View) lineNumberText() string {
-	lines := strings.Count(v.currentPage().Editor.Text(), "\n") + 1
-	if lines < 1 {
-		lines = 1
+// visLine 是一行可见文本的几何信息（由 Editor.Regions 提取）。
+type visLine struct {
+	baselineY int // 该行基线的 Y 坐标（视口坐标系）
+	top       int // 行盒上沿
+	bottom    int // 行盒下沿
+}
+
+// collectVisibleLines 在着色层遍历 regions 时顺带收集可见行几何：
+// 相邻 region 基线相同视为同一行；基线变化即为新行开始。
+func collectVisibleLines(lines []visLine, rg widget.Region) []visLine {
+	bl := rg.Bounds.Max.Y - rg.Baseline
+	if n := len(lines); n > 0 && lines[n-1].baselineY == bl {
+		if rg.Bounds.Min.Y < lines[n-1].top {
+			lines[n-1].top = rg.Bounds.Min.Y
+		}
+		if rg.Bounds.Max.Y > lines[n-1].bottom {
+			lines[n-1].bottom = rg.Bounds.Max.Y
+		}
+		return lines
 	}
-	var b strings.Builder
-	for i := 1; i <= lines; i++ {
-		fmt.Fprintf(&b, "%d\n", i)
+	return append(lines, visLine{
+		baselineY: bl,
+		top:       rg.Bounds.Min.Y,
+		bottom:    rg.Bounds.Max.Y,
+	})
+}
+
+// caretLineNumber 依据光标像素位置与其所在文档行号，
+// 线性换算任意视口基线对应的文档行号（无换行模式下 1:1）。
+func caretLineNumber(text string, caretRune int, caretY float32, baselineY int, pitch int) int {
+	doc := 1 + strings.Count(string([]rune(text)[:minInt(caretRune, len([]rune(text)))]), "\n")
+	if pitch <= 0 {
+		return doc
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return doc + int(math.Round((float64(baselineY)-float64(caretY))/float64(pitch)))
+}
+
+// editorLineCell returns the shared row cell for a baseline. The same geometry
+// is used by the vendored editor for line-height selections and caret painting.
+func editorLineCell(baseline, ascent, descent, pitch int) (top, bottom int) {
+	if ascent < 0 {
+		ascent = 0
+	}
+	if descent < 0 {
+		descent = 0
+	}
+	contentHeight := ascent + descent
+	if pitch < contentHeight {
+		pitch = contentHeight
+	}
+	leadingTop := (pitch - contentHeight) / 2
+	top = baseline - ascent - leadingTop
+	return top, top + pitch
+}
+
+// paintCaretLineBand 绘制光标所在行的整行背景带（当前行高亮）。
+// 行带以字体真实 ascent/descent 为锚点，并与选区、光标、行号共用行单元。
+func (v *View) paintCaretLineBand(gtx gio.Context, th *theme.Theme, page *QueryPage) {
+	if page == nil {
+		return
+	}
+	caretPos, ascent, descent := page.Editor.CaretInfo()
+	pitch := gtx.Sp(editorLinePitch)
+	if pitch <= 0 {
+		pitch = 1
+	}
+	// 首帧尚未完成编辑器排版时，使用接近 Consolas 的度量作为临时值；
+	// 下一帧 CaretInfo 会提供真实字体度量。
+	if ascent <= 0 {
+		ascent = pitch * 3 / 4
+	}
+	if descent <= 0 {
+		descent = pitch - ascent
+	}
+	bandTop, bandBot := editorLineCell(caretPos.Y, ascent, descent, pitch)
+
+	band := color.NRGBA{
+		R: theme.ColorSurfaceContainerHighest.R,
+		G: theme.ColorSurfaceContainerHighest.G,
+		B: theme.ColorSurfaceContainerHighest.B,
+		A: 0x4D,
+	}
+	macro := op.Record(gtx.Ops)
+	paint.FillShape(gtx.Ops, band, clip.Rect{
+		Min: image.Pt(0, bandTop),
+		Max: image.Pt(gtx.Constraints.Max.X, bandBot),
+	}.Op())
+	macro.Stop().Add(gtx.Ops)
+}
+
+// layoutLineNumbers 渲染行号栏：
+// 行号以编辑器首行字体基线为起点，按固定行距推进并扣除滚动偏移，
+// 覆盖视口内所有行（含空行），与文本保持同一坐标系。
+func (v *View) layoutLineNumbers(gtx gio.Context, th *theme.Theme, page *QueryPage) gio.Dimensions {
+	content := ""
+	if page != nil {
+		content = page.Editor.Text()
+	}
+	total := strings.Count(content, "\n") + 1
+	digits := len(strconv.Itoa(total))
+	width := gtx.Dp(12) + digits*gtx.Dp(8)
+	gtx.Constraints.Min.X = width
+	gtx.Constraints.Max.X = width
+
+	bg := func(gtx gio.Context) gio.Dimensions {
+		if page == nil {
+			return gio.Dimensions{}
+		}
+		// Repaint the active row after the gutter surface so its vertical cell
+		// stays identical to the editor column.
+		v.paintCaretLineBand(gtx, th, page)
+		// 行距与编辑器 LineHeight 一致（见 paintCaretLineBand 内注释）。
+		pitch := gtx.Sp(editorLinePitch)
+		if pitch <= 0 {
+			pitch = 1
+		}
+
+		// 行号栏先于右侧编辑器列布局，不能依赖本帧尚未更新的 CaretCoords。
+		// 直接使用编辑器的内容滚动偏移和稳定的首行字体基线，首帧也能显示行号 1。
+		scrollY := page.Editor.ScrollOff().Y
+		viewportH := gtx.Constraints.Max.Y
+
+		// 诊断：仅当关键几何量变化时打一行，覆盖行数/光标/偏移全貌。
+		v.logGutterSnapshot(gtx, content, total, width, pitch, scrollY, viewportH)
+
+		return v.drawGutterRows(gtx, th, content, total, width, pitch, scrollY)
+	}
+	return components.Background(gtx, theme.ColorSurface, bg)
+}
+
+// logGutterSnapshot 打印行号栏测算所需的关键量，用于诊断「序号与行数对不上」。
+// 仅在任一关键量变化时记录一次，避免每帧刷屏。
+func (v *View) logGutterSnapshot(gtx gio.Context, content string, total, width, pitch, scrollY, viewportH int) {
+	// 提取可视区文本基线（真实文字几何），供与行号槽位逐一对比。
+	bl := make([]int, 0, len(v.visLines))
+	for _, l := range v.visLines {
+		bl = append(bl, l.baselineY)
+	}
+	sig := fmt.Sprintf("%d|%d|%d|%d|%d|%d", total, width, pitch, scrollY, viewportH, len(bl))
+	if sig == v.gutterSig {
+		return
+	}
+	v.gutterSig = sig
+	diag := fmt.Sprintf("[gutter] total=%d width=%d pitch=%d scrollY=%d viewportH=%d visLines=%v",
+		total, width, pitch, scrollY, viewportH, bl)
+	diagnostics.Editorf("%s", diag)
+}
+
+// gutterUnset 表示该行尚未推导出基线（位于可视区外或空白行待内插）。
+const gutterUnset = -1 << 30
+
+// medianInt 返回 xs 的中位数（空切片返回 0）。
+func medianInt(xs []int) int {
+	if len(xs) == 0 {
+		return 0
+	}
+	s := append([]int(nil), xs...)
+	sort.Ints(s)
+	return s[len(s)/2]
+}
+
+// lineNumberBaseline 返回行号在行号栏坐标系中的文字基线。
+// labelBaseline 是单行标签从其顶部到基线的距离；Gio 的
+// Dimensions.Baseline 则是从底部到基线的距离，调用方需先完成换算。
+func lineNumberBaseline(insetTop, labelBaseline, line, pitch, scrollY int) int {
+	return insetTop + labelBaseline + (line-1)*pitch - scrollY
+}
+
+// gutterBaselines 计算每个文档行在「编辑器列」坐标系里的视口基线 Y。
+// 用「光标锚定的均匀网格」做骨架（caretY 为当前帧、无滞后，天然覆盖空行），
+// 再用 visLines 与网格的偏差中位数做一次常量校正：把「光标所在行被上抬的
+// 压缩量」吸收掉，使序号对齐到大多数文字的均匀网格上。
+// 返回基线在编辑器列坐标系（画入行号栏时需再加 insetTop 换算到行号栏坐标系）。
+func (v *View) gutterBaselines(content string, pitch, caretDoc, caretY int) []int {
+	total := strings.Count(content, "\n") + 1
+	grid := func(n int) int { return caretY + (n-caretDoc)*pitch }
+
+	// 校正 = visLines 与网格的偏差中位数（吸收光标行压缩；空/少样本时退化为 0）。
+	var corr []int
+	for _, l := range v.visLines {
+		d := caretDoc + int(math.Round(float64(l.baselineY-caretY)/float64(pitch)))
+		if d < 1 || d > total {
+			continue
+		}
+		corr = append(corr, l.baselineY-grid(d))
+	}
+	offset := medianInt(corr)
+
+	bl := make([]int, total)
+	for n := 1; n <= total; n++ {
+		bl[n-1] = grid(n) + offset
+	}
+	return bl
+}
+
+// drawGutterRows 为视口内每个文档行绘制行号。
+// 编辑器列的首行基线来自同字号标签的字体度量；每行按固定 pitch 推进，
+// 再减去编辑器内容滚动偏移，从而与编辑器文字共享同一坐标系。
+func (v *View) drawGutterRows(gtx gio.Context, th *theme.Theme, content string, total, width, pitch, scrollY int) gio.Dimensions {
+	viewportH := gtx.Constraints.Max.Y
+
+	for n := 1; n <= total; n++ {
+		numStr := strconv.Itoa(n)
+		lbl := material.Body1(th.Theme, numStr)
+		lbl.Font = font.Font{Typeface: "Consolas"}
+		lbl.TextSize = editorTextSize
+		lbl.LineHeight = editorLinePitch
+		lbl.LineHeightScale = 1
+		lbl.Color = theme.ColorOnSurfaceVariant
+		labelGtx := gtx
+		labelGtx.Constraints.Min.X = 0
+		labelGtx.Constraints.Max.X = width
+		// 行号标签不能继承整块编辑器的高度约束，否则 Gio 会把标签
+		// 拉伸到视口高度并把基线放到底部，字形随后被行号栏裁掉。
+		labelGtx.Constraints.Min.Y = pitch
+		labelGtx.Constraints.Max.Y = pitch
+		// 度量一次取基线偏移。
+		measure := op.Record(labelGtx.Ops)
+		dims := lbl.Layout(labelGtx)
+		measure.Stop()
+		labelBaseline := dims.Size.Y - dims.Baseline
+		// The gutter is laid out inside the same top inset as the editor, so
+		// both columns now share one local row coordinate system.
+		baseline := lineNumberBaseline(0, labelBaseline, n, pitch, scrollY)
+		if baseline+dims.Baseline <= 0 || baseline-labelBaseline >= viewportH {
+			continue
+		}
+		x := width - gtx.Dp(6) - dims.Size.X
+		if x < 0 {
+			x = 0
+		}
+		// 与覆盖层完全一致的绘制方式：用 op.Record 包住 offset+layout 再 Add，
+		// 确保渲染到帧上（裸 Push/Pop 在 Background 宏内可能被吞掉导致不可见）。
+		macro := op.Record(gtx.Ops)
+		off := op.Offset(image.Pt(x, baseline-labelBaseline)).Push(gtx.Ops)
+		lbl.Layout(labelGtx)
+		off.Pop()
+		macro.Stop().Add(gtx.Ops)
+	}
+
+	// 实绘诊断：确认行号确实被绘制、落在何处（仅几何变化时打一次）。
+	drawnSig := fmt.Sprintf("%d|%d|%d|%d|%d|%d", total, width, viewportH, pitch, scrollY, len(v.visLines))
+	if drawnSig != v.gutterDrawSig {
+		v.gutterDrawSig = drawnSig
+		cnt := 0
+		var firstDesc string
+		for n := 1; n <= total; n++ {
+			baseline := gtx.Sp(editorLinePitch) + (n-1)*pitch - scrollY
+			if baseline < 0 || baseline > viewportH {
+				continue
+			}
+			cnt++
+			if firstDesc == "" {
+				firstDesc = fmt.Sprintf("n=%d baseline=%d x≈%d", n, baseline, width-gtx.Dp(6)-8)
+			}
+		}
+		diagnostics.Editorf("[gutter-draw] drawn=%d first=%s size=(%d,%d) color=OnSurfaceVariant", cnt, firstDesc, width, viewportH)
+	}
+	return gio.Dimensions{Size: image.Pt(width, viewportH)}
 }
 
 func (v *View) processCompletionKeys(gtx gio.Context, page *QueryPage) {
@@ -2578,6 +3120,10 @@ func (v *View) acceptCompletion(page *QueryPage, index int) {
 	state.lastText = page.Editor.Text()
 	state.lastCaret, _ = page.Editor.Selection()
 	v.scheduleAliasParse(page, state.lastText)
+	// 插入后立即请求重绘，让着色覆盖层同步显示新文本。
+	if v.invalidate != nil {
+		v.invalidate()
+	}
 }
 
 func completionKindText(kind completionKind) string {
@@ -2654,7 +3200,7 @@ func (v *View) layoutCompletionPopup(gtx gio.Context, th *theme.Theme, page *Que
 			width = available
 		}
 	}
-	popupRowsHeight := gtx.Dp(unit.Dp(24 * visibleRows))
+	popupRowsHeight := gtx.Dp(unit.Dp(22 * visibleRows))
 	if y+popupRowsHeight > gtx.Constraints.Max.Y {
 		y = int(caret.Y) - popupRowsHeight - gtx.Dp(4)
 		if y < 0 {
@@ -2667,7 +3213,7 @@ func (v *View) layoutCompletionPopup(gtx gio.Context, th *theme.Theme, page *Que
 
 	popupGtx := gtx
 	popupGtx.Constraints.Min = image.Pt(width, 0)
-	height := gtx.Dp(unit.Dp(24*visibleRows + 4))
+	height := gtx.Dp(unit.Dp(22*visibleRows + 4))
 	if available := gtx.Constraints.Max.Y - y; available < height {
 		height = available
 	}
@@ -2678,23 +3224,31 @@ func (v *View) layoutCompletionPopup(gtx gio.Context, th *theme.Theme, page *Que
 		for i := 0; i < visibleRows; i++ {
 			index := state.first + i
 			children[i] = gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				gtx.Constraints.Min.Y = gtx.Dp(24)
-				gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
 				bg := theme.ColorSurfaceContainerHigh
 				if index == state.active {
 					bg = theme.ColorSecondaryContainer
 				}
 				return state.clicks[index].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 					return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
-						return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+						// 行高自适应文字天然高度，避免固定 24dp 裁剪字形导致文字偏上；
+						// Alignment: Middle 令候选文字真正上下垂直居中。
+						return gio.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(10), Right: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 							item := state.items[index]
-							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+							// 基线对齐：左右不同字号的文字落在同一基线上，
+							// 既消除左列偏上，也令候选词与右侧解释对齐。
+							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Baseline}.Layout(gtx,
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 									label := material.Body1(th.Theme, item.Text)
+									label.Font = font.Font{Typeface: "Consolas"}
+									label.TextSize = editorTextSize
 									label.Color = theme.ColorOnSurface
-									label.TextSize = unit.Sp(11.5)
 									label.MaxLines = 1
 									return label.Layout(gtx)
+								}),
+								// 占满 Flex 分配的剩余宽度，把右侧解释文本推到行最右
+								//（Flex 以子项「返回尺寸」推进主轴，返回不足会贴在文本后）。
+								gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+									return gio.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, 0)}
 								}),
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 									detail := item.Detail
@@ -2703,7 +3257,7 @@ func (v *View) layoutCompletionPopup(gtx gio.Context, th *theme.Theme, page *Que
 									}
 									label := material.Body1(th.Theme, detail)
 									label.Color = theme.ColorOutline
-									label.TextSize = unit.Sp(10)
+									label.TextSize = unit.Sp(10.5)
 									label.MaxLines = 1
 									return label.Layout(gtx)
 								}),
@@ -2716,6 +3270,23 @@ func (v *View) layoutCompletionPopup(gtx gio.Context, th *theme.Theme, page *Que
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children[:visibleRows]...)
 	})
 	return gio.Dimensions{}
+}
+
+// vCenterLabel 把 widget 在 rowH 像素高度内按实测尺寸垂直居中绘制，
+// 返回高度为 rowH（供 Flex 交叉轴对齐），保证文字真正上下居中且不裁剪。
+func vCenterLabel(gtx gio.Context, rowH int, w gio.Widget) gio.Dimensions {
+	macro := op.Record(gtx.Ops)
+	dims := w(gtx)
+	call := macro.Stop()
+	offY := (rowH - dims.Size.Y) / 2
+	if offY < 0 {
+		offY = 0
+	}
+	if offY != 0 {
+		defer op.Offset(image.Pt(0, offY)).Push(gtx.Ops).Pop()
+	}
+	call.Add(gtx.Ops)
+	return gio.Dimensions{Size: image.Pt(dims.Size.X, rowH)}
 }
 
 func completionPrefixWidth(gtx gio.Context, prefix string) int {
@@ -2742,66 +3313,83 @@ func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		page.Completion.visible = false
 		page.Completion.count = 0
 	}
-	return components.Card(gtx, color.NRGBA{R: 0x0D, G: 0x0C, B: 0x11, A: 0xFF}, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+	return components.Card(gtx, theme.ColorEditorSurface, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-				return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-						return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
-							return gio.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-								lbl := material.Body1(th.Theme, v.lineNumberText())
-								lbl.Color = theme.ColorOutline
-								lbl.TextSize = unit.Sp(12.5)
-								return lbl.Layout(gtx)
-							})
-						})
-					}),
-					gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-						return gio.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-							return gio.Stack{}.Layout(gtx,
-								gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-									// An empty widget.Editor reports its natural width as one
-									// pixel. In a Stack that would shrink its hit area to 1x24,
-									// so give the editor the full available surface explicitly.
-									gtx.Constraints.Min = gtx.Constraints.Max
-									ed := material.Editor(th.Theme, &page.Editor, "")
-									ed.TextSize = unit.Sp(12.5)
-									ed.Color = theme.ColorOnSurface
-									return ed.Layout(gtx)
-								}),
-								gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-									v.refreshCompletion(page)
-									return v.layoutCompletionPopup(gtx, th, page)
-								}),
-								gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-									if !page.Completion.visible {
+				// Put the gutter and editor inside the same vertical insets. Their
+				// local origins then refer to the same row cell.
+				return gio.Inset{Top: editorInsetTop, Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutLineNumbers(gtx, th, page)
+						}),
+						gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+							return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+								return gio.Stack{}.Layout(gtx,
+									gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+										// 当前行高亮带：最底层绘制，跟随光标所在行。
+										v.paintCaretLineBand(gtx, th, page)
 										return gio.Dimensions{}
-									}
-									defer pointer.PassOp{}.Push(gtx.Ops).Pop()
-									defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
-									event.Op(gtx.Ops, &v.completionDismissTag)
-									for {
-										e, ok := gtx.Event(pointer.Filter{Target: &v.completionDismissTag, Kinds: pointer.Press})
-										if !ok {
-											break
+									}),
+									gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+										// An empty widget.Editor reports its natural width as one
+										// pixel. In a Stack that would shrink its hit area to 1x24,
+										// so give the editor the full available surface explicitly.
+										gtx.Constraints.Min = gtx.Constraints.Max
+										ed := material.Editor(th.Theme, &page.Editor, "")
+										ed.Font = font.Font{Typeface: "Consolas"}
+										ed.TextSize = editorTextSize
+										ed.LineHeight = editorLinePitch
+										ed.LineHeightScale = 1
+										// 文字全透明：可见字形由语法着色覆盖层绘制；
+										// 光标使用独立颜色保持可见（vendored caretMaterial 扩展）。
+										ed.Color = color.NRGBA{A: 0}
+										ed.SelectionColor = theme.ColorTextSelection
+										ed.CaretColor = theme.ColorPrimary
+										return ed.Layout(gtx)
+									}),
+									gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+										v.paintSyntaxHighlights(gtx, th, page)
+										return gio.Dimensions{}
+									}),
+									// 点击空白处关闭补全：此层必须先于候选行注册（Stack 中
+									// 靠后者为命中最前层），让行内点击确定地命中小节点的
+									// Clickable；PassOp 保证编辑器区域的按下事件继续向后
+									// 传递以正常移动光标。
+									gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+										if !page.Completion.visible {
+											return gio.Dimensions{}
 										}
-										if _, ok := e.(pointer.Event); ok {
-											page.Completion.visible = false
-											page.Completion.count = 0
+										defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+										defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+										event.Op(gtx.Ops, &v.completionDismissTag)
+										for {
+											e, ok := gtx.Event(pointer.Filter{Target: &v.completionDismissTag, Kinds: pointer.Press})
+											if !ok {
+												break
+											}
+											if _, ok := e.(pointer.Event); ok {
+												page.Completion.visible = false
+												page.Completion.count = 0
+											}
 										}
-									}
-									return gio.Dimensions{Size: gtx.Constraints.Max}
-								}),
-								gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-									return v.layoutEditorVerticalScrollbar(gtx, th, page)
-								}),
-								gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-									return v.layoutEditorHorizontalScrollbar(gtx, th, page)
-								}),
-							)
-						})
-					}),
-				)
+										return gio.Dimensions{Size: gtx.Constraints.Max}
+									}),
+									gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+										v.refreshCompletion(page)
+										return v.layoutCompletionPopup(gtx, th, page)
+									}),
+									gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+										return v.layoutEditorVerticalScrollbar(gtx, th, page)
+									}),
+									gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+										return v.layoutEditorHorizontalScrollbar(gtx, th, page)
+									}),
+								)
+							})
+						}),
+					)
+				})
 			}),
 		)
 	})

@@ -62,11 +62,11 @@ func (b *IconButton) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				} else if b.Ghost {
 					bg = color.NRGBA{}
 					if b.click.Hovered() {
-						bg = color.NRGBA{R: 0xD0, G: 0xBC, B: 0xFF, A: 0x24}
+						bg = theme.ColorPrimaryHighlight
 						fg = theme.ColorPrimary
 					}
 				} else if b.click.Hovered() {
-					bg = color.NRGBA{R: 0xD0, G: 0xBC, B: 0xFF, A: 0x24}
+					bg = theme.ColorPrimaryHighlight
 					fg = theme.ColorPrimary
 				}
 				return RoundedBackground(gtx, bg, gtx.Dp(6), func(gtx gio.Context) gio.Dimensions {
@@ -90,12 +90,26 @@ func (b *IconButton) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				return gio.Inset{Left: unit.Dp(7), Right: unit.Dp(7), Top: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, label.Layout)
 			})
 			call := macro.Stop()
-			x := (gtx.Constraints.Max.X - dims.Size.X) / 2
-			if x < 0 {
-				x = 0
+			// 提示卡绘制被父级 Card 的圆角裁剪包住时会整体不可见
+			// （SQL 工具栏等场景）。这里把「偏移+内容」录进外层宏，
+			// 用 op.Defer 推迟到整帧末尾执行，逃出所有局部裁剪。
+			//
+			// 注意坐标基准：此 Stacked 的原点即图标左上角，
+			// Constraints.Max 是父容器尺寸而非图标尺寸，
+			// 水平居中必须按图标自身宽度计算，否则提示会飘到很远。
+			iconSize := gtx.Dp(30)
+			if b.Ghost {
+				iconSize = gtx.Dp(26)
 			}
-			defer op.Offset(image.Pt(x, -dims.Size.Y-gtx.Dp(4))).Push(gtx.Ops).Pop()
+			x := (iconSize - dims.Size.X) / 2
+			if x < 0 {
+				x = 0 // 提示比图标宽时左对齐图标起点
+			}
+			outer := op.Record(gtx.Ops)
+			offset := op.Offset(image.Pt(x, iconSize+gtx.Dp(4))).Push(gtx.Ops)
 			call.Add(gtx.Ops)
+			offset.Pop()
+			op.Defer(gtx.Ops, outer.Stop())
 			return gio.Dimensions{}
 		}),
 	)

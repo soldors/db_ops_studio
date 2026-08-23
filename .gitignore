@@ -1,3 +1,13 @@
 /bin/
 *.exe
 *.log
+
+# 本地构建缓存（不提交）
+.gocache/
+.gocache120/
+
+# 备份/编辑器临时文件
+*.backup
+
+# 补丁/临时脚本（不提交）
+/patches/

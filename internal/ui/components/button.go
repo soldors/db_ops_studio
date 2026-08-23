@@ -24,6 +24,10 @@ type Button struct {
 	Icon    string
 	Kind    ButtonKind
 	OnClick func()
+	// OnClickContext is useful for actions that need the current frame
+	// context, such as clipboard or invalidate commands. It takes precedence
+	// over OnClick when set.
+	OnClickContext func(gio.Context)
 }
 
 // NewButton 创建按钮。icon 传空字符串表示纯文本按钮。
@@ -34,8 +38,12 @@ func NewButton(label, icon string, kind ButtonKind) *Button {
 func (b *Button) Clicked() *widget.Clickable { return &b.click }
 
 func (b *Button) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	if b.click.Clicked(gtx) && b.OnClick != nil {
-		b.OnClick()
+	if b.click.Clicked(gtx) {
+		if b.OnClickContext != nil {
+			b.OnClickContext(gtx)
+		} else if b.OnClick != nil {
+			b.OnClick()
+		}
 	}
 	return b.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 		gtx.Constraints.Min.Y = gtx.Dp(30)

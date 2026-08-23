@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"db_ops_studio/internal/config"
+
 	gio "gioui.org/layout"
 	"gioui.org/op"
 
@@ -184,7 +186,8 @@ func TestCategoryNodesPreserveDatabaseAndSchemaScope(t *testing.T) {
 
 func TestSyncDatabaseOptionsIsBoundToActivePageConnection(t *testing.T) {
 	v := NewView()
-	v.Instance.Options = []string{"连接A", "连接B"}
+	v.instanceReal = []string{"连接A", "连接B"}
+	v.Instance.Options = []string{"连接A · MSSQL", "连接B · Oracle"}
 	v.Instance.Selected = 0
 	v.schemaRoot = NewSchemaTree()
 	v.schemaRoot.Children = []*SchemaNode{
@@ -205,5 +208,152 @@ func TestSyncDatabaseOptionsIsBoundToActivePageConnection(t *testing.T) {
 	}
 	if v.Schema.Current() != "库B" {
 		t.Fatalf("selected database = %q, want 库B", v.Schema.Current())
+	}
+}
+
+// TestProfileDisplayLabelShowsEngineType 数据源菜单必须能区分引擎类型。
+func TestProfileDisplayLabelShowsEngineType(t *testing.T) {
+	mssql := config.ConnectionProfile{Name: "生产-ERP主库", Type: config.ProfileMSSQL}
+	oracle := config.ConnectionProfile{Name: "核心-账务库", Type: config.ProfileOracle}
+	if got := profileDisplayLabel(mssql); got != "生产-ERP主库 · MSSQL" {
+		t.Fatalf("mssql label = %q", got)
+	}
+	if got := profileDisplayLabel(oracle); got != "核心-账务库 · Oracle" {
+		t.Fatalf("oracle label = %q", got)
+	}
+}
+
+// TestSyncDatabaseOptionsOraclePrefersLoginUser 验证：
+// 1) 服务名(ORCL)不得混入数据库下拉框；2) 登录用户同名 Schema 置顶；
+// 3) 页签默认库为该 Schema 而非服务名。
+func TestSyncDatabaseOptionsOraclePrefersLoginUser(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	v := NewView()
+	prof := config.ConnectionProfile{
+		ID: "p1", Name: "核心-账务库", Type: config.ProfileOracle,
+		Host: "10.0.0.8", Port: 1521,
+		User: "scott", Password: "tiger",
+		Service: "ORCL", Database: "ORCL", // 设置中心会把服务名写入 Database
+	}
+	config.SetProfiles([]config.ConnectionProfile{prof})
+	v.instanceReal = []string{prof.Name}
+	v.Instance.Options = []string{profileDisplayLabel(prof)}
+	v.Instance.Selected = 0
+	page := v.currentPage()
+	page.Connection = prof.Name
+
+	conn := &SchemaNode{ID: "connection:" + prof.Name, Name: prof.Name, NodeType: "connection", Connection: prof.Name}
+	for _, s := range []string{"BLAKE", "SCOTT", "FORD"} {
+		conn.Children = append(conn.Children, &SchemaNode{
+			Name: s, Kind: SchemaFolder, NodeType: "schema", Payload: s, Connection: prof.Name,
+		})
+	}
+	root := NewSchemaTree()
+	root.Children = append(root.Children, conn)
+	v.schemaRoot = root
+
+	v.syncDatabaseOptions()
+
+	if len(v.Schema.Options) != 3 {
+		t.Fatalf("options = %v, want 3 schemas", v.Schema.Options)
+	}
+	for _, opt := range v.Schema.Options {
+		if opt == "ORCL" {
+			t.Fatalf("服务名混入数据库下拉框: %v", v.Schema.Options)
+		}
+	}
+	if v.Schema.Options[0] != "SCOTT" {
+		t.Fatalf("登录用户 Schema 未置顶: %v", v.Schema.Options)
+	}
+	if page.Database != "SCOTT" {
+		t.Fatalf("page.Database = %q, want SCOTT", page.Database)
+	}
+}
+
+// TestIsOracleNonSchemaTarget 服务名/SID/Database 字段值不是可切换 Schema。
+func TestIsOracleNonSchemaTarget(t *testing.T) {
+	p := config.ConnectionProfile{
+		Type: config.ProfileOracle, Service: "ORCL", Database: "ORCL",
+	}
+	cases := []struct {
+		db   string
+		want bool
+	}{
+		{"", true},
+		{"orcl", true},   // 大小写不敏感命中服务名
+		{"ORCL", true},   // Database 字段同值
+		{"SCOTT", false}, // 合法 Schema
+		{"FORD", false},
+	}
+	for _, c := range cases {
+		if got := isOracleNonSchemaTarget(c.db, &p); got != c.want {
+			t.Fatalf("isOracleNonSchemaTarget(%q) = %v, want %v", c.db, got, c.want)
+		}
+	}
+}
+
+// TestSyncDatabaseOptionsMSSQLFallbackUsesDatabaseField MSSQL 保持原兜底行为。
+func TestSyncDatabaseOptionsMSSQLFallbackUsesDatabaseField(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	v := NewView()
+	prof := config.ConnectionProfile{
+		ID: "p2", Name: "生产-ERP主库", Type: config.ProfileMSSQL,
+		Host: "127.0.0.1", Port: 1433, User: "sa", Database: "ERP",
+	}
+	config.SetProfiles([]config.ConnectionProfile{prof})
+	v.instanceReal = []string{prof.Name}
+	v.Instance.Options = []string{profileDisplayLabel(prof)}
+	v.Instance.Selected = 0
+	v.schemaRoot = NewSchemaTree() // 对象树未展开
+	page := v.currentPage()
+	page.Connection = prof.Name
+
+	v.syncDatabaseOptions()
+
+	if len(v.Schema.Options) != 1 || v.Schema.Options[0] != "ERP" {
+		t.Fatalf("options = %v, want [ERP]", v.Schema.Options)
+	}
+	if page.Database != "ERP" {
+		t.Fatalf("page.Database = %q, want ERP", page.Database)
+	}
+}
+
+// TestGutterBaselinesAlignsWithVisLines 行号基线应为「光标网格 + 中位数校正」：
+// 非光标行与文字精确对齐，光标行落在均匀网格上（吸收其被上抬的压缩量）。
+func TestGutterBaselinesAlignsWithVisLines(t *testing.T) {
+	v := &View{}
+	v.visLines = []visLine{{baselineY: 15}, {baselineY: 44}, {baselineY: 73}, {baselineY: 102}, {baselineY: 126}} // 末行(光标行)被压缩(126)
+	content := "a\nb\nc\nd\ne"
+	bl := v.gutterBaselines(content, 29, 5, 126)
+	// 均匀网格 15/44/73/102/131；光标行 131 落在网格，吸收 5px 压缩。
+	want := []int{15, 44, 73, 102, 131}
+	for i := range want {
+		if bl[i] != want[i] {
+			t.Fatalf("line %d baseline = %d, want %d", i+1, bl[i], want[i])
+		}
+	}
+}
+
+// TestGutterBaselinesCoversEmptyLine 空白行必须被均匀网格/插值覆盖，
+// 不能像 visLines 那样因无字形而缺行。
+func TestGutterBaselinesCoversEmptyLine(t *testing.T) {
+	v := &View{}
+	v.visLines = []visLine{{baselineY: 20}, {baselineY: 78}} // 中间第 2 行为空
+	content := "a\n\nc"
+	bl := v.gutterBaselines(content, 29, 3, 78)
+	want := []int{20, 49, 78} // 空行第 2 行被网格内插为 20+29
+	for i := range want {
+		if bl[i] != want[i] {
+			t.Fatalf("line %d baseline = %d, want %d", i+1, bl[i], want[i])
+		}
+	}
+}
+
+func TestLineNumberBaselineUsesTopBaselineAndScrollOffset(t *testing.T) {
+	if got := lineNumberBaseline(8, 13, 1, 19, 0); got != 21 {
+		t.Fatalf("first line baseline = %d, want 21", got)
+	}
+	if got := lineNumberBaseline(8, 13, 3, 19, 19); got != 40 {
+		t.Fatalf("scrolled third line baseline = %d, want 40", got)
 	}
 }

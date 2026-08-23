@@ -7,6 +7,11 @@ var lucidePaths = map[string][]string{
 	IconChevronDown: {
 		"M 6 9 L 12 15 L 18 9",
 	},
+	IconCode: {
+		// Lucide "code"：< / > 斜括号对。
+		"M 16 18 L 22 12 L 16 6",
+		"M 8 6 L 2 12 L 8 18",
+	},
 	IconCollapse: {
 		"M 11 17 L 6 12 L 11 7",
 		"M 18 17 L 13 12 L 18 7",
@@ -32,10 +37,33 @@ var lucidePaths = map[string][]string{
 	IconFolder: {
 		"M 20 20 C 21.1046 20 22 19.1046 22 18 L 22 8 C 22 6.8954 21.1046 6 20 6 L 12.1 6 C 11.4203 6.0067 10.7838 5.6677 10.41 5.1 L 9.6 3.9 C 9.244 3.3585 8.6476 3.0231 8 3 L 4 3 C 2.8954 3 2 3.8954 2 5 L 2 18 C 2 19.1046 2.8954 20 4 20 Z",
 	},
+	IconHome: {
+		// Lucide "house"：屋顶 + 墙体 + 门（弧线以折线近似）。
+		"M 3 12 L 12 3 L 21 12",
+		"M 5 10 L 5 21 L 19 21 L 19 10",
+		"M 9 21 L 9 13 L 15 13 L 15 21",
+	},
 	IconLogo: {
 		"M 12 3 L 3 8 L 12 13 L 21 8 L 12 3 Z",
 		"M 3 12 L 12 17 L 21 12",
 		"M 3 16 L 12 21 L 21 16",
+	},
+	IconMoon: {
+		// Lucide "moon"：SVG 圆弧已转换为绝对坐标三次贝塞尔（内凹弧 + 外圈 270° 弧）。
+		"M 12 3 C 9.5147 5.4853 9.5147 9.5147 12 12 C 14.4853 14.4853 18.5147 14.4853 21 12",
+		"M 21 12 C 21 16.9706 16.9706 21 12 21 C 7.0294 21 3 16.9706 3 12 C 3 7.0294 7.0294 3 12 3 Z",
+	},
+	IconSun: {
+		// Lucide "sun"：中心圆环 r=4 + 8 条光线。
+		"M 16 12 C 16 14.2091 14.2091 16 12 16 C 9.7909 16 8 14.2091 8 12 C 8 9.7909 9.7909 8 12 8 C 14.2091 8 16 9.7909 16 12 Z",
+		"M 12 2 L 12 4",
+		"M 12 20 L 12 22",
+		"M 4.93 4.93 L 6.34 6.34",
+		"M 17.66 17.66 L 19.07 19.07",
+		"M 2 12 L 4 12",
+		"M 20 12 L 22 12",
+		"M 6.34 17.66 L 4.93 19.07",
+		"M 19.07 4.93 L 17.66 6.34",
 	},
 	IconNavApi: {
 		"M 4 11 C 8.9706 11 13 15.0294 13 20",
@@ -113,7 +141,13 @@ var lucidePaths = map[string][]string{
 		"M 4.9 4.9 L 19.1 19.1",
 	},
 	IconSparkles: {
-		"M 12 3 L 10.088 8.813 C 9.8896 9.4163 9.4163 9.8896 8.813 10.088 L 3 12 L 8.813 13.912 C 9.4163 14.1104 9.8896 14.5837 10.088 15.187 L 12 21 L 13.912 15.187 C 14.1104 14.5837 14.5837 14.1104 15.187 13.912 L 21 12 L 15.187 10.088 C 14.5837 9.8896 14.1104 9.4163 13.912 8.813 L 12 3 Z",
+		// Lucide "sparkles"：主星 + 两个小十字闪点。
+		"M 12 3 L 13.9 8.6 L 19.5 10.5 L 13.9 12.4 L 12 18 L 10.1 12.4 L 4.5 10.5 L 10.1 8.6 Z",
+		"M 19 17 L 19.7 19.3 L 22 20 L 19.7 20.7 L 19 23 L 18.3 20.7 L 16 20 L 18.3 19.3 Z",
+	},
+	IconStar: {
+		// 五角星（外接圆 r=9，内切圆 r=4，顶点向上）。
+		"M 12 3 L 14.35 8.76 L 20.56 9.22 L 15.8 13.24 L 17.29 19.28 L 12 16 L 6.71 19.28 L 8.2 13.24 L 3.44 9.22 L 9.65 8.76 Z",
 	},
 	IconStop: {
 		"M 6 6 L 18 6 L 18 18 L 6 18 Z",
@@ -157,13 +191,17 @@ var lucidePaths = map[string][]string{
 // 图标命名常量。
 const (
 	IconChevronDown    = "chevron-down"
+	IconCode           = "code"
 	IconCollapse       = "collapse"
 	IconExpand         = "expand"
 	IconDatabase       = "database"
 	IconExport         = "export"
 	IconFile           = "file"
 	IconFolder         = "folder"
+	IconHome           = "home"
 	IconLogo           = "logo"
+	IconMoon           = "moon"
+	IconSun            = "sun"
 	IconNavApi         = "nav-api"
 	IconNavOracle      = "nav-oracle"
 	IconNavQuery       = "nav-query"
@@ -181,6 +219,7 @@ const (
 	IconServer         = "server"
 	IconSlash          = "slash"
 	IconSparkles       = "sparkles"
+	IconStar           = "star"
 	IconStop           = "stop"
 	IconTable          = "table"
 	IconTrash          = "trash"
