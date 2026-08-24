@@ -22,8 +22,10 @@ const (
 
 // View 是格式化模块视图。
 type View struct {
-	editor  widget.Editor
-	kindSel *components.SelectBox
+	editor widget.Editor
+	// kindChips 平铺的格式选择按钮（非下拉）：自动识别 / SQL / JSON / XML。
+	kindChips [4]*components.Chip
+	kindIdx   int
 
 	formatBtn *components.Button
 	clearBtn  *components.Button
@@ -33,12 +35,22 @@ type View struct {
 	invalidate func()
 }
 
+var formatKindLabels = [...]string{"自动识别", "SQL", "JSON", "XML"}
+
 // NewView 创建格式化视图。
 func NewView() *View {
-	v := &View{
-		kindSel: components.NewSelectBox([]string{"自动识别", "SQL", "JSON", "XML"}, ""),
+	v := &View{}
+	for i, label := range formatKindLabels {
+		idx := i
+		chip := components.NewChip(label, "")
+		chip.OnClick = func() {
+			v.kindIdx = idx
+			if v.invalidate != nil {
+				v.invalidate()
+			}
+		}
+		v.kindChips[idx] = chip
 	}
-	v.kindSel.Width = unit.Dp(120)
 	v.formatBtn = components.NewButton("格式化", icons.IconCode, components.ButtonFilled)
 	v.formatBtn.OnClick = v.doFormat
 	v.clearBtn = components.NewButton("清空", icons.IconTrash, components.ButtonTonal)
@@ -55,7 +67,7 @@ func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
 
 // kind 返回当前选择的目标格式。
 func (v *View) kind() textformat.Kind {
-	switch v.kindSel.Selected {
+	switch v.kindIdx {
 	case 1:
 		return textformat.SQL
 	case 2:
@@ -117,8 +129,25 @@ func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 					)
 				}),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(16)}.Layout),
+				// 平铺格式选择：无下拉浮层，点击即选中，不存在「点其他处不收回」。
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					return v.kindSel.Layout(gtx, th)
+					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutKindChip(gtx, th, 0)
+						}),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutKindChip(gtx, th, 1)
+						}),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutKindChip(gtx, th, 2)
+						}),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutKindChip(gtx, th, 3)
+						}),
+					)
 				}),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.formatBtn.Layout(gtx, th) }),
@@ -135,6 +164,16 @@ func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			)
 		})
 	})
+}
+
+// layoutKindChip 渲染单个格式选项 Chip，选中态高亮。
+func (v *View) layoutKindChip(gtx gio.Context, th *theme.Theme, idx int) gio.Dimensions {
+	chip := v.kindChips[idx]
+	if chip == nil {
+		return gio.Dimensions{}
+	}
+	chip.Selected = v.kindIdx == idx
+	return chip.Layout(gtx, th)
 }
 
 func (v *View) layoutStatus(gtx gio.Context, th *theme.Theme) gio.Dimensions {

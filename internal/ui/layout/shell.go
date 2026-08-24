@@ -34,9 +34,9 @@ const (
 	ModuleMSSQL
 	ModuleOracle
 	ModuleQuery
-	ModuleFormat
 	ModuleAPI
 	ModuleSSH
+	ModuleFormat
 	ModuleSettings
 )
 
@@ -52,9 +52,9 @@ var moduleMetas = [...]moduleMeta{
 	{label: "SQL跟踪", title: "SQL Server 实时跟踪", icon: icons.IconNavTrace, status: "就绪 | XEvents 会话未启动"},
 	{label: "Oracle", title: "Oracle 性能与会话跟踪", icon: icons.IconNavOracle, status: "会话总数: 48 (活动: 3) | 绑定连接: 核心-账务库"},
 	{label: "SQL查询", title: "SQL 查询与分析器", icon: icons.IconNavQuery, status: "就绪 | 绑定数据源: 生产-ERP主库 (MSSQL) | 方言: T-SQL"},
-	{label: "格式化", title: "文本格式化", icon: icons.IconCode, status: "就绪 | 支持 SQL / JSON / XML | 自动识别"},
 	{label: "API调试", title: "REST API 接口调试", icon: icons.IconNavApi, status: "环境: PROD_GATEWAY | 响应就绪"},
 	{label: "SSH终端", title: "SSH 远程终端 & SFTP", icon: icons.IconNavSsh, status: "连接正常 | 绑定主机: 生产-Node01 | 延迟: 2ms"},
+	{label: "格式化", title: "文本格式化", icon: icons.IconCode, status: "就绪 | 支持 SQL / JSON / XML | 自动识别"},
 	{label: "设置配置", title: "全局连接与凭据配置中心", icon: icons.IconNavSettings, status: "配置中心 | 凭据存储状态: 本地加密已生效 (AES-GCM)"},
 }
 
@@ -97,9 +97,9 @@ func NewShell() *Shell {
 			mssql_profiler.NewView(),
 			oracle_profiler.NewView(),
 			queryView,
-			format.NewView(),
 			api_client.NewView(),
 			ssh_terminal.NewView(),
+			format.NewView(),
 			settings.NewView(),
 		},
 	}
@@ -384,11 +384,11 @@ func (s *Shell) layoutNavRail(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleQuery) }),
 						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleFormat) }),
-						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleAPI) }),
 						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleSSH) }),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleFormat) }),
 					)
 				})
 			}),
