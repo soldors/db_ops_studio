@@ -36,6 +36,8 @@ func (b Badge) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			lbl.Color = fg
 			lbl.TextSize = unit.Sp(10)
 			lbl.Font.Weight = font.SemiBold
+			// 状态徽章是短词，永远单行：宽度不足时截断而不是折行。
+			lbl.MaxLines = 1
 			return lbl.Layout(gtx)
 		})
 	})
