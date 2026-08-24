@@ -231,6 +231,25 @@ func NewView() *View {
 // SetInvalidate 注入整窗重绘回调。
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
 
+// StatusText 底部状态栏实时状态（与模块内状态栏同源，取左侧摘要）。
+func (v *View) StatusText() string {
+	switch v.phase {
+	case phaseConnecting:
+		if strings.TrimSpace(v.stateDetail) != "" {
+			return "SSH终端 | " + v.stateDetail
+		}
+		return "SSH终端 | 连接中…"
+	case phaseConnected:
+		target := ""
+		if cfg := v.engine.Config(); cfg.Host != "" {
+			target = " | " + cfg.DisplayTarget()
+		}
+		return "SSH终端 | 已连接" + target + fmt.Sprintf(" | 终端 %dx%d", v.termCols, v.termRows)
+	default:
+		return "SSH终端 | 未连接 —— 选择主机后点击「连接」"
+	}
+}
+
 func (v *View) invalidateFrame() {
 	if v.invalidate != nil {
 		v.invalidate()

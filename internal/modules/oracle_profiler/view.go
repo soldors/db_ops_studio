@@ -71,6 +71,14 @@ type View struct {
 	lastEventRows   int
 }
 
+// StatusText 底部状态栏实时状态（跟踪/暂停与绑定资产）。
+func (v *View) StatusText() string {
+	if strings.TrimSpace(v.status) != "" {
+		return "Oracle | " + v.status
+	}
+	return "Oracle | 就绪 | 会话未跟踪"
+}
+
 func NewView() *View {
 	v := &View{
 		Instance:   components.NewSelectBox(nil, icons.IconDatabase),

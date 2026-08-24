@@ -73,6 +73,14 @@ func NewView() *View {
 // SetInvalidate 注入重绘回调。
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
 
+// StatusText 底部状态栏实时状态。
+func (v *View) StatusText() string {
+	if strings.TrimSpace(v.status) != "" {
+		return "格式化 | " + v.status
+	}
+	return "格式化 | 就绪 · 粘贴文本后选择格式"
+}
+
 // kind 返回当前选择的目标格式。
 func (v *View) kind() textformat.Kind {
 	switch v.kindIdx {

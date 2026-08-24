@@ -88,6 +88,17 @@ type View struct {
 	filterKey   string
 }
 
+// StatusText 底部状态栏实时状态（捕获/暂停/停止与绑定资产）。
+func (v *View) StatusText() string {
+	if strings.TrimSpace(v.status) != "" {
+		return "SQL跟踪 | " + v.status
+	}
+	if v.profileName != "" {
+		return "SQL跟踪 | 就绪 | 绑定资产: " + v.profileName
+	}
+	return "SQL跟踪 | 就绪 | XEvents 会话未启动"
+}
+
 // NewView creates the tracker view with a small local sample so the layout is
 // useful before a SQL Server profile is selected.
 func NewView() *View {

@@ -159,6 +159,23 @@ func NewView() *View {
 // SetInvalidate 供 Shell 注入整窗重绘回调（主题切换后立即刷新）。
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
 
+// StatusText 底部状态栏实时状态：各类资产计数。
+func (v *View) StatusText() string {
+	db, ssh, api := 0, 0, 0
+	for _, p := range v.profiles {
+		switch p.Type {
+		case config.ProfileMSSQL, config.ProfileOracle:
+			db++
+		case config.ProfileSSH:
+			ssh++
+		case config.ProfileAPI:
+			api++
+		}
+	}
+	return fmt.Sprintf("配置中心 | 资产 %d 个（数据库 %d · SSH %d · API %d）| 本地加密已生效",
+		db+ssh+api, db, ssh, api)
+}
+
 // applyTheme 切换全局配色模式并持久化到 app_settings.json。
 func (v *View) applyTheme(m theme.Mode) {
 	if theme.CurrentMode() == m {

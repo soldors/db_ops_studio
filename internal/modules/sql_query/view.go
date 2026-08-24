@@ -1459,6 +1459,23 @@ func (v *View) OpenBlankQuery() {
 	}
 }
 
+// StatusText 底部状态栏实时状态：执行态 + 绑定数据源 + 页签数。
+func (v *View) StatusText() string {
+	state := "就绪"
+	if v.queryRunning {
+		state = "执行中…"
+	}
+	conn := v.currentProfileName()
+	ds := "未绑定数据源"
+	if conn != "" {
+		ds = conn
+		if page := v.currentPage(); page != nil && page.Database != "" {
+			ds += " · " + page.Database
+		}
+	}
+	return fmt.Sprintf("%s | 数据源: %s | 页签 %d", state, ds, len(v.pages))
+}
+
 // OpenWithProfile 供工作台调用：新建页签并绑定指定资产（按真实资产名）。
 func (v *View) OpenWithProfile(profileName string) {
 	v.syncProfiles()

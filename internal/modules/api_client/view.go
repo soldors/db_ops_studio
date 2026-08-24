@@ -113,6 +113,18 @@ type View struct {
 	requestSplitter float32
 }
 
+// StatusText 底部状态栏实时状态。
+func (v *View) StatusText() string {
+	if strings.TrimSpace(v.status) != "" {
+		return "API调试 | " + v.status
+	}
+	env := ""
+	if v.active >= 0 && v.active < len(v.profiles) && v.profiles[v.active].Name != "" {
+		env = " | 环境: " + v.profiles[v.active].Name
+	}
+	return "API调试 | 就绪" + env
+}
+
 func NewView() *View {
 	v := &View{
 		Env:             components.NewSelectBox(nil, icons.IconNetwork),

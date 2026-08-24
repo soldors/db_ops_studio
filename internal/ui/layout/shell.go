@@ -1,8 +1,12 @@
 package layout
 
 import (
+	"fmt"
 	"image"
 	"image/color"
+	"runtime"
+	"strings"
+	"time"
 
 	"gioui.org/font"
 	gio "gioui.org/layout"
@@ -81,6 +85,10 @@ type Shell struct {
 	confirmExitScrim   widget.Clickable
 	confirmExitCancel  *components.Button
 	confirmExitOK      *components.Button
+
+	// 底部状态栏右侧运行信息缓存（2 秒节流）。
+	runtimeInfo string
+	runtimeAt   time.Time
 }
 
 // NewShell 创建主窗口骨架，默认激活工作台模块。
@@ -469,19 +477,51 @@ func (s *Shell) layoutStatusBar(gtx gio.Context, th *theme.Theme) gio.Dimensions
 			return gio.Inset{Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
 					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-						lbl := material.Body1(th.Theme, moduleMetas[s.Active].status)
+						lbl := material.Body1(th.Theme, s.activeStatusText())
 						lbl.Color = theme.ColorOutline
 						lbl.TextSize = unit.Sp(11)
+						lbl.MaxLines = 1
 						return lbl.Layout(gtx)
 					}),
 					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-						lbl := material.Body1(th.Theme, "纯 Go 编译 (Gio 渲染引擎) | Windows 7 原生 D3D11 硬件加速 | 内存: 22.4 MB")
+						lbl := material.Body1(th.Theme, s.runtimeInfoText(gtx.Now))
 						lbl.Color = theme.ColorOutline
 						lbl.TextSize = unit.Sp(11)
+						lbl.MaxLines = 1
 						return lbl.Layout(gtx)
 					}),
 				)
 			})
 		})
 	})
+}
+
+// StatusProvider 由模块可选实现：向底部状态栏提供实时状态文本。
+// 未实现或返回空串时，回退到 moduleMetas 中的默认描述。
+type StatusProvider interface {
+	StatusText() string
+}
+
+func (s *Shell) activeStatusText() string {
+	if sp, ok := s.views[s.Active].(StatusProvider); ok {
+		if t := strings.TrimSpace(sp.StatusText()); t != "" {
+			return t
+		}
+	}
+	return moduleMetas[s.Active].status
+}
+
+// runtimeInfoText 右侧运行信息：Go 版本 / 平台 / 实测内存。
+// 2 秒节流刷新，避免每帧 ReadMemStats 触发 STW。
+func (s *Shell) runtimeInfoText(now time.Time) string {
+	if s.runtimeInfo == "" || now.Sub(s.runtimeAt) >= 2*time.Second {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		s.runtimeInfo = fmt.Sprintf("Go %s | %s/%s | 内存 %.1f MB",
+			strings.TrimPrefix(runtime.Version(), "go"),
+			runtime.GOOS, runtime.GOARCH,
+			float64(m.HeapAlloc)/(1024*1024))
+		s.runtimeAt = now
+	}
+	return s.runtimeInfo
 }

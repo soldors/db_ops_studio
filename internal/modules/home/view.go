@@ -73,6 +73,19 @@ func NewView() *View {
 // SetInvalidate 注入重绘回调（收藏切换后立即刷新）。
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
 
+// StatusText 底部状态栏实时状态：资产与收藏数量。
+func (v *View) StatusText() string {
+	total := len(config.LoadProfiles())
+	if total == 0 {
+		return "工作台 | 尚未配置资产，前往设置中心添加"
+	}
+	fav := len(v.favs.Favorites)
+	if fav > 0 {
+		return fmt.Sprintf("工作台 | 资产 %d 个 · 收藏 %d 个", total, fav)
+	}
+	return fmt.Sprintf("工作台 | 资产 %d 个", total)
+}
+
 // Layout 渲染工作台。
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
