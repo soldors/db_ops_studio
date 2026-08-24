@@ -249,26 +249,11 @@ func (s *Shell) layoutTitleBar(gtx gio.Context, th *theme.Theme) gio.Dimensions 
 
 func (s *Shell) layoutTitle(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-		return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-			// 应用图标徽章：圆角底 + 品牌标志，与导航 pill 同风格。
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				size := gtx.Dp(20)
-				gtx.Constraints.Min = image.Pt(size, size)
-				gtx.Constraints.Max = gtx.Constraints.Min
-				return components.RoundedBackground(gtx, theme.ColorPrimaryContainer, gtx.Dp(5), func(gtx gio.Context) gio.Dimensions {
-					return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						return icons.Draw(gtx, icons.IconLogo, theme.ColorOnPrimaryContainer, unit.Dp(13))
-					})
-				})
-			}),
-			gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				lbl := material.Body1(th.Theme, "DB & Ops Studio 2026 - ["+moduleMetas[s.Active].title+"]")
-				lbl.Color = theme.ColorOnSurface
-				lbl.TextSize = unit.Sp(12)
-				lbl.MaxLines = 1
-				return lbl.Layout(gtx)
-			}),
+		return components.IconText(
+			gtx, th,
+			icons.IconLogo, unit.Dp(16), theme.ColorPrimary,
+			"DB & Ops Studio 2026 - ["+moduleMetas[s.Active].title+"]", unit.Sp(12), theme.ColorOnSurface,
+			unit.Dp(8),
 		)
 	})
 }

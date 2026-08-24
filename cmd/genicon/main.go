@@ -1,47 +1,64 @@
-// Command genicon 生成应用程序图标资源（开发期工具，产物需提交）：
-//   - assets/app.ico                     多尺寸 ICO（16..256，DIB/BMP 编码）
-//   - cmd/studio/rsrc_windows_amd64.syso COFF .rsrc（RT_GROUP_ICON=1 + RT_ICON）
-//   - cmd/studio/rsrc_windows_386.syso   同上（386 构建）
+// Command genicon 生成并应用应用程序图标资源（开发期工具）。
 //
-// go build 会自动链接主包目录下的 .syso，使 exe/任务栏/窗口使用该图标
-// （vendored gio 以 LoadImage(hInst, iconID=1) 加载）。
+// 默认：绘制多尺寸图标并写出 assets/app.ico。
+// -patch <exe>：将 RT_ICON + RT_GROUP_ICON 资源直接更新进指定 exe
+// （Begin/Update/EndUpdateResource），使任务栏 / 资源管理器 / 窗口使用新图标。
 //
-// 用法：go run ./cmd/genicon
+// 用法：
+//
+//	go run ./cmd/genicon                 # 仅生成 assets/app.ico
+//	go run ./cmd/genicon -patch bin\studio.exe
 package main
 
 import (
 	"bytes"
-	"encoding/binary"
+	"flag"
 	"fmt"
 	"image"
 	"image/color"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var sizes = []int{256, 128, 64, 48, 32, 24, 16}
 
+const (
+	rtIcon      = 3
+	rtGroupIcon = 14
+	iconBaseID  = 100
+	groupResID  = 1
+	langUS      = 0x0409
+)
+
 func main() {
-	root, err := filepath.Abs(".")
-	must(err)
-	icoDir := filepath.Join(root, "assets")
-	studioDir := filepath.Join(root, "cmd", "studio")
-	must(os.MkdirAll(icoDir, 0o755))
-	must(os.MkdirAll(studioDir, 0o755))
+	patch := flag.String("patch", "", "将图标资源更新进指定 exe（构建后执行）")
+	flag.Parse()
 
 	var frames []image.Image
 	for _, s := range sizes {
 		frames = append(frames, drawIcon(s))
 	}
 
-	must(os.WriteFile(filepath.Join(icoDir, "app.ico"), buildICO(frames), 0o644))
-	syso := buildSYSO(frames)
-	must(os.WriteFile(filepath.Join(studioDir, "rsrc_windows_amd64.syso"), syso, 0o644))
-	must(os.WriteFile(filepath.Join(studioDir, "rsrc_windows_386.syso"), syso, 0o644))
+	if *patch != "" {
+		icons, group := buildResources(frames)
+		if err := patchEXE(*patch, icons, group); err != nil {
+			fmt.Fprintln(os.Stderr, "patch failed:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("patched %s with %d icon sizes\n", *patch, len(icons))
+		return
+	}
 
-	fmt.Printf("genicon: app.ico=%dB syso=%dB x2\n",
-		len(buildICO(frames)), len(syso))
+	root, err := filepath.Abs(".")
+	must(err)
+	must(os.MkdirAll(filepath.Join(root, "assets"), 0o755))
+	must(os.WriteFile(filepath.Join(root, "assets", "app.ico"), buildICO(frames), 0o644))
+	fmt.Println("genicon: wrote assets/app.ico")
 }
 
 func must(err error) {
@@ -68,20 +85,18 @@ func drawIcon(s int) image.Image {
 	cx, rx := u*128, u*62
 	topCY, botCY, ry := u*78, u*178, u*26
 
-	// 圆柱体：侧面 + 顶面椭圆 + 底部收口环。
 	fillRect(img, cx-rx, topCY, cx+rx, botCY, paletteShape)
 	fillEllipse(img, cx, topCY, rx, ry, paletteShape)
 	fillEllipse(img, cx, botCY, rx, ry, paletteShape)
 	fillRingBottom(img, cx, botCY, rx-u*8, ry-u*5, u*10, paletteBg)
 
-	// 闪电多边形。
 	bolt := [][2]float64{
-		{cx + u * 18, topCY + u * 30},
-		{cx - u * 22, botCY - u * 66},
-		{cx - u * 2, botCY - u * 70},
-		{cx - u * 10, topCY + u * 74},
-		{cx + u * 16, topCY + u * 60},
-		{cx + u * 2, topCY + u * 58},
+		{cx + u*18, topCY + u*30},
+		{cx - u*22, botCY - u*66},
+		{cx - u*2, botCY - u*70},
+		{cx - u*10, topCY + u*74},
+		{cx + u*16, topCY + u*60},
+		{cx + u*2, topCY + u*58},
 	}
 	fillPolygon(img, bolt, paletteBolt)
 	return img
@@ -126,7 +141,6 @@ func fillEllipse(img *image.RGBA, cx, cy, rx, ry float64, c color.RGBA) {
 	}
 }
 
-// fillRingBottom 只填充椭圆下半的环带（圆柱底部收口）。
 func fillRingBottom(img *image.RGBA, cx, cy, rxIn, ryIn, thick float64, c color.RGBA) {
 	rxOut, ryOut := rxIn+thick, ryIn+thick
 	y0, y1 := int(cy), int(cy+ryOut)+2
@@ -177,19 +191,117 @@ func pointInPoly(px, py float64, poly [][2]float64) bool {
 	return inside
 }
 
-// ---------- ICO 编码 ----------
+// ---------- 资源构建 ----------
 
-type icoEntry struct {
-	width, height int
-	data          []byte
-	offset        uint32
+type resBlob struct {
+	id   uint32
+	data []byte
 }
 
+type grpEntry struct {
+	width, height byte
+	colors        byte
+	planes, bpp   uint16
+	size          uint32
+	resID         uint16
+}
+
+// buildResources 产出各尺寸 RT_ICON 的 DIB 数据与 RT_GROUP_ICON 目录体。
+func buildResources(frames []image.Image) ([]resBlob, []byte) {
+	var icons []resBlob
+	var grp []grpEntry
+	for i, fr := range frames {
+		data := frameToDIB(fr)
+		id := uint32(iconBaseID + i)
+		icons = append(icons, resBlob{id: id, data: data})
+		w, h := fr.Bounds().Dx(), fr.Bounds().Dy()
+		if w == 256 {
+			w = 0
+		}
+		if h == 256 {
+			h = 0
+		}
+		grp = append(grp, grpEntry{
+			width: byte(w), height: byte(h), colors: 0,
+			planes: 1, bpp: 32, size: uint32(len(data)), resID: uint16(id),
+		})
+	}
+	group := bytes.NewBuffer(nil)
+	write16(group, 0)                  // reserved
+	write16(group, 1)                  // wType = 1 (ICON) —— 之前误写 len(grp)
+	write16(group, uint16(len(grp)))   // wCount
+	for _, e := range grp {
+		var b [14]byte
+		b[0], b[1] = e.width, e.height
+		b[2], b[3] = e.colors, 0
+		put16(b[:], 4, e.planes)
+		put16(b[:], 6, e.bpp)
+		put32(b[:], 8, e.size)
+		put16(b[:], 12, e.resID)
+		group.Write(b[:])
+	}
+	return icons, group.Bytes()
+}
+
+// ---------- EXE 资源补丁 ----------
+
+var (
+	modkernel32              = windows.NewLazySystemDLL("kernel32.dll")
+	procBeginUpdateResource  = modkernel32.NewProc("BeginUpdateResourceW")
+	procUpdateResource       = modkernel32.NewProc("UpdateResourceW")
+	procEndUpdateResource   = modkernel32.NewProc("EndUpdateResourceW")
+)
+
+// patchEXE 将图标资源更新进 exe（要求文件未被占用）。
+func patchEXE(path string, icons []resBlob, group []byte) error {
+	p16, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	h, _, callErr := procBeginUpdateResource.Call(uintptr(unsafe.Pointer(p16)), 0)
+	if h == 0 {
+		return callErr
+	}
+	fail := func(where string, callErr error) error {
+		procEndUpdateResource.Call(h, 1) // 丢弃
+		return fmt.Errorf("%s: %v", where, callErr)
+	}
+	upd := func(typ, id uint16, data []byte) error {
+		r1, _, e := procUpdateResource.Call(h,
+			uintptr(typ), uintptr(id), uintptr(langUS),
+			uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)))
+		if r1 == 0 {
+			return e
+		}
+		return nil
+	}
+	for i, ic := range icons {
+		if err := upd(rtIcon, uint16(iconBaseID+i), ic.data); err != nil {
+			return fail(fmt.Sprintf("RT_ICON %d", iconBaseID+i), err)
+		}
+	}
+	if err := upd(rtGroupIcon, uint16(groupResID), group); err != nil {
+		return fail("RT_GROUP_ICON", err)
+	}
+	r1, _, e := procEndUpdateResource.Call(h, 0)
+	if r1 == 0 {
+		return fmt.Errorf("EndUpdateResource: %v", e)
+	}
+	return nil
+}
+
+// ---------- ICO 编码 ----------
+
 func buildICO(frames []image.Image) []byte {
-	entries := make([]icoEntry, 0, len(frames))
+	type entry struct {
+		w, h   int
+		data   []byte
+		offset uint32
+	}
+	entries := make([]entry, 0, len(frames))
 	blobs := make([][]byte, 0, len(frames))
 	for _, fr := range frames {
-		entries = append(entries, icoEntry{width: fr.Bounds().Dx(), height: fr.Bounds().Dy()})
+		entries = append(entries, entry{w: fr.Bounds().Dx(), h: fr.Bounds().Dy()})
 		blobs = append(blobs, frameToDIB(fr))
 	}
 
@@ -200,16 +312,15 @@ func buildICO(frames []image.Image) []byte {
 	}
 
 	buf := bytes.NewBuffer(nil)
-	write6(buf) // ICONDIR 保留字段
-	write16(buf, uint16(len(entries)))
+	buf.Write([]byte{0, 0, 1, 0, 0, 0}) // ICONDIR
 	for i, e := range entries {
-		w, h := shortSize(e.width), shortSize(e.height)
+		w, h := shortSize(e.w), shortSize(e.h)
 		buf.WriteByte(byte(w))
 		buf.WriteByte(byte(h))
-		buf.WriteByte(0) // 调色板数
-		buf.WriteByte(0) // 保留
-		write16(buf, 1)  // planes
-		write16(buf, 32) // bpp
+		buf.WriteByte(0)
+		buf.WriteByte(0)
+		write16(buf, 1)
+		write16(buf, 32)
 		write32(buf, uint32(len(blobs[i])))
 		write32(buf, e.offset)
 	}
@@ -226,11 +337,17 @@ func shortSize(v int) int {
 	return v
 }
 
-func write6(buf *bytes.Buffer) { buf.Write([]byte{0, 0, 1, 0, 0, 0}) }
-
 func write16(buf *bytes.Buffer, v uint16) {
 	buf.WriteByte(byte(v))
 	buf.WriteByte(byte(v >> 8))
+}
+
+func put16(b []byte, off int, v uint16) {
+	b[off], b[off+1] = byte(v), byte(v>>8)
+}
+
+func put32(b []byte, off int, v uint32) {
+	b[off], b[off+1], b[off+2], b[off+3] = byte(v), byte(v>>8), byte(v>>16), byte(v>>24)
 }
 
 func write32(buf *bytes.Buffer, v uint32) {
@@ -239,22 +356,25 @@ func write32(buf *bytes.Buffer, v uint32) {
 	}
 }
 
-func put16(b []byte, off int, v uint16) { binary.LittleEndian.PutUint16(b[off:], v) }
-func put32(b []byte, off int, v uint32) { binary.LittleEndian.PutUint32(b[off:], v) }
-
-// frameToDIB 编码单帧为 BITMAPINFOHEADER + XOR(BGRA 自底向上) + AND 掩码。
+// frameToDIB 编码单帧为 BITMAPINFOHEADER(40B 完整头) + XOR(BGRA 自底向上) + AND 掩码。
 func frameToDIB(fr image.Image) []byte {
 	w, h := fr.Bounds().Dx(), fr.Bounds().Dy()
 	stride := ((w*32 + 31) / 32) * 4
 	maskStride := ((w + 31) / 32) * 4
 
 	buf := bytes.NewBuffer(nil)
-	write32(buf, 40)
-	write32(buf, uint32(w))
-	write32(buf, uint32(h*2)) // XOR+AND 双高
-	write16(buf, 1)
-	write16(buf, 32)
-	// 压缩=0、SizeImage=0 等字段为零值即可。
+	// BITMAPINFOHEADER：必须写满 40 字节，否则 DIB 非法、图标加载失败。
+	write32(buf, 40)            // biSize
+	write32(buf, uint32(w))     // biWidth
+	write32(buf, uint32(h*2))   // biHeight（XOR+AND 双高）
+	write16(buf, 1)             // biPlanes
+	write16(buf, 32)            // biBitCount
+	write32(buf, 0)             // biCompression = BI_RGB
+	write32(buf, 0)             // biSizeImage
+	write32(buf, 0)             // biXPPelsPerMeter
+	write32(buf, 0)             // biYPelsPerMeter
+	write32(buf, 0)             // biClrUsed
+	write32(buf, 0)             // biClrImportant
 
 	xor := make([]byte, stride*h)
 	and := make([]byte, maskStride*h)
@@ -276,177 +396,4 @@ func frameToDIB(fr image.Image) []byte {
 	return buf.Bytes()
 }
 
-// ---------- SYSO / COFF .rsrc ----------
-
-const (
-	rtIcon      = 3
-	rtGroupIcon = 14
-	iconBaseID  = 100
-	groupResID  = 1 // vendored gio 以 LoadImage(hInst, 1) 加载
-	rsrcRVA     = 0x1000
-	dirHdrSize  = 16
-	dirEntSize  = 8
-	dataEntSize = 16
-)
-
-type resBlob struct {
-	id   uint32
-	data []byte
-}
-
-type grpEntry struct {
-	width, height byte
-	colors        byte
-	planes, bpp   uint16
-	size          uint32
-	resID         uint16
-}
-
-type dirItem struct {
-	id  uint32
-	rva uint32
-}
-
-func buildSYSO(frames []image.Image) []byte {
-	var icons []resBlob
-	var grp []grpEntry
-	for i, fr := range frames {
-		data := frameToDIB(fr)
-		id := uint32(iconBaseID + i)
-		icons = append(icons, resBlob{id: id, data: data})
-		w, h := fr.Bounds().Dx(), fr.Bounds().Dy()
-		if w == 256 {
-			w = 0
-		}
-		if h == 256 {
-			h = 0
-		}
-		grp = append(grp, grpEntry{
-			width: byte(w), height: byte(h), colors: 0,
-			planes: 1, bpp: 32, size: uint32(len(data)), resID: uint16(id),
-		})
-	}
-
-	n := len(icons)
-	numTypes := 2 // RT_GROUP_ICON + RT_ICON
-	numLang := n + 1
-
-	offTypeDir := 0
-	offIconIDs := offTypeDir + dirHdrSize + dirEntSize*numTypes
-	offGrpID := offIconIDs + dirHdrSize + dirEntSize*n
-	offIconLangs := offGrpID + dirHdrSize + dirEntSize
-	offGrpLang := offIconLangs + (dirHdrSize + dirEntSize) * n
-	offData := offGrpLang + (dirHdrSize + dirEntSize) * numLang
-	dataStart := offData + dataEntSize*numLang
-
-	// 数据项 RVA 与数据体偏移
-	items := make([]dirItem, 0, numLang)
-	cur := dataStart
-	for _, ic := range icons {
-		items = append(items, dirItem{id: ic.id, rva: uint32(rsrcRVA + cur)})
-		cur += len(ic.data)
-	}
-	groupItem := dirItem{id: groupResID, rva: uint32(rsrcRVA + cur)}
-
-	buf := bytes.NewBuffer(nil)
-	writeDirAt := func(off int, items []dirItem) {
-		for int(buf.Len()) < off {
-			buf.WriteByte(0)
-		}
-		write16(buf, uint16(len(items))) // 名称数 0 / ID 数 N
-		for _, it := range items {
-			write32(buf, 0x80000000|it.id) // 整数 ID 标志位
-			write32(buf, it.rva)
-		}
-	}
-
-	// 类型层
-	writeDirAt(offTypeDir, []dirItem{
-		{id: rtGroupIcon, rva: uint32(rsrcRVA + offGrpID)},
-		{id: rtIcon, rva: uint32(rsrcRVA + offIconIDs)},
-	})
-	// RT_ICON 的 ID 层
-	iconIDItems := make([]dirItem, 0, n)
-	for i := range icons {
-		iconIDItems = append(iconIDItems, dirItem{
-			id:  icons[i].id,
-			rva: uint32(rsrcRVA + offIconLangs + i*(dirHdrSize+dirEntSize)),
-		})
-	}
-	writeDirAt(offIconIDs, iconIDItems)
-	// GROUP 的 ID 层
-	writeDirAt(offGrpID, []dirItem{{id: groupResID, rva: uint32(rsrcRVA + offGrpLang)}})
-	// 语言层
-	for i := range icons {
-		writeDirAt(offIconLangs+i*(dirHdrSize+dirEntSize),
-			[]dirItem{{id: 0, rva: items[i].rva}})
-	}
-	writeDirAt(offGrpLang, []dirItem{{id: 0, rva: groupItem.rva}})
-
-	// GROUP 资源体：目录头(6B) + N×GRPICONDIRENTRY(14B)
-	groupData := bytes.NewBuffer(nil)
-	write16(groupData, 0)
-	write16(groupData, uint16(len(grp)))
-	write16(groupData, uint16(len(grp)))
-	for _, e := range grp {
-		var b [14]byte
-		b[0], b[1] = e.width, e.height
-		b[2], b[3] = e.colors, 0
-		put16(b[:], 4, e.planes)
-		put16(b[:], 6, e.bpp)
-		put32(b[:], 8, e.size)
-		put16(b[:], 12, e.resID)
-		groupData.Write(b[:])
-	}
-
-	// 数据项表
-	for i := range icons {
-		write32(buf, items[i].rva)
-		write32(buf, uint32(len(icons[i].data)))
-		write32(buf, 0) // CodePage
-		write32(buf, 0) // Reserved
-	}
-	write32(buf, groupItem.rva)
-	write32(buf, uint32(groupData.Len()))
-	write32(buf, 0)
-	write32(buf, 0)
-
-	// 资源数据体
-	for _, ic := range icons {
-		buf.Write(ic.data)
-	}
-	buf.Write(groupData.Bytes())
-
-	return wrapCOFF(buf.Bytes())
-}
-
-// wrapCOFF 将 .rsrc 节封装为 COFF 对象（资源专用对象，无符号表）。
-func wrapCOFF(section []byte) []byte {
-	out := bytes.NewBuffer(nil)
-	var hdr [20]byte
-	put16(hdr[:], 0, 0x014c)  // IMAGE_FILE_MACHINE_I386（资源对象与架构无关）
-	put16(hdr[:], 2, 1)       // NumberOfSections
-	put32(hdr[:], 4, 0)       // TimeDateStamp
-	put32(hdr[:], 8, 0)       // PointerToSymbolTable
-	put32(hdr[:], 12, 0)      // NumberOfSymbols
-	put16(hdr[:], 16, 0)      // SizeOfOptionalHeader
-	put16(hdr[:], 18, 0x0104) // EXECUTABLE_IMAGE | 32BIT_MACHINE
-	out.Write(hdr[:])
-
-	var sh [40]byte
-	copy(sh[:], ".rsrc")
-	rawSize := len(section)
-	put32(sh[:], 8, 0)                       // VirtualSize
-	put32(sh[:], 12, rsrcRVA)                // VirtualAddress
-	put32(sh[:], 16, uint32((rawSize+15)&^15))
-	put32(sh[:], 20, 20)                     // PointerToRawData（紧跟 COFF 头）
-	sh[36] = 0x40                            // IMAGE_SCN_CNT_INITIALIZED_DATA
-	sh[39] = 0x40                            // IMAGE_SCN_MEM_READ
-	out.Write(sh[:])
-
-	out.Write(section)
-	if pad := (4 - rawSize%4) % 4; pad != 0 {
-		out.Write(bytes.Repeat([]byte{0}, pad))
-	}
-	return out.Bytes()
-}
+var _ = strings.TrimSpace  // strings 预留：状态文案扩展
