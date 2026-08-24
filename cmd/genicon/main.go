@@ -71,34 +71,29 @@ func must(err error) {
 // ---------- 图标绘制 ----------
 
 var (
-	paletteBg    = color.RGBA{0x2A, 0x23, 0x3F, 0xFF} // 深紫底
-	paletteShape = color.RGBA{0xEA, 0xDD, 0xFF, 0xFF} // 亮紫圆柱
-	paletteBolt  = color.RGBA{0xFF, 0xB5, 0x9B, 0xFF} // 暖橙闪电
+	paletteBg    = color.RGBA{0x67, 0x50, 0xA4, 0xFF} // 主紫底（theme.ColorPrimary 同源）
+	paletteShape = color.RGBA{0xFF, 0xFF, 0xFF, 0xFF} // 白色图形，小尺寸下最清晰
 )
 
-// drawIcon 绘制 s×s 应用图标：圆角方底 + 数据库圆柱 + 闪电（设计基准 256）。
+// drawIcon 绘制 s×s 应用图标：主紫圆角方底 + 白色数据库圆柱，
+// 与标题栏/导航的品牌视觉一致。
 func drawIcon(s int) image.Image {
 	img := image.NewRGBA(image.Rect(0, 0, s, s))
 	u := float64(s) / 256.0
-	fillRoundedRect(img, s, paletteBg, 36*u)
+	fillRoundedRect(img, s, paletteBg, 48*u)
 
-	cx, rx := u*128, u*62
-	topCY, botCY, ry := u*78, u*178, u*26
+	cx, rx := u*128, u*66
+	topCY, botCY, ry := u*84, u*172, u*28
 
+	// 数据库圆柱：侧面 + 顶面椭圆 + 底部收口环。
 	fillRect(img, cx-rx, topCY, cx+rx, botCY, paletteShape)
 	fillEllipse(img, cx, topCY, rx, ry, paletteShape)
 	fillEllipse(img, cx, botCY, rx, ry, paletteShape)
-	fillRingBottom(img, cx, botCY, rx-u*8, ry-u*5, u*10, paletteBg)
+	fillRingBottom(img, cx, botCY, rx-u*10, ry-u*6, u*12, paletteBg)
 
-	bolt := [][2]float64{
-		{cx + u*18, topCY + u*30},
-		{cx - u*22, botCY - u*66},
-		{cx - u*2, botCY - u*70},
-		{cx - u*10, topCY + u*74},
-		{cx + u*16, topCY + u*60},
-		{cx + u*2, topCY + u*58},
-	}
-	fillPolygon(img, bolt, paletteBolt)
+	// 圆柱上的两道分割线（底色细环），强化“层叠数据”识别度。
+	fillRingBottom(img, cx, topCY+(botCY-topCY)/3, rx-u*10, ry-u*6, u*10, paletteBg)
+	fillRingBottom(img, cx, topCY+(botCY-topCY)*2/3, rx-u*10, ry-u*6, u*10, paletteBg)
 	return img
 }
 
