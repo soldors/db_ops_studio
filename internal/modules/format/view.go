@@ -3,7 +3,12 @@
 package format
 
 import (
+	"fmt"
+	"io"
+	"strings"
+
 	"gioui.org/font"
+	"gioui.org/io/clipboard"
 	gio "gioui.org/layout"
 	"gioui.org/unit"
 	"gioui.org/widget"
@@ -28,6 +33,7 @@ type View struct {
 	kindIdx   int
 
 	formatBtn *components.Button
+	copyBtn   *components.Button
 	clearBtn  *components.Button
 
 	status     string
@@ -53,6 +59,8 @@ func NewView() *View {
 	}
 	v.formatBtn = components.NewButton("格式化", icons.IconCode, components.ButtonFilled)
 	v.formatBtn.OnClick = v.doFormat
+	v.copyBtn = components.NewButton("复制结果", icons.IconCopy, components.ButtonTonal)
+	v.copyBtn.OnClickContext = v.copyFormatted
 	v.clearBtn = components.NewButton("清空", icons.IconTrash, components.ButtonTonal)
 	v.clearBtn.OnClick = func() {
 		v.editor.SetText("")
@@ -96,6 +104,42 @@ func (v *View) doFormat() {
 		v.editor.SetCaret(n, n)
 	}
 	v.status = "已格式化为 " + used.Label()
+	v.statusErr = false
+	if v.invalidate != nil {
+		v.invalidate()
+	}
+}
+
+// copyFormatted 一次性完成「格式化 + 复制」：按当前所选格式在内存中格式化，
+// 结果回填编辑器并写入系统剪贴板；失败则报带行号的错误且不动原文。
+func (v *View) copyFormatted(gtx gio.Context) {
+	text := v.editor.Text()
+	if strings.TrimSpace(text) == "" {
+		v.status = "内容为空，无需复制"
+		v.statusErr = true
+		if v.invalidate != nil {
+			v.invalidate()
+		}
+		return
+	}
+	out, used, err := textformat.Format(v.kind(), text, textformat.IndentDefault)
+	if err != nil {
+		v.status = used.Label() + " 格式化失败: " + err.Error()
+		v.statusErr = true
+		if v.invalidate != nil {
+			v.invalidate()
+		}
+		return
+	}
+	gtx.Execute(clipboard.WriteCmd{
+		Type: "application/text",
+		Data: io.NopCloser(strings.NewReader(out)),
+	})
+	v.editor.SetText(out)
+	if n := len([]rune(out)); n > 0 {
+		v.editor.SetCaret(n, n)
+	}
+	v.status = fmt.Sprintf("已格式化为 %s 并复制 (%d 行)", used.Label(), strings.Count(out, "\n")+1)
 	v.statusErr = false
 	if v.invalidate != nil {
 		v.invalidate()
@@ -151,6 +195,8 @@ func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				}),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.formatBtn.Layout(gtx, th) }),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.copyBtn.Layout(gtx, th) }),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.clearBtn.Layout(gtx, th) }),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(14)}.Layout),

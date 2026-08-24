@@ -186,6 +186,11 @@ var lucidePaths = map[string][]string{
 		"M 6 6 L 18 18",
 		"M 18 6 L 6 18",
 	},
+	IconCopy: {
+		// Lucide "copy"：前后两张圆角矩形（后层被前层遮挡的复制语义）。
+		"M 10 8 L 20 8 C 21.1 8 22 8.9 22 10 L 22 18 C 22 19.1 21.1 20 20 20 L 10 20 C 8.9 20 8 19.1 8 18 L 8 10 C 8 8.9 8.9 8 10 8 Z",
+		"M 4 16 C 2.9 16 2 15.1 2 14 L 2 4 C 2 2.9 2.9 2 4 2 L 14 2 C 15.1 2 16 2.9 16 4",
+	},
 }
 
 // 图标命名常量。
@@ -193,6 +198,7 @@ const (
 	IconChevronDown    = "chevron-down"
 	IconCode           = "code"
 	IconCollapse       = "collapse"
+	IconCopy           = "copy"
 	IconExpand         = "expand"
 	IconDatabase       = "database"
 	IconExport         = "export"
