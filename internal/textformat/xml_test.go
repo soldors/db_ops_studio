@@ -118,3 +118,20 @@ func TestFormatXMLMixedContentKeepsText(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatXMLEmptyPairStaysInline(t *testing.T) {
+	in := "<root><a></a><b>1</b></root>"
+	out, err := FormatXML(in, "  ")
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	want := strings.Join([]string{
+		"<root>",
+		"  <a></a>",
+		"  <b>1</b>",
+		"</root>",
+	}, "\n")
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}

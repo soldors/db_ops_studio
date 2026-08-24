@@ -206,6 +206,15 @@ func renderXMLSegments(segs []xmlSeg, indent string) string {
 		seg := segs[i]
 		switch seg.kind {
 		case xmlSegOpen:
+			// 空元素对：<a></a> 保持单行，不展开。
+			if i+1 < len(segs) &&
+				segs[i+1].kind == xmlSegClose &&
+				xmlTagName(segs[i+1].raw) == xmlTagName(seg.raw) {
+				writeLine(depth, seg.raw+segs[i+1].raw)
+				i++
+				continue
+			}
+			// 内联：<开标签>纯文本</同名闭标签>。
 			if i+2 < len(segs) &&
 				segs[i+1].kind == xmlSegText && strings.TrimSpace(segs[i+1].raw) != "" &&
 				segs[i+2].kind == xmlSegClose &&

@@ -37,6 +37,7 @@ type View struct {
 
 	cardClicks map[string]*widget.Clickable
 	favClicks  map[string]*widget.Clickable
+	favs       config.AppSettings // 收藏状态缓存：避免每帧每卡片读盘
 	invalidate func()
 }
 
@@ -64,6 +65,8 @@ func NewView() *View {
 			v.OnGoSettings()
 		}
 	}
+	// 首帧加载一次收藏状态；此后仅在切换收藏时刷新缓存。
+	v.favs = config.LoadAppSettings()
 	return v
 }
 
@@ -126,8 +129,6 @@ func (v *View) layoutCardsArea(gtx gio.Context, th *theme.Theme) gio.Dimensions 
 		return v.layoutEmptyState(gtx, th)
 	}
 
-	favs := config.LoadAppSettings()
-
 	cols := homeColumns(gtx)
 	rows := (len(profiles) + cols - 1) / cols
 
@@ -153,7 +154,7 @@ func (v *View) layoutCardsArea(gtx gio.Context, th *theme.Theme) gio.Dimensions 
 				children = append(children, gio.Rigid(gio.Spacer{Height: unit.Dp(homeCardGap)}.Layout))
 			}
 		}
-		_ = favs // 收藏分组在 P1 扩展（置顶排序）
+		_ = v.favs // 收藏分组在 P1 扩展（置顶排序）
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children...)
 	})
 }
@@ -268,9 +269,10 @@ func (v *View) layoutConnectionCard(gtx gio.Context, th *theme.Theme, p config.C
 }
 
 // layoutFavStar 收藏切换按钮：已收藏为高亮金星色，未收藏为暗色轮廓。
+// 读取走 v.favs 缓存（每帧不读盘）；切换时写盘并刷新缓存。
 func (v *View) layoutFavStar(gtx gio.Context, th *theme.Theme, profileID string) gio.Dimensions {
 	click := v.favClick(profileID)
-	faved := config.LoadAppSettings().IsFavorite(profileID)
+	faved := v.favs.IsFavorite(profileID)
 
 	col := theme.ColorOutline
 	if faved {
@@ -281,8 +283,11 @@ func (v *View) layoutFavStar(gtx gio.Context, th *theme.Theme, profileID string)
 	}
 
 	if click.Clicked(gtx) {
-		s := config.LoadAppSettings().ToggleFavorite(profileID)
-		_ = config.SaveAppSettings(s)
+		v.favs = v.favs.ToggleFavorite(profileID)
+		if err := config.SaveAppSettings(v.favs); err != nil {
+			// 写盘失败时回读真实状态，避免界面与配置不一致。
+			v.favs = config.LoadAppSettings()
+		}
 		if v.invalidate != nil {
 			v.invalidate()
 		}
