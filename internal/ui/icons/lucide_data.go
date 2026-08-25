@@ -7,6 +7,9 @@ var lucidePaths = map[string][]string{
 	IconChevronDown: {
 		"M 6 9 L 12 15 L 18 9",
 	},
+	IconChevronRight: {
+		"M 9 6 L 15 12 L 9 18",
+	},
 	IconCode: {
 		// Lucide "code"：< / > 斜括号对。
 		"M 16 18 L 22 12 L 16 6",
@@ -196,6 +199,7 @@ var lucidePaths = map[string][]string{
 // 图标命名常量。
 const (
 	IconChevronDown    = "chevron-down"
+	IconChevronRight   = "chevron-right"
 	IconCode           = "code"
 	IconCollapse       = "collapse"
 	IconCopy           = "copy"

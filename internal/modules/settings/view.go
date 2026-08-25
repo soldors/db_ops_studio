@@ -89,9 +89,20 @@ type View struct {
 	BaseURL  components.TextField
 	Token    components.TextField
 
-	confirmOnExit widget.Bool
-	themeOptions  []themeOption
-	invalidate    func()
+	settings           config.AppSettings
+	settingsNav        settingsNodeState
+	settingsDetailList widget.List
+	accentChoiceList   widget.List
+	uiScale            widget.Float
+	editorFontSize     widget.Float
+	densitySelect      *components.SelectBox
+	fontSelect         *components.SelectBox
+	accentOptions      []accentChoice
+	confirmOnExit      widget.Bool
+	editorAutoIndent   widget.Bool
+	editorWordWrap     widget.Bool
+	themeOptions       []themeOption
+	invalidate         func()
 }
 
 // NewView 创建设置中心视图，并从 %APPDATA%\DBOpsStudio2026\app_config.enc 加载数据。
@@ -129,7 +140,13 @@ func NewView() *View {
 
 	v.Password.Editor.Mask = '●'
 	v.Token.Editor.Mask = '●'
-	v.confirmOnExit.Value = config.LoadAppSettings().ConfirmOnExit
+	v.settings = config.LoadAppSettings().WithDefaults()
+	v.confirmOnExit.Value = v.settings.ConfirmOnExit
+	v.settingsNav.init()
+	v.settingsDetailList.Axis = gio.Vertical
+	v.accentChoiceList.Axis = gio.Horizontal
+	v.uiScale.Value = sliderValue(v.settings.UIScale, settingsUIScaleMin, settingsUIScaleMax)
+	v.editorFontSize.Value = sliderValue(v.settings.EditorFontSize, settingsEditorSizeMin, settingsEditorSizeMax)
 
 	v.initStore()
 
@@ -151,6 +168,13 @@ func NewView() *View {
 		{mode: theme.ModeLight, label: "浅色主题", hint: "MD3 Light · 明亮环境", icon: icons.IconSun},
 		{mode: theme.ModeDark, label: "深色主题", hint: "MD3 Dark · 默认配色", icon: icons.IconMoon},
 	}
+	v.densitySelect = components.NewSelectBox([]string{"舒适", "紧凑", "宽松"}, "")
+	v.fontSelect = components.NewSelectBox([]string{"Consolas", "JetBrains Mono", "Cascadia Mono", "Courier New"}, "")
+	v.densitySelect.Selected = densityIndex(v.settings.Density)
+	v.fontSelect.Selected = fontIndex(v.settings.EditorFont)
+	v.accentOptions = newAccentOptions()
+
+	v.applyRuntimeSettings()
 
 	v.switchCategory(CategoryDB)
 	return v
@@ -181,15 +205,14 @@ func (v *View) applyTheme(m theme.Mode) {
 	if theme.CurrentMode() == m {
 		return
 	}
-	theme.SetMode(m)
-	s := config.LoadAppSettings()
-	s.Theme = config.ThemeDark
+	v.settings.Theme = config.ThemeDark
 	label := "深色主题"
 	if m == theme.ModeLight {
-		s.Theme = config.ThemeLight
+		v.settings.Theme = config.ThemeLight
 		label = "浅色主题"
 	}
-	if err := config.SaveAppSettings(s); err != nil {
+	v.applyRuntimeSettings()
+	if err := v.saveSettings(); err != nil {
 		v.setStatus("已切换至" + label + "，但保存偏好失败: " + err.Error())
 	} else {
 		v.setStatus("已切换至" + label + "，偏好已保存")
@@ -483,65 +506,21 @@ func (v *View) layoutGlobalSettings(gtx gio.Context, th *theme.Theme) gio.Dimens
 	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Inset{Left: unit.Dp(16), Right: unit.Dp(16), Top: unit.Dp(16), Bottom: unit.Dp(16)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSettingsHeader(gtx, th) }),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					lbl := material.Body1(th.Theme, "外观 (Appearance)")
-					lbl.Color = theme.ColorPrimary
-					lbl.TextSize = unit.Sp(14)
-					lbl.Font.Weight = font.SemiBold
-					return lbl.Layout(gtx)
-				}),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					lbl := material.Body1(th.Theme, "选择界面配色主题。切换立即生效，并自动保存到本地偏好（app_settings.json）。")
-					lbl.Color = theme.ColorOnSurfaceVariant
-					lbl.TextSize = unit.Sp(11)
-					return lbl.Layout(gtx)
-				}),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					// 限制主题卡片最大宽度，避免超宽窗口下被拉伸得过长。
-					cardW := gtx.Dp(240)
 					return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							gtx.Constraints.Min.X = cardW
-							if gtx.Constraints.Max.X > cardW {
-								gtx.Constraints.Max.X = cardW
-							}
-							return v.layoutThemeCard(gtx, th, 0)
+							gtx.Constraints.Min.X = gtx.Dp(settingsSectionWidthMin)
+							return v.layoutSettingsTree(gtx, th)
 						}),
 						gio.Rigid(gio.Spacer{Width: unit.Dp(12)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							gtx.Constraints.Min.X = cardW
-							if gtx.Constraints.Max.X > cardW {
-								gtx.Constraints.Max.X = cardW
-							}
-							if len(v.themeOptions) < 2 {
-								return gio.Dimensions{}
-							}
-							return v.layoutThemeCard(gtx, th, 1)
+						gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+							return v.layoutSettingsDetail(gtx, th)
 						}),
 					)
 				}),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					lbl := material.Body1(th.Theme, "通用 (General)")
-					lbl.Color = theme.ColorPrimary
-					lbl.TextSize = unit.Sp(14)
-					lbl.Font.Weight = font.SemiBold
-					return lbl.Layout(gtx)
-				}),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					lbl := material.Body1(th.Theme, "退出程序前显示确认弹窗，默认关闭。")
-					lbl.Color = theme.ColorOnSurfaceVariant
-					lbl.TextSize = unit.Sp(11)
-					return lbl.Layout(gtx)
-				}),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					return v.layoutConfirmOnExit(gtx, th)
-				}),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutStatus(gtx, th) }),
 			)
 		})
@@ -574,9 +553,8 @@ func (v *View) layoutConfirmOnExit(gtx gio.Context, th *theme.Theme) gio.Dimensi
 		}),
 	)
 	if before != v.confirmOnExit.Value {
-		s := config.LoadAppSettings()
-		s.ConfirmOnExit = v.confirmOnExit.Value
-		if err := config.SaveAppSettings(s); err != nil {
+		v.settings.ConfirmOnExit = v.confirmOnExit.Value
+		if err := v.saveSettings(); err != nil {
 			v.setStatus("退出确认已修改，但保存偏好失败: " + err.Error())
 		} else if v.confirmOnExit.Value {
 			v.setStatus("退出确认已开启，偏好已保存")
