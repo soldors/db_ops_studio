@@ -89,20 +89,20 @@ type View struct {
 	BaseURL  components.TextField
 	Token    components.TextField
 
-	settings           config.AppSettings
-	settingsNav        settingsNodeState
-	settingsDetailList widget.List
-	accentChoiceList   widget.List
-	uiScale            widget.Float
-	editorFontSize     widget.Float
-	densitySelect      *components.SelectBox
-	fontSelect         *components.SelectBox
-	accentOptions      []accentChoice
-	confirmOnExit      widget.Bool
-	editorAutoIndent   widget.Bool
-	editorWordWrap     widget.Bool
-	themeOptions       []themeOption
-	invalidate         func()
+	settings            config.AppSettings
+	settingsNav         settingsNodeState
+	settingsDetailList  widget.List
+	settingsDetailHList widget.List
+	uiScale             widget.Float
+	editorFontSize      widget.Float
+	densitySelect       *components.SelectBox
+	fontSelect          *components.SelectBox
+	accentOptions       []accentChoice
+	confirmOnExit       widget.Bool
+	editorAutoIndent    widget.Bool
+	editorWordWrap      widget.Bool
+	themeOptions        []themeOption
+	invalidate          func()
 }
 
 // NewView 创建设置中心视图，并从 %APPDATA%\DBOpsStudio2026\app_config.enc 加载数据。
@@ -144,7 +144,7 @@ func NewView() *View {
 	v.confirmOnExit.Value = v.settings.ConfirmOnExit
 	v.settingsNav.init()
 	v.settingsDetailList.Axis = gio.Vertical
-	v.accentChoiceList.Axis = gio.Horizontal
+	v.settingsDetailHList.Axis = gio.Horizontal
 	v.uiScale.Value = sliderValue(v.settings.UIScale, settingsUIScaleMin, settingsUIScaleMax)
 	v.editorFontSize.Value = sliderValue(v.settings.EditorFontSize, settingsEditorSizeMin, settingsEditorSizeMax)
 

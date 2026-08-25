@@ -304,6 +304,7 @@ func (v *View) persistSettings(okMsg, failPrefix string) {
 
 func (v *View) selectSettingsNode(id settingsNodeID) {
 	if v.settingsNav.selected != id {
+		v.settingsDetailHList.ScrollTo(0)
 		v.settingsDetailList.ScrollTo(0)
 	}
 	v.settingsNav.setSelected(id)
@@ -487,15 +488,23 @@ func (v *View) layoutTreeLeaf(gtx gio.Context, th *theme.Theme, id settingsNodeI
 func (v *View) layoutSettingsDetail(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return components.Background(gtx, theme.ColorSurfaceContainer, func(gtx gio.Context) gio.Dimensions {
 		return gio.Inset{Left: unit.Dp(16), Right: unit.Dp(16), Top: unit.Dp(16), Bottom: unit.Dp(16)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					return v.layoutSettingsBreadcrumb(gtx, th)
-				}),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
-				gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-					return v.layoutSettingsDetailScroll(gtx, th)
-				}),
-			)
+			v.settingsDetailHList.Axis = gio.Horizontal
+			hScroll := material.List(th.Theme, &v.settingsDetailHList)
+			hScroll.AnchorStrategy = material.Occupy
+			hScroll.Track.Color = theme.ColorSurfaceContainerHigh
+			hScroll.Indicator.Color = theme.ColorPrimary
+			hScroll.Indicator.HoverColor = theme.ColorOnPrimaryContainer
+			return hScroll.Layout(gtx, 1, func(gtx gio.Context, index int) gio.Dimensions {
+				return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						return v.layoutSettingsBreadcrumb(gtx, th)
+					}),
+					gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+					gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+						return v.layoutSettingsDetailScroll(gtx, th)
+					}),
+				)
+			})
 		})
 	})
 }
@@ -671,23 +680,21 @@ func (v *View) layoutAccentChoices(gtx gio.Context, th *theme.Theme) gio.Dimensi
 	if len(v.accentOptions) == 0 {
 		return gio.Dimensions{}
 	}
-	v.accentChoiceList.Axis = gio.Horizontal
-	listStyle := material.List(th.Theme, &v.accentChoiceList)
-	listStyle.AnchorStrategy = material.Occupy
-	listStyle.Track.Color = theme.ColorSurfaceContainerHigh
-	listStyle.Indicator.Color = theme.ColorPrimary
-	listStyle.Indicator.HoverColor = theme.ColorOnPrimaryContainer
-	return listStyle.Layout(gtx, len(v.accentOptions), func(gtx gio.Context, index int) gio.Dimensions {
-		if index < 0 || index >= len(v.accentOptions) {
-			return gio.Dimensions{}
+	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx, v.accentChoiceChildren(gtx, th)...)
+}
+
+func (v *View) accentChoiceChildren(gtx gio.Context, th *theme.Theme) []gio.FlexChild {
+	children := make([]gio.FlexChild, 0, len(v.accentOptions)*2)
+	for i := range v.accentOptions {
+		idx := i
+		children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutAccentChoice(gtx, th, idx)
+		}))
+		if i != len(v.accentOptions)-1 {
+			children = append(children, gio.Rigid(gio.Spacer{Width: unit.Dp(10)}.Layout))
 		}
-		if index == len(v.accentOptions)-1 {
-			return v.layoutAccentChoice(gtx, th, index)
-		}
-		return gio.Inset{Right: unit.Dp(10)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return v.layoutAccentChoice(gtx, th, index)
-		})
-	})
+	}
+	return children
 }
 
 func (v *View) layoutAccentChoice(gtx gio.Context, th *theme.Theme, idx int) gio.Dimensions {
