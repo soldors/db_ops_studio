@@ -22,6 +22,7 @@ const (
 	settingsEditorSizeMin   = float32(10)
 	settingsEditorSizeMax   = float32(18)
 	settingsSectionWidthMin = 220
+	settingsDetailSelectWidth = 220
 )
 
 type settingsNodeID uint8

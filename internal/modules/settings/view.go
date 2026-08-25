@@ -169,7 +169,9 @@ func NewView() *View {
 		{mode: theme.ModeDark, label: "深色主题", hint: "MD3 Dark · 默认配色", icon: icons.IconMoon},
 	}
 	v.densitySelect = components.NewSelectBox([]string{"舒适", "紧凑", "宽松"}, "")
+	v.densitySelect.Width = unit.Dp(settingsDetailSelectWidth)
 	v.fontSelect = components.NewSelectBox([]string{"Consolas", "JetBrains Mono", "Cascadia Mono", "Courier New"}, "")
+	v.fontSelect.Width = unit.Dp(settingsDetailSelectWidth)
 	v.densitySelect.Selected = densityIndex(v.settings.Density)
 	v.fontSelect.Selected = fontIndex(v.settings.EditorFont)
 	v.accentOptions = newAccentOptions()
