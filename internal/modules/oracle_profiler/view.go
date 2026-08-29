@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,16 +29,20 @@ import (
 
 const maxEvents = 10000
 
+// View Oracle 跟踪：双模式。
+// 方案 B（默认）：本机 TNS 代理捕获——不依赖任何服务端权限，HIS6 的
+// tnsnames 指向本机代理，按进程名归因（如 HIS6.exe）。
+// 方案 A：服务端轮询——需要目录权限，引擎自动在 GV$/V$ 之间降级。
 type View struct {
 	Instance   *components.SelectBox
+	Mode       *components.SelectBox
 	Start      *components.Button
 	Pause      *components.Button
 	Clear      *components.Button
-	Refresh    *components.Button
-	Trace10046 *components.Button
-	Kill       *components.Button
 	Export     *components.Button
 	Search     *components.TextField
+	Target     *components.TextField
+	Port       *components.TextField
 	LocalOnly  widget.Bool
 	AutoScroll widget.Bool
 
@@ -45,57 +51,110 @@ type View struct {
 	rowToEvent   []int
 	selected     int
 	detailTab    int
-	detailTabs   [5]widget.Clickable
+	detailTabs   [2]widget.Clickable
 	detailCopy   *components.Button
 	exportOpen   bool
 	exportClicks [3]widget.Clickable
 
+	proxy           *TNSProxy
+	sniff           *Sniffer
 	engine          *Engine
 	ctx             context.Context
 	cancel          context.CancelFunc
+	evtCh           chan TraceEvent
 	rowsCh          chan []SessionRow
 	statusCh        chan string
 	pending         []TraceEvent
 	mu              sync.Mutex
 	invalidate      func()
 	paused          bool
-	autoInitialized bool
 	seq             int64
-	previous        map[SessionKey]SessionRow
 	status          string
-	planText        string
-	planSQLID       string
-	planLoading     bool
-	traceEnabled    bool
+	autoInitialized bool
+	previous        map[SessionKey]SessionRow
 	lastVisibleRows int
 	lastEventRows   int
+	lastMode        bool
+	lastFilterKey   string
+
+	// 本机别名缓存：localMachineAliases 涉及 DNS 解析与网卡枚举，
+	// 不能在每帧 filter() 里重复执行（网络异常时会拖住 UI 帧）。
+	localAliases   []string
+	localAliasHost string
+	localAliasAt   time.Time
 }
 
-// StatusText 底部状态栏实时状态（跟踪/暂停与绑定资产）。
+// setModeUI 按当前模式重置按钮标签与状态文字。
+func (v *View) setModeUI() {
+	switch {
+	case v.sniffMode():
+		if v.sniff == nil {
+			v.Start.Label, v.Start.Icon = "开始嗅探", icons.IconPlay
+		}
+		v.status = "就绪 | 网络嗅探未启动（需管理员）"
+	case v.proxyMode():
+		if v.proxy == nil {
+			v.Start.Label, v.Start.Icon = "启动代理", icons.IconPlay
+		}
+		v.status = "就绪 | 代理未启动"
+	default:
+		if v.engine == nil {
+			v.Start.Label, v.Start.Icon = "开始跟踪", icons.IconPlay
+		}
+		v.status = "就绪 | 轮询未启动"
+	}
+}
+
+// 捕获模式下拉项。
+const (
+	modeProxy = "TNS 代理捕获（无需权限）"
+	modePoll  = "服务端轮询（需目录权限）"
+	modeSniff = "网络嗅探（需管理员）"
+)
+
+const defaultSniffPort = 1521
+
+// proxyMode 报告当前是否为代理捕获模式。
+func (v *View) proxyMode() bool { return v.Mode.Current() == modeProxy }
+
+// sniffMode 报告当前是否为网络嗅探模式。
+func (v *View) sniffMode() bool { return v.Mode.Current() == modeSniff }
+
+// StatusText 底部状态栏实时状态。
 func (v *View) StatusText() string {
+	if v.sniff != nil {
+		ipPkts, tcpSeg, portSeg, bytes := v.sniff.Stats()
+		return fmt.Sprintf("Oracle | 网络嗅探中 | IP包 %d | TCP段 %d | 命中端口段 %d | 重组 %.0f KB",
+			ipPkts, tcpSeg, portSeg, float64(bytes)/1024)
+	}
 	if strings.TrimSpace(v.status) != "" {
 		return "Oracle | " + v.status
 	}
-	return "Oracle | 就绪 | 会话未跟踪"
+	if v.proxy != nil {
+		_, bytesFwd, dataPkts, candRuns := v.proxy.Stats()
+		return fmt.Sprintf("Oracle | 代理监听中 | 连接 %d | 转发 %.1f KB | DATA包 %d | 候选 %d | 捕获 %d",
+			v.proxy.Connections(), float64(bytesFwd)/1024, dataPkts, candRuns, v.proxy.Captured())
+	}
+	return "Oracle | 就绪 | 代理未启动"
 }
 
 func NewView() *View {
 	v := &View{
-		Instance:   components.NewSelectBox(nil, icons.IconDatabase),
-		Start:      components.NewButton("开始跟踪", icons.IconPlay, components.ButtonFilled),
-		Pause:      components.NewButton("暂停", icons.IconPause, components.ButtonTonal),
-		Clear:      components.NewButton("清空", icons.IconTrash, components.ButtonTonal),
-		Refresh:    components.NewButton("刷新", icons.IconRefresh, components.ButtonTonal),
-		Trace10046: components.NewButton("开启 Trace", icons.IconZap, components.ButtonTonal),
-		Kill:       components.NewButton("Kill Session", icons.IconSlash, components.ButtonTonal),
-		Export:     components.NewButton("导出", icons.IconExport, components.ButtonTonal),
-		Search:     &components.TextField{Placeholder: "搜索 SQL / SID / 用户 / 等待事件", PrefixIcon: icons.IconSearch, Width: unit.Dp(245)},
-		rowsCh:     make(chan []SessionRow, 2), statusCh: make(chan string, 8), selected: -1, status: "就绪 | Oracle 跟踪未启动",
-		previous: make(map[SessionKey]SessionRow), planText: "选择会话后加载执行计划",
+		Instance: components.NewSelectBox(nil, icons.IconDatabase),
+		Mode:     components.NewSelectBox(nil, icons.IconSearch),
+		Start:    components.NewButton("启动代理", icons.IconPlay, components.ButtonFilled),
+		Pause:    components.NewButton("暂停", icons.IconPause, components.ButtonTonal),
+		Clear:    components.NewButton("清空", icons.IconTrash, components.ButtonTonal),
+		Export:   components.NewButton("导出", icons.IconExport, components.ButtonTonal),
+		Search:   &components.TextField{Placeholder: "搜索 SQL / 程序 / 服务名", PrefixIcon: icons.IconSearch, Width: unit.Dp(215)},
+		Target:   &components.TextField{Placeholder: "目标主机:端口", Width: unit.Dp(170)},
+		Port:     &components.TextField{Placeholder: "1521", Width: unit.Dp(84)},
+		evtCh:    make(chan TraceEvent, 256), rowsCh: make(chan []SessionRow, 2),
+		statusCh: make(chan string, 8), selected: -1,
+		status:   "就绪 | 代理未启动",
+		previous: make(map[SessionKey]SessionRow),
 	}
-	// Oracle environments are commonly remote. Default to all sessions so a
-	// remote application is not accidentally hidden by the local-host filter.
-	v.LocalOnly.Value = true
+	v.Mode.Options = []string{modeProxy, modePoll, modeSniff}
 	v.AutoScroll.Value = true
 	v.Grid = components.NewDataGrid(oracleColumns(), nil)
 	v.Instance.Highlight = true
@@ -106,6 +165,22 @@ func NewView() *View {
 		}
 	}
 	v.Start.OnClick = func() {
+		if v.sniffMode() {
+			if v.sniff != nil {
+				v.stopSniff()
+			} else {
+				v.startSniff()
+			}
+			return
+		}
+		if v.proxyMode() {
+			if v.proxy != nil {
+				v.stopProxy()
+			} else {
+				v.startProxy()
+			}
+			return
+		}
 		if v.engine != nil {
 			v.stopCapture()
 		} else {
@@ -116,10 +191,14 @@ func NewView() *View {
 		v.paused = !v.paused
 		if v.paused {
 			v.Pause.Label = "继续"
-			v.status = "已暂停 | 后台仍采集"
+			if v.proxyMode() {
+				v.status = "已暂停 | 代理仍捕获"
+			} else {
+				v.status = "已暂停 | 后台仍采集"
+			}
 		} else {
 			v.Pause.Label = "暂停"
-			v.status = "跟踪中"
+			v.status = "捕获中"
 		}
 	}
 	v.Clear.OnClick = func() {
@@ -131,9 +210,6 @@ func NewView() *View {
 		v.Grid.ScrollTo(0)
 		v.status = "已清空"
 	}
-	v.Refresh.OnClick = func() { v.refreshOnce() }
-	v.Trace10046.OnClick = func() { v.toggleTrace() }
-	v.Kill.OnClick = func() { v.killSelected() }
 	v.Export.OnClick = func() { v.exportOpen = !v.exportOpen }
 	v.detailCopy.OnClickContext = func(gtx gio.Context) {
 		if ev := v.selectedEvent(); ev != nil {
@@ -145,7 +221,15 @@ func NewView() *View {
 }
 
 func oracleColumns() []components.Column {
-	return []components.Column{{Title: "时间", Width: unit.Dp(78)}, {Title: "事件", Width: unit.Dp(118)}, {Title: "状态", Width: unit.Dp(80)}, {Title: "耗时(ms)", Width: unit.Dp(84)}, {Title: "SID,SERIAL#", Width: unit.Dp(104)}, {Title: "SQL_ID", Width: unit.Dp(100)}, {Title: "用户名", Width: unit.Dp(100)}, {Title: "等待事件", Width: unit.Dp(190)}, {Title: "程序", Width: unit.Dp(150)}, {Title: "SQL 摘要", Flex: 1}}
+	return []components.Column{
+		{Title: "时间", Width: unit.Dp(78)},
+		{Title: "事件", Width: unit.Dp(64)},
+		{Title: "程序", Width: unit.Dp(140)},
+		{Title: "服务", Width: unit.Dp(110)},
+		{Title: "SQL_ID", Width: unit.Dp(96)},
+		{Title: "耗时(ms)", Width: unit.Dp(74)},
+		{Title: "SQL 摘要", Flex: 1},
+	}
 }
 
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
@@ -172,7 +256,14 @@ func (v *View) syncProfiles() {
 
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.syncProfiles()
+	// 模式切换时重置启动按钮状态，避免代理/轮询标签残留。
+	if v.lastMode != v.proxyMode() {
+		v.lastMode = v.proxyMode()
+		v.setModeUI()
+	}
+	v.drainEvents()
 	v.drainRows()
+	v.flushPending()
 	for {
 		select {
 		case status := <-v.statusCh:
@@ -185,9 +276,6 @@ statusDrained:
 	for i := range v.detailTabs {
 		if v.detailTabs[i].Clicked(gtx) {
 			v.detailTab = i
-			if i == 4 {
-				v.loadPlan()
-			}
 			gtx.Execute(op.InvalidateCmd{})
 		}
 	}
@@ -204,14 +292,55 @@ func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					v.Instance.Width = unit.Dp(245)
+					if v.proxyMode() {
+						return gio.Dimensions{}
+					}
+					v.Instance.Width = unit.Dp(190)
 					return v.Instance.Layout(gtx, th)
 				}),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout), gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Start.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout), gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Pause.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout), gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Refresh.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout), gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Trace10046.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout), gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Kill.Layout(gtx, th) }),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					v.Mode.Width = unit.Dp(190)
+					return v.Mode.Layout(gtx, th)
+				}),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					if !v.proxyMode() {
+						return gio.Dimensions{}
+					}
+					lbl := material.Body1(th.Theme, "转发目标")
+					lbl.Color, lbl.TextSize = theme.ColorOnSurfaceVariant, unit.Sp(10.5)
+					return lbl.Layout(gtx)
+				}),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					if v.proxyMode() {
+						return v.Target.Layout(gtx, th)
+					}
+					return gio.Dimensions{}
+				}),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					if !v.proxyMode() && !v.sniffMode() {
+						return gio.Dimensions{}
+					}
+					lbl := material.Body1(th.Theme, "监听端口")
+					lbl.Color, lbl.TextSize = theme.ColorOnSurfaceVariant, unit.Sp(10.5)
+					return lbl.Layout(gtx)
+				}),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					if !v.proxyMode() && !v.sniffMode() {
+						return gio.Dimensions{}
+					}
+					return v.Port.Layout(gtx, th)
+				}),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Start.Layout(gtx, th) }),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Pause.Layout(gtx, th) }),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Clear.Layout(gtx, th) }),
 			)
 		}),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -219,9 +348,12 @@ func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Search.Layout(gtx, th) }),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					cb := material.CheckBox(th.Theme, &v.LocalOnly, "本机")
-					cb.Color, cb.TextSize = theme.ColorOnSurfaceVariant, unit.Sp(10.5)
-					return cb.Layout(gtx)
+					if !v.proxyMode() && !v.sniffMode() {
+						cb := material.CheckBox(th.Theme, &v.LocalOnly, "本机")
+						cb.Color, cb.TextSize = theme.ColorOnSurfaceVariant, unit.Sp(10.5)
+						return cb.Layout(gtx)
+					}
+					return gio.Dimensions{}
 				}),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(3)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -292,13 +424,16 @@ func (v *View) layoutDetail(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 }
 
 func (v *View) layoutDetailTabs(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	labels := [5]string{"完整 SQL", "执行指标", "等待与阻塞", "会话上下文", "执行计划"}
+	labels := [2]string{"完整 SQL", "连接信息"}
 	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			children := make([]gio.FlexChild, 0, len(labels))
 			for i, label := range labels {
 				idx := i
-				children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.detailTabChild(gtx, th, idx, label) }))
+				// 循环变量必须逐迭代复制：go.mod 锁定 go 1.20 语言语义，
+				// 闭包共享同一个 label，Flex 布局执行时全部读到最后一个值。
+				name := label
+				children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.detailTabChild(gtx, th, idx, name) }))
 			}
 			return gio.Flex{Axis: gio.Horizontal}.Layout(gtx, children...)
 		}),
@@ -326,15 +461,12 @@ func (v *View) layoutDetailBody(gtx gio.Context, th *theme.Theme) gio.Dimensions
 	ev := v.selectedEvent()
 	if ev == nil {
 		return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			lbl := material.Body1(th.Theme, "选择一条会话事件查看详情")
+			lbl := material.Body1(th.Theme, "选择一条捕获记录查看详情")
 			lbl.Color = theme.ColorOutline
 			return lbl.Layout(gtx)
 		})
 	}
 	text := v.detailText(*ev)
-	if v.detailTab == 4 {
-		text = v.planText
-	}
 	return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 		lbl := material.Body1(th.Theme, text)
 		lbl.Color, lbl.TextSize, lbl.MaxLines = theme.ColorOnSurfaceVariant, unit.Sp(11.5), 12
@@ -344,16 +476,14 @@ func (v *View) layoutDetailBody(gtx gio.Context, th *theme.Theme) gio.Dimensions
 }
 
 func (v *View) detailText(ev TraceEvent) string {
-	switch v.detailTab {
-	case 1:
-		return fmt.Sprintf("SQL_ID: %s\nChild: %d\n耗时: %.1f ms\nCPU: %.1f ms\n逻辑读: %d\n物理读: %d\n处理行数: %d\nPlan Hash: %d", ev.SQLID, ev.ChildNumber, ev.DurationMS, ev.CPUMS, ev.Reads, ev.DiskReads, ev.Rows, ev.PlanHash)
-	case 2:
-		return fmt.Sprintf("状态: %s\n等待事件: %s\n等待类别: %s\n阻塞 SID: %d\n实例: %d", ev.Status, ev.WaitEvent, ev.WaitClass, ev.BlockingSID, ev.InstID)
-	case 3:
-		return fmt.Sprintf("SID: %d\nSERIAL#: %d\n实例: %d\n用户名: %s\n机器: %s\n程序: %s\n模块: %s\n动作: %s\n服务: %s", ev.SID, ev.Serial, ev.InstID, ev.Username, ev.Machine, ev.Program, ev.Module, ev.Action, ev.Service)
-	default:
+	if v.detailTab == 1 {
+		return fmt.Sprintf("客户端程序: %s\n客户端地址: %s\n数据库服务: %s\nSQL_ID: %s\n捕获时间: %s\n目标: %s\nBind参数: %s",
+			ev.Program, ev.Machine, ev.Service, ev.SQLID, ev.Timestamp.Format("15:04:05"), ev.Message, firstNonEmpty(ev.Parameters, "无绑定参数"))
+	}
+	if ev.Parameters == "" {
 		return ev.SQLText
 	}
+	return ev.SQLText + "\n\nBind参数: " + ev.Parameters
 }
 
 func (v *View) selectedEvent() *TraceEvent {
@@ -365,18 +495,38 @@ func (v *View) selectedEvent() *TraceEvent {
 
 func (v *View) filter() FilterState {
 	host, _ := os.Hostname()
-	return FilterState{Search: v.Search.Editor.Text(), LocalOnly: v.LocalOnly.Value, LocalMachine: host, LocalMachines: localMachineAliases(host)}
+	f := FilterState{Search: v.Search.Editor.Text(), LocalOnly: v.LocalOnly.Value && !v.proxyMode(), LocalMachine: host, LocalMachines: v.cachedLocalAliases(host)}
+	// 代理捕获的事件 Machine 固定为 127.0.0.1（本机回环），纳入本机别名表。
+	f.LocalMachines = append(f.LocalMachines, "127.0.0.1", "::1")
+	return f
+}
+
+// cachedLocalAliases 以主机名为键缓存本机别名表，60 秒刷新一次，
+// 避免 filter() 每帧触发 DNS 解析与网卡枚举。
+func (v *View) cachedLocalAliases(host string) []string {
+	if host == v.localAliasHost && len(v.localAliases) > 0 && time.Since(v.localAliasAt) < time.Minute {
+		return v.localAliases
+	}
+	v.localAliasHost = host
+	v.localAliasAt = time.Now()
+	v.localAliases = localMachineAliases(host)
+	return v.localAliases
 }
 
 func (v *View) refreshRows() {
 	f := v.filter()
+	filterKey := fmt.Sprintf("%t|%s", f.LocalOnly, strings.TrimSpace(f.Search))
+	filterChanged := filterKey != v.lastFilterKey
+	if filterChanged {
+		v.lastFilterKey = filterKey
+	}
 	v.rowToEvent = v.rowToEvent[:0]
 	rows := make([]components.Row, 0, len(v.Events))
 	for i, ev := range v.Events {
 		if !f.Match(ev) {
 			continue
 		}
-		status, kind := eventStatus(ev)
+		_, kind := eventStatus(ev)
 		badge := components.BadgeInfo
 		if kind == "success" {
 			badge = components.BadgeSuccess
@@ -387,29 +537,41 @@ func (v *View) refreshRows() {
 		if kind == "error" {
 			badge = components.BadgeError
 		}
-		cells := []string{ev.Timestamp.Format("15:04:05"), ev.EventClass, status, fmt.Sprintf("%.1f", ev.DurationMS), fmt.Sprintf("%d,%d", ev.SID, ev.Serial), ev.SQLID, ev.Username, ev.WaitEvent, ev.Program, strings.ReplaceAll(ev.SQLText, "\n", " ")}
-		rows = append(rows, components.Row{Cells: cells, BadgeKind: []components.BadgeKind{0, 0, badge}, Selected: i == v.selected})
+		cells := []string{ev.Timestamp.Format("15:04:05"), ev.EventClass, ev.Program, ev.Service, ev.SQLID, fmt.Sprintf("%.1f", ev.DurationMS), strings.ReplaceAll(ev.SQLText, "\n", " ")}
+		rows = append(rows, components.Row{Cells: cells, BadgeKind: []components.BadgeKind{0, badge}, Selected: i == v.selected})
 		v.rowToEvent = append(v.rowToEvent, i)
 	}
 	v.Grid.Rows = rows
+	// 筛选结果必须从第一条开始显示，不能继承捕获时的底部滚动位置。
+	// 实时新增记录的自动滚屏逻辑仍由 flushPending 单独控制。
+	if filterChanged {
+		v.Grid.ScrollTo(0)
+	}
 	if len(rows) != v.lastVisibleRows || len(v.Events) != v.lastEventRows {
-		diagnostics.Oraclef("ui.rows_refresh events=%d visible=%d local_only=%t", len(v.Events), len(rows), v.LocalOnly.Value)
+		diagnostics.Oraclef("ui.rows_refresh events=%d visible=%d captured=%d", len(v.Events), len(rows), v.proxyCaptured())
 		v.lastVisibleRows, v.lastEventRows = len(rows), len(v.Events)
 	}
 }
+func (v *View) proxyCaptured() int64 {
+	if v.proxy != nil {
+		return v.proxy.Captured()
+	}
+	return 0
+}
 
+// drainRows 消费服务端轮询（方案 A）的会话快照并差分出事件。
 func (v *View) drainRows() {
 	for {
 		select {
 		case rows := <-v.rowsCh:
 			v.acceptSnapshot(rows)
 		default:
-			v.refreshRows()
 			return
 		}
 	}
 }
 
+// acceptSnapshot 差分相邻两次轮询快照，仅把新增/变化落成事件。
 func (v *View) acceptSnapshot(rows []SessionRow) {
 	current := make(map[SessionKey]SessionRow, len(rows))
 	for _, row := range rows {
@@ -417,19 +579,20 @@ func (v *View) acceptSnapshot(rows []SessionRow) {
 	}
 	events := DiffSnapshots(v.previous, current, time.Now())
 	v.previous = current
-	if len(events) == 0 {
-		v.refreshRows()
-		return
-	}
 	for _, ev := range events {
 		v.seq++
 		ev.Seq = v.seq
 		v.pending = append(v.pending, ev)
 	}
+}
+
+// flushPending 把缓冲事件落进列表（暂停时只累积不显示），并刷新行。
+func (v *View) flushPending() {
 	if len(v.pending) > maxEvents {
 		v.pending = append([]TraceEvent(nil), v.pending[len(v.pending)-maxEvents:]...)
 	}
-	if v.paused {
+	if v.paused || len(v.pending) == 0 {
+		v.refreshRows()
 		return
 	}
 	v.Events = append(v.Events, v.pending...)
@@ -444,6 +607,9 @@ func (v *View) acceptSnapshot(rows []SessionRow) {
 	v.refreshRows()
 }
 
+// startCapture 方案 A：连接数据库并轮询 GV$/V$ 视图。
+// 启动时自动探测目录权限并在 GV$/V$ 之间降级；两者都不可读时
+// 给出明确的 GRANT 指引。
 func (v *View) startCapture() {
 	profiles := config.ProfilesByType(config.ProfileOracle)
 	name := v.Instance.Current()
@@ -470,6 +636,19 @@ func (v *View) startCapture() {
 		v.status = "连接失败: " + err.Error()
 		return
 	}
+	gvOK, vOK := v.engine.ProbePrivileges(v.ctx)
+	switch {
+	case gvOK:
+		v.engine.setUseV(false)
+		v.status = "跟踪中 | GV$ 视图"
+	case vOK:
+		v.engine.setUseV(true)
+		v.status = "跟踪中 | V$ 视图（无 GV$ 权限，已自动降级）"
+	default:
+		v.stopCapture()
+		v.status = "无目录权限：请 DBA 执行 GRANT SELECT ON SYS.V_$SESSION, SYS.V_$SQL, SYS.V_$SQLTEXT_WITH_NEWLINES TO 本账号"
+		return
+	}
 	v.engine.SetHandlers(func([]SessionRow) { v.invalidateFrame() }, func(err error) {
 		v.pushStatus("轮询失败: " + err.Error())
 		v.invalidateFrame()
@@ -479,8 +658,7 @@ func (v *View) startCapture() {
 	// the poller or discarding rows because Oracle MACHINE uses another format.
 	v.engine.StartPolling(v.ctx, v.rowsCh, false)
 	v.Start.Label, v.Start.Icon = "停止", icons.IconStop
-	v.status = "跟踪中 | GV$SESSION / GV$SQL"
-	diagnostics.Oraclef("ui.start.done profile=%q", p.Name)
+	diagnostics.Oraclef("ui.start.done profile=%q use_v=%t", p.Name, v.engine.UseV())
 	v.invalidateFrame()
 }
 
@@ -488,7 +666,6 @@ func (v *View) stopCapture() {
 	diagnostics.Oraclef("ui.stop.begin engine_present=%t cancel_present=%t", v.engine != nil, v.cancel != nil)
 	if v.cancel != nil {
 		v.cancel()
-		diagnostics.Oraclef("ui.stop.context_cancelled")
 	}
 	if v.engine != nil {
 		if err := v.engine.Close(); err != nil {
@@ -498,32 +675,7 @@ func (v *View) stopCapture() {
 	v.engine, v.cancel = nil, nil
 	v.Start.Label, v.Start.Icon = "开始跟踪", icons.IconPlay
 	v.status = "已停止"
-	diagnostics.Oraclef("ui.stop.done")
-}
-func (v *View) refreshOnce() {
-	if v.engine == nil {
-		v.status = "请先开始跟踪"
-		return
-	}
-	engine := v.engine
-	ctx := v.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	go func() {
-		rows, err := engine.PollSessions(ctx, false)
-		if err != nil {
-			v.pushStatus("刷新失败: " + err.Error())
-			diagnostics.Oraclef("ui.refresh.error error=%q", err.Error())
-			v.invalidateFrame()
-			return
-		}
-		select {
-		case v.rowsCh <- rows:
-		default:
-		}
-		v.invalidateFrame()
-	}()
+	v.invalidateFrame()
 }
 
 func (v *View) pushStatus(status string) {
@@ -533,59 +685,120 @@ func (v *View) pushStatus(status string) {
 	}
 }
 
-func (v *View) toggleTrace() {
-	ev := v.selectedEvent()
-	if ev == nil || v.engine == nil {
-		v.status = "请先选择会话并开始跟踪"
-		return
-	}
-	enable := !ev.Trace
-	if err := v.engine.SetSessionTrace(context.Background(), ev.InstID, ev.SID, ev.Serial, enable, true, false); err != nil {
-		v.status = "Trace 操作失败: " + err.Error()
-		return
-	}
-	v.traceEnabled = enable
-	if enable {
-		v.Trace10046.Label = "停止 Trace"
-		v.status = "已开启会话 Trace"
-	} else {
-		v.Trace10046.Label = "开启 Trace"
-		v.status = "已停止会话 Trace"
+// drainEvents 把代理捕获（方案 B）的 SQL 事件搬进 UI 缓冲（暂停时只累积）。
+func (v *View) drainEvents() {
+	for {
+		select {
+		case ev := <-v.evtCh:
+			v.seq++
+			ev.Seq = v.seq
+			v.pending = append(v.pending, ev)
+		default:
+			return
+		}
 	}
 }
 
-func (v *View) loadPlan() {
-	ev := v.selectedEvent()
-	if ev == nil || ev.SQLID == "" || v.engine == nil || v.planLoading || v.planSQLID == ev.SQLID {
-		return
-	}
-	v.planLoading = true
-	v.planSQLID = ev.SQLID
-	v.planText = "正在加载执行计划..."
-	go func(sqlID string, child int) {
-		text, err := v.engine.DisplayCursor(context.Background(), sqlID, child)
+// startProxy 启动本机 TNS 代理：转发目标与监听端口均直接来自输入框，
+// 不依赖任何数据库连接配置（代理模式无需与数据库建立连接）。
+func (v *View) startProxy() {
+	// 解析转发目标（host:port）。
+	targetHost, targetPort := "127.0.0.1", 1521
+	if s := strings.TrimSpace(v.Target.Editor.Text()); s != "" {
+		host, portStr, err := net.SplitHostPort(s)
 		if err != nil {
-			v.planText = "执行计划加载失败: " + err.Error()
-		} else if strings.TrimSpace(text) == "" {
-			v.planText = "未找到当前 SQL 的执行计划"
-		} else {
-			v.planText = text
+			v.status = "转发目标格式应为 主机:端口，如 192.168.1.100:1521"
+			return
 		}
-		v.planLoading = false
-		v.invalidateFrame()
-	}(ev.SQLID, ev.ChildNumber)
+		port, perr := strconv.Atoi(portStr)
+		if perr != nil || port <= 0 || port > 65535 {
+			v.status = "转发端口无效（1-65535）"
+			return
+		}
+		targetHost, targetPort = host, port
+	}
+	port := 1521
+	if s := strings.TrimSpace(v.Port.Editor.Text()); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n <= 0 || n >= 65536 {
+			v.status = "监听端口无效（1-65535）"
+			return
+		}
+		port = n
+	}
+	diagnostics.Oraclef("ui.start.begin listen=%d target=%s:%d", port, targetHost, targetPort)
+	v.evtCh = make(chan TraceEvent, 256)
+	proxy, err := StartTNSProxy(TNSProxyConfig{
+		ListenPort: port,
+		TargetHost: targetHost,
+		TargetPort: targetPort,
+		Events:     v.evtCh,
+		OnEvent:    v.invalidateFrame,
+	})
+	if err != nil {
+		diagnostics.Oraclef("ui.start.error error=%q", err.Error())
+		v.status = err.Error()
+		return
+	}
+	v.proxy = proxy
+	v.Start.Label, v.Start.Icon = "停止代理", icons.IconStop
+	v.status = fmt.Sprintf("代理监听 127.0.0.1:%d → %s:%d | 将 HIS6 的 tnsnames 指向 127.0.0.1:%d 即可捕获", port, targetHost, targetPort, port)
+	diagnostics.Oraclef("ui.start.done")
+	v.invalidateFrame()
 }
-func (v *View) killSelected() {
-	ev := v.selectedEvent()
-	if ev == nil || v.engine == nil {
-		v.status = "请先选择会话并开始跟踪"
+
+func (v *View) stopProxy() {
+	diagnostics.Oraclef("ui.stop.begin proxy_present=%t", v.proxy != nil)
+	if v.proxy != nil {
+		v.proxy.Stop()
+	}
+	v.proxy = nil
+	v.Start.Label, v.Start.Icon = "启动代理", icons.IconPlay
+	v.status = "已停止"
+	v.invalidateFrame()
+}
+
+// startSniff 网络嗅探模式（SQLTracker 同款）：SIO_RCVALL 抓包 + TNS 解析，
+// 需要管理员权限；HIS6 零改动。
+func (v *View) startSniff() {
+	port := defaultSniffPort
+	if s := strings.TrimSpace(v.Port.Editor.Text()); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n <= 0 || n >= 65536 {
+			v.status = "监听端口无效（1-65535）"
+			return
+		}
+		port = n
+	}
+	diagnostics.Oraclef("ui.sniff.begin port=%d", port)
+	v.evtCh = make(chan TraceEvent, 256)
+	sniff, err := StartSniffer(SnifferConfig{
+		ServerPort: port,
+		Events:     v.evtCh,
+		OnEvent:    v.invalidateFrame,
+	})
+	if err != nil {
+		diagnostics.Oraclef("ui.sniff.error error=%q", err.Error())
+		v.status = err.Error()
 		return
 	}
-	if err := v.engine.KillSession(context.Background(), ev.InstID, ev.SID, ev.Serial, true); err != nil {
-		v.status = "Kill 失败: " + err.Error()
-		return
+	v.sniff = sniff
+	v.Start.Label, v.Start.Icon = "停止嗅探", icons.IconStop
+	ipPkts, tcpSeg, portSeg, _ := sniff.Stats()
+	v.status = fmt.Sprintf("网络嗅探中 | 端口 %d | IP包 %d | TCP段 %d | 命中端口段 %d |（SIO_RCVALL，管理员权限）", port, ipPkts, tcpSeg, portSeg)
+	diagnostics.Oraclef("ui.sniff.done")
+	v.invalidateFrame()
+}
+
+func (v *View) stopSniff() {
+	diagnostics.Oraclef("ui.sniff.stop begin")
+	if v.sniff != nil {
+		v.sniff.Stop()
 	}
-	v.status = fmt.Sprintf("已请求 Kill SID %d", ev.SID)
+	v.sniff = nil
+	v.Start.Label, v.Start.Icon = "开始嗅探", icons.IconPlay
+	v.status = "已停止"
+	v.invalidateFrame()
 }
 
 func (v *View) export(ext string) {
@@ -627,6 +840,7 @@ func (v *View) layoutStatus(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		})
 	})
 }
+
 func (v *View) invalidateFrame() {
 	if v.invalidate != nil {
 		v.invalidate()

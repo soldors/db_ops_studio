@@ -1,0 +1,882 @@
+package sql_query
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"image"
+	"regexp"
+	"strings"
+	"time"
+
+	"gioui.org/font"
+	"gioui.org/io/event"
+	"gioui.org/io/key"
+	gio "gioui.org/layout"
+	"gioui.org/unit"
+	"gioui.org/widget/material"
+
+	"db_ops_studio/internal/config"
+	"db_ops_studio/internal/ui/components"
+	"db_ops_studio/internal/ui/theme"
+)
+
+// openSchemaRename opens a small modal editor for the leaf object name. The
+// schema prefix is kept by the object tree and is never editable here.
+func (v *View) openSchemaRename(gtx gio.Context, node *SchemaNode, path string) {
+	if node == nil || node.Kind == SchemaFolder || v.schemaRenameBusy {
+		return
+	}
+	v.schemaRenameNode = node
+	v.schemaRenamePath = path
+	v.schemaRenameError = ""
+	v.schemaRenameName.Editor.ReadOnly = false
+	v.schemaRenameName.Editor.SetText(schemaObjectLeafName(node))
+	nameLen := v.schemaRenameName.Editor.Len()
+	v.schemaRenameName.Editor.SetCaret(nameLen, nameLen)
+	v.schemaRenameOpen = true
+	gtx.Execute(key.FocusCmd{Tag: &v.schemaRenameName.Editor})
+}
+
+func (v *View) closeSchemaRename() {
+	if v.schemaRenameBusy {
+		return
+	}
+	v.schemaRenameOpen = false
+	v.schemaRenameNode = nil
+	v.schemaRenamePath = ""
+	v.schemaRenameError = ""
+}
+
+// processSchemaRenameKeys handles modal-only keyboard commands before the
+// editor consumes normal text input.
+func (v *View) processSchemaRenameKeys(gtx gio.Context) {
+	filters := []event.Filter{
+		key.Filter{Focus: &v.schemaRenameName.Editor, Name: key.NameEscape},
+		key.Filter{Focus: &v.schemaRenameName.Editor, Name: key.NameEnter},
+		key.Filter{Focus: &v.schemaRenameName.Editor, Name: key.NameReturn},
+	}
+	for {
+		e, ok := gtx.Event(filters...)
+		if !ok {
+			return
+		}
+		ke, ok := e.(key.Event)
+		if !ok || ke.State != key.Press {
+			continue
+		}
+		switch ke.Name {
+		case key.NameEscape:
+			v.closeSchemaRename()
+		case key.NameEnter, key.NameReturn:
+			v.saveSchemaRename()
+		}
+	}
+}
+
+func (v *View) layoutSchemaRenameModal(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return gio.Stack{Alignment: gio.Center}.Layout(gtx,
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+			return components.Background(gtx, theme.ColorScrimDialog, func(gtx gio.Context) gio.Dimensions {
+				return gio.Dimensions{Size: gtx.Constraints.Max}
+			})
+		}),
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+			v.schemaRenameName.Editor.ReadOnly = v.schemaRenameBusy
+			v.schemaRenameSave.Label = "保存"
+			if v.schemaRenameBusy {
+				v.schemaRenameSave.Label = "保存中..."
+			}
+			return components.Card(gtx, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+				return gio.UniformInset(unit.Dp(24)).Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							lbl := material.Body1(th.Theme, "重命名对象")
+							lbl.Color = theme.ColorOnSurface
+							lbl.TextSize = unit.Sp(14)
+							lbl.Font.Weight = font.SemiBold
+							return lbl.Layout(gtx)
+						}),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							lbl := material.Body1(th.Theme, "请输入新的名称")
+							lbl.Color = theme.ColorOnSurfaceVariant
+							lbl.TextSize = unit.Sp(12)
+							return lbl.Layout(gtx)
+						}),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(6)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.schemaRenameName.Layout(gtx, th)
+						}),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							message := v.schemaRenameError
+							if message == "" && v.schemaRenameBusy {
+								message = "正在保存，请稍候..."
+							}
+							if message == "" {
+								return gio.Dimensions{Size: image.Pt(0, gtx.Dp(16))}
+							}
+							lbl := material.Body1(th.Theme, message)
+							lbl.Color = theme.ColorError
+							lbl.TextSize = unit.Sp(11)
+							return lbl.Layout(gtx)
+						}),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.schemaRenameCancel.Layout(gtx, th) }),
+								gio.Rigid(gio.Spacer{Width: unit.Dp(12)}.Layout),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.schemaRenameSave.Layout(gtx, th) }),
+							)
+						}),
+					)
+				})
+			})
+		}),
+	)
+}
+
+func (v *View) saveSchemaRename() {
+	if v.schemaRenameBusy {
+		return
+	}
+	node := v.schemaRenameNode
+	if node == nil {
+		v.closeSchemaRename()
+		return
+	}
+	newName := strings.TrimSpace(v.schemaRenameName.Editor.Text())
+	if newName == "" {
+		v.schemaRenameError = "名称不能为空"
+		return
+	}
+	oldName := schemaObjectLeafName(node)
+	if newName == oldName {
+		v.schemaRenameError = "新名称与当前名称相同"
+		return
+	}
+	profile, databaseName, driver, dsn, err := v.schemaActionTarget(node)
+	if err != nil {
+		v.schemaRenameError = err.Error()
+		return
+	}
+	if isOracleRoutineRename(node, profile) {
+		v.startSchemaRenameJob(node, newName, profile, databaseName, func(ctx context.Context) error {
+			return renameOracleRoutine(ctx, driver, dsn, profile, databaseName, node, newName)
+		})
+		return
+	}
+	sqlText, err := schemaRenameSQL(node, newName, profile)
+	if err != nil {
+		v.schemaRenameError = err.Error()
+		return
+	}
+	v.startSchemaRenameJob(node, newName, profile, databaseName, func(ctx context.Context) error {
+		return executeSchemaAction(ctx, driver, dsn, profile, databaseName, sqlText)
+	})
+}
+
+func (v *View) startSchemaRenameJob(node *SchemaNode, newName string, profile *config.ConnectionProfile, databaseName string, action func(context.Context) error) {
+	v.schemaRenameBusy = true
+	v.schemaRenameError = ""
+	v.setStatus("正在重命名 " + node.Name + "...")
+	oldPath := v.schemaRenamePath
+	oldNodeName := node.Name
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		err := action(ctx)
+		v.enqueueLoadResult(func() {
+			v.schemaRenameBusy = false
+			if err != nil {
+				v.schemaRenameError = err.Error()
+				v.setStatus("重命名失败: " + err.Error())
+				return
+			}
+			node.Name = schemaRenamedNodeName(node, newName, profile)
+			newPath := replaceSchemaPathLeaf(oldPath, oldNodeName, node.Name)
+			if v.selectedTreePath == oldPath {
+				v.selectedTreePath = newPath
+			}
+			if v.schemaMenuPath == oldPath {
+				v.schemaMenuPath = newPath
+			}
+			delete(v.treeClicks, oldPath)
+			delete(v.schemaRightClicks, oldPath)
+			v.schemaRenameOpen = false
+			v.schemaRenameNode = nil
+			v.schemaRenamePath = ""
+			v.schemaRenameError = ""
+			v.setStatus("已重命名为 " + node.Name)
+		})
+	}()
+}
+
+func (v *View) startSchemaDDLExport(node *SchemaNode) {
+	if node == nil || node.Kind != SchemaTable || v.schemaDDLRunning {
+		return
+	}
+	profile, databaseName, driver, dsn, err := v.schemaActionTarget(node)
+	if err != nil {
+		v.setStatus("生成建表语句失败: " + err.Error())
+		return
+	}
+	v.schemaDDLRunning = true
+	v.setStatus("正在生成 " + node.Name + " 建表语句...")
+	go func(node *SchemaNode, profile *config.ConnectionProfile, databaseName, driver, dsn string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		ddl, err := v.generateTableDDL(ctx, node, profile, databaseName, driver, dsn)
+		v.enqueueLoadResult(func() {
+			v.schemaDDLRunning = false
+			if err != nil {
+				v.setStatus("生成建表语句失败: " + err.Error())
+				return
+			}
+			page := v.newPage(schemaObjectLeafName(node)+"_DDL.sql", ddl)
+			page.Connection = node.Connection
+			if page.Connection == "" {
+				page.Connection = profile.Name
+			}
+			page.Database = databaseName
+			v.syncDatabaseOptions()
+			v.syncEnvironmentSelection()
+			page.Status = "已生成建表语句"
+			v.setStatus("已生成 " + node.Name + " 建表语句")
+		})
+	}(node, profile, databaseName, driver, dsn)
+}
+
+// startSchemaSourceView loads the actual object definition first, then puts
+// the returned source into a new SQL editor page. The metadata SELECT is an
+// implementation detail and is never shown to the user as editor content.
+func (v *View) startSchemaSourceView(node *SchemaNode) {
+	if node == nil || node.Kind == SchemaFolder || v.schemaSourceRunning {
+		return
+	}
+	profile, databaseName, driver, dsn, err := v.schemaActionTarget(node)
+	if err != nil {
+		v.setStatus("读取源码失败: " + err.Error())
+		return
+	}
+	v.schemaSourceRunning = true
+	v.setStatus("正在读取 " + node.Name + " 源码...")
+	go func(node *SchemaNode, profile *config.ConnectionProfile, databaseName, driver, dsn string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		source, err := v.loadSchemaSource(ctx, node, profile, databaseName, driver, dsn)
+		v.enqueueLoadResult(func() {
+			v.schemaSourceRunning = false
+			if err != nil {
+				v.setStatus("读取源码失败: " + err.Error())
+				return
+			}
+			page := v.newPage(schemaObjectLeafName(node)+"_source.sql", source)
+			page.Connection = node.Connection
+			if page.Connection == "" {
+				page.Connection = profile.Name
+			}
+			page.Database = databaseName
+			v.syncDatabaseOptions()
+			v.syncEnvironmentSelection()
+			page.Status = "已加载完整源码"
+			v.setStatus("已加载 " + node.Name + " 完整源码")
+		})
+	}(node, profile, databaseName, driver, dsn)
+}
+
+func (v *View) loadSchemaSource(ctx context.Context, node *SchemaNode, p *config.ConnectionProfile, databaseName, driver, dsn string) (string, error) {
+	if node == nil || p == nil {
+		return "", fmt.Errorf("源码目标无效")
+	}
+	schema, object := schemaObjectParts(node)
+	if object == "" {
+		return "", fmt.Errorf("对象名称为空")
+	}
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	if err := prepareSchemaActionTarget(ctx, conn, p, databaseName); err != nil {
+		return "", err
+	}
+
+	var row *sql.Row
+	switch p.Type {
+	case config.ProfileMSSQL:
+		qualified := object
+		if schema != "" {
+			qualified = schema + "." + object
+		}
+		// OBJECT_DEFINITION returns the complete stored definition. Bind the
+		// object name so brackets and apostrophes cannot corrupt the query.
+		row = conn.QueryRowContext(ctx, `SELECT OBJECT_DEFINITION(OBJECT_ID(@p1))`, qualified)
+	case config.ProfileOracle:
+		if schema == "" {
+			schema = node.Payload
+		}
+		if schema == "" {
+			return "", fmt.Errorf("Oracle 对象缺少 Owner")
+		}
+		row = conn.QueryRowContext(ctx, `SELECT DBMS_METADATA.GET_DDL(:1, :2, :3) FROM DUAL`, schemaObjectKeyword(node.Kind), strings.ToUpper(object), strings.ToUpper(schema))
+	default:
+		return "", fmt.Errorf("不支持的数据库类型 %q", p.Type)
+	}
+	var value any
+	if err := row.Scan(&value); err != nil {
+		return "", err
+	}
+	source := strings.TrimSpace(databaseTextValue(value))
+	if source == "" {
+		return "", fmt.Errorf("数据库未返回 %s.%s 的完整源码", schema, object)
+	}
+	return source, nil
+}
+
+func (v *View) schemaActionTarget(node *SchemaNode) (*config.ConnectionProfile, string, string, string, error) {
+	if node == nil {
+		return nil, "", "", "", fmt.Errorf("对象不存在")
+	}
+	p := v.profileByName(node.Connection)
+	if p == nil {
+		p = v.profileForPage(v.currentPage())
+	}
+	if p == nil {
+		return nil, "", "", "", fmt.Errorf("请先在设置中维护数据库资产")
+	}
+	profile := *p
+	databaseName := node.DatabaseOrPayload()
+	if profile.Type == config.ProfileOracle {
+		if node.Schema != "" {
+			databaseName = node.Schema
+		}
+	} else if databaseName == "" {
+		databaseName = profile.Database
+	}
+	if profile.Type == config.ProfileMSSQL {
+		// Login against the profile's default database, then switch to the
+		// database selected in the object browser on the same connection.
+		profile.Database = ""
+	} else if profile.Type == config.ProfileOracle && isOracleNonSchemaTarget(databaseName, &profile) {
+		databaseName = ""
+	}
+	driver, dsn, err := v.buildDSN(&profile)
+	if err != nil {
+		return nil, "", "", "", err
+	}
+	return &profile, databaseName, driver, dsn, nil
+}
+
+func isOracleRoutineRename(node *SchemaNode, p *config.ConnectionProfile) bool {
+	return p != nil && p.Type == config.ProfileOracle && node != nil &&
+		(node.Kind == SchemaProcedure || node.Kind == SchemaFunction)
+}
+
+// renameOracleRoutine implements rename for standalone Oracle procedures and
+// functions. Oracle has no direct RENAME statement for these object kinds, so
+// the source is recreated under the new name, validated, and only then is the
+// old object dropped.
+func renameOracleRoutine(ctx context.Context, driver, dsn string, p *config.ConnectionProfile, databaseName string, node *SchemaNode, newName string) error {
+	if p == nil || node == nil {
+		return fmt.Errorf("Oracle 重命名目标无效")
+	}
+	schema, oldName := schemaObjectParts(node)
+	if schema == "" {
+		schema = node.Payload
+	}
+	if schema == "" || oldName == "" {
+		return fmt.Errorf("Oracle 对象缺少 Owner 或名称")
+	}
+	objectType := schemaObjectKeyword(node.Kind)
+	storedNewName := strings.ToUpper(strings.TrimSpace(newName))
+	if storedNewName == "" {
+		return fmt.Errorf("名称不能为空")
+	}
+
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := prepareSchemaActionTarget(ctx, conn, p, databaseName); err != nil {
+		return err
+	}
+
+	var existing int
+	err = conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM ALL_OBJECTS WHERE OWNER = :1 AND OBJECT_NAME = :2 AND OBJECT_TYPE = :3`, strings.ToUpper(schema), storedNewName, objectType).Scan(&existing)
+	if err != nil {
+		return err
+	}
+	if existing > 0 {
+		return fmt.Errorf("Oracle 对象 %s.%s 已存在", schema, storedNewName)
+	}
+
+	rows, err := conn.QueryContext(ctx, `SELECT TEXT FROM ALL_SOURCE WHERE OWNER = :1 AND NAME = :2 AND TYPE = :3 ORDER BY LINE`, strings.ToUpper(schema), strings.ToUpper(oldName), objectType)
+	if err != nil {
+		return err
+	}
+	var source strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			rows.Close()
+			return err
+		}
+		source.WriteString(line)
+		if !strings.HasSuffix(line, "\n") {
+			source.WriteByte('\n')
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if strings.TrimSpace(source.String()) == "" {
+		return fmt.Errorf("未找到 Oracle %s %s 的源码", objectType, oldName)
+	}
+	renamedSource, err := renameOracleRoutineSource(source.String(), objectType, oldName, storedNewName)
+	if err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, oracleRoutineCreateSQL(renamedSource)); err != nil {
+		return err
+	}
+
+	var status string
+	err = conn.QueryRowContext(ctx, `SELECT STATUS FROM ALL_OBJECTS WHERE OWNER = :1 AND OBJECT_NAME = :2 AND OBJECT_TYPE = :3`, strings.ToUpper(schema), storedNewName, objectType).Scan(&status)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(status, "VALID") {
+		return fmt.Errorf("新 Oracle %s 编译状态为 %s，已保留旧对象", objectType, status)
+	}
+	dropSQL := "DROP " + objectType + " " + quoteOracleIdentifier(schema) + "." + quoteOracleIdentifier(oldName)
+	_, err = conn.ExecContext(ctx, dropSQL)
+	return err
+}
+
+func renameOracleRoutineSource(source, objectType, oldName, newName string) (string, error) {
+	keyword := strings.ToUpper(strings.TrimSpace(objectType))
+	if keyword != "PROCEDURE" && keyword != "FUNCTION" {
+		return "", fmt.Errorf("Oracle 例程类型无效: %q", objectType)
+	}
+	oldName = strings.TrimSpace(oldName)
+	newName = strings.TrimSpace(newName)
+	if oldName == "" || newName == "" {
+		return "", fmt.Errorf("Oracle 例程名称不能为空")
+	}
+	nameExpr := regexp.QuoteMeta(oldName)
+	patterns := []string{
+		`(?is)\b` + keyword + `\s+(?:(?:"[^"]+"|[A-Za-z0-9_$#]+)\s*\.\s*)?"` + nameExpr + `"`,
+		`(?is)\b` + keyword + `\s+(?:(?:"[^"]+"|[A-Za-z0-9_$#]+)\s*\.\s*)?` + nameExpr + `\b`,
+	}
+	for _, expression := range patterns {
+		pattern := regexp.MustCompile(expression)
+		loc := pattern.FindStringIndex(source)
+		if loc == nil {
+			continue
+		}
+		match := source[loc[0]:loc[1]]
+		dot := strings.LastIndex(match, ".")
+		tokenStart := dot + 1
+		for tokenStart < len(match) && (match[tokenStart] == ' ' || match[tokenStart] == '\t') {
+			tokenStart++
+		}
+		if tokenStart < len(match) && match[tokenStart] == '"' {
+			closeQuote := strings.IndexByte(match[tokenStart+1:], '"')
+			if closeQuote < 0 {
+				return "", fmt.Errorf("Oracle 例程声明名称格式无效")
+			}
+			closeQuote += tokenStart + 1
+			replacement := match[:tokenStart] + `"` + escapeOracleIdentifier(newName) + `"` + match[closeQuote+1:]
+			return source[:loc[0]] + replacement + source[loc[1]:], nil
+		}
+		nameIndex := strings.LastIndex(strings.ToLower(match), strings.ToLower(oldName))
+		if nameIndex < 0 {
+			continue
+		}
+		replacement := match[:nameIndex] + newName + match[nameIndex+len(oldName):]
+		return source[:loc[0]] + replacement + source[loc[1]:], nil
+	}
+	return "", fmt.Errorf("未找到 Oracle %s %s 的声明", keyword, oldName)
+}
+
+func oracleRoutineCreateSQL(source string) string {
+	trimmed := strings.TrimSpace(source)
+	if regexp.MustCompile(`(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:EDITIONABLE\s+|NONEDITIONABLE\s+)?(?:PROCEDURE|FUNCTION)\b`).MatchString(trimmed) {
+		return trimmed
+	}
+	return "CREATE OR REPLACE " + trimmed
+}
+
+func executeSchemaAction(ctx context.Context, driver, dsn string, p *config.ConnectionProfile, databaseName, statement string) error {
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := prepareSchemaActionTarget(ctx, conn, p, databaseName); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, statement)
+	return err
+}
+
+func prepareSchemaActionTarget(ctx context.Context, conn *sql.Conn, p *config.ConnectionProfile, databaseName string) error {
+	if p == nil || conn == nil {
+		return fmt.Errorf("数据库连接无效")
+	}
+	switch p.Type {
+	case config.ProfileMSSQL:
+		if databaseName != "" {
+			_, err := conn.ExecContext(ctx, mssqlUseDatabaseSQL(databaseName))
+			return err
+		}
+	case config.ProfileOracle:
+		if databaseName != "" {
+			schema := strings.ReplaceAll(databaseName, `"`, `""`)
+			_, err := conn.ExecContext(ctx, `ALTER SESSION SET CURRENT_SCHEMA = "`+schema+`"`)
+			return err
+		}
+	}
+	return nil
+}
+
+func schemaRenameSQL(node *SchemaNode, newName string, p *config.ConnectionProfile) (string, error) {
+	if node == nil || node.Kind == SchemaFolder {
+		return "", fmt.Errorf("该节点不支持重命名")
+	}
+	newName = strings.TrimSpace(newName)
+	if newName == "" {
+		return "", fmt.Errorf("名称不能为空")
+	}
+	if p == nil {
+		return "", fmt.Errorf("数据库类型未知")
+	}
+	schema, oldName := schemaObjectParts(node)
+	switch p.Type {
+	case config.ProfileMSSQL:
+		oldQualified := oldName
+		if schema != "" {
+			oldQualified = schema + "." + oldName
+		}
+		return "EXEC sys.sp_rename @objname = N'" + escapeSQLString(oldQualified) + "', @newname = N'" + escapeSQLString(newName) + "', @objtype = N'OBJECT';", nil
+	case config.ProfileOracle:
+		switch node.Kind {
+		case SchemaTable, SchemaView:
+			return `RENAME "` + escapeOracleIdentifier(oldName) + `" TO "` + escapeOracleIdentifier(newName) + `";`, nil
+		default:
+			return "", fmt.Errorf("Oracle 存储过程或函数需要通过源码重建后重命名")
+		}
+	default:
+		return "", fmt.Errorf("不支持的数据库类型 %q", p.Type)
+	}
+}
+
+func schemaRenamedNodeName(node *SchemaNode, newName string, p *config.ConnectionProfile) string {
+	if node == nil {
+		return newName
+	}
+	if p != nil && p.Type == config.ProfileMSSQL {
+		if schema, _ := schemaObjectParts(node); schema != "" {
+			return schema + "." + newName
+		}
+	}
+	if isOracleRoutineRename(node, p) {
+		return strings.ToUpper(newName)
+	}
+	return newName
+}
+
+func replaceSchemaPathLeaf(path, oldName, newName string) string {
+	oldSuffix := "/" + oldName
+	if strings.HasSuffix(path, oldSuffix) {
+		return strings.TrimSuffix(path, oldSuffix) + "/" + newName
+	}
+	return path
+}
+
+func schemaObjectParts(node *SchemaNode) (schema, object string) {
+	if node == nil {
+		return "", ""
+	}
+	schema = strings.TrimSpace(node.Schema)
+	object = strings.TrimSpace(node.Name)
+	if schema != "" {
+		prefix := schema + "."
+		if len(object) > len(prefix) && strings.EqualFold(object[:len(prefix)], prefix) {
+			object = object[len(prefix):]
+		}
+		return schema, object
+	}
+	if dot := strings.IndexByte(object, '.'); dot > 0 && dot < len(object)-1 {
+		return strings.TrimSpace(object[:dot]), strings.TrimSpace(object[dot+1:])
+	}
+	return "", object
+}
+
+func schemaObjectLeafName(node *SchemaNode) string {
+	_, object := schemaObjectParts(node)
+	return object
+}
+
+// schemaNodeDisplayName is the short label used by the object browser.
+// Metadata for MSSQL keeps the qualified name (for example, dbo.orders) so
+// actions can still target the correct schema; the tree already displays the
+// schema as its parent node, so only the object leaf is shown here.
+func schemaNodeDisplayName(node *SchemaNode) string {
+	if node == nil {
+		return ""
+	}
+	if node.Kind == SchemaFolder {
+		return node.Name
+	}
+	return schemaObjectLeafName(node)
+}
+
+func escapeSQLString(value string) string {
+	return strings.ReplaceAll(value, "'", "''")
+}
+
+func escapeOracleIdentifier(value string) string {
+	return strings.ReplaceAll(value, `"`, `""`)
+}
+
+func quoteOracleIdentifier(value string) string {
+	return `"` + escapeOracleIdentifier(value) + `"`
+}
+
+type mssqlColumnDefinition struct {
+	name       string
+	typeName   string
+	maxLength  int64
+	precision  int64
+	scale      int64
+	nullable   bool
+	identity   bool
+	seed       sql.NullString
+	increment  sql.NullString
+	defaultSQL sql.NullString
+}
+
+type mssqlPrimaryKey struct {
+	name    string
+	columns []string
+}
+
+func (v *View) generateTableDDL(ctx context.Context, node *SchemaNode, p *config.ConnectionProfile, databaseName, driver, dsn string) (string, error) {
+	if node == nil || node.Kind != SchemaTable {
+		return "", fmt.Errorf("只有表对象支持导出表结构")
+	}
+	if p == nil {
+		return "", fmt.Errorf("数据库类型未知")
+	}
+	schema, object := schemaObjectParts(node)
+	if object == "" {
+		return "", fmt.Errorf("表名称为空")
+	}
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	if err := prepareSchemaActionTarget(ctx, conn, p, databaseName); err != nil {
+		return "", err
+	}
+
+	switch p.Type {
+	case config.ProfileMSSQL:
+		return generateMSSQLTableDDL(ctx, conn, schema, object)
+	case config.ProfileOracle:
+		return generateOracleTableDDL(ctx, conn, object, schema)
+	default:
+		return "", fmt.Errorf("不支持的数据库类型 %q", p.Type)
+	}
+}
+
+func generateMSSQLTableDDL(ctx context.Context, conn *sql.Conn, schema, object string) (string, error) {
+	if schema == "" {
+		schema = "dbo"
+	}
+	rows, err := conn.QueryContext(ctx, `
+SELECT c.name, ty.name, c.max_length, c.precision, c.scale,
+       c.is_nullable, c.is_identity,
+       CONVERT(varchar(50), ic.seed_value),
+       CONVERT(varchar(50), ic.increment_value),
+       dc.definition
+FROM sys.columns c
+JOIN sys.tables tb ON tb.object_id = c.object_id
+JOIN sys.schemas s ON s.schema_id = tb.schema_id
+JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+LEFT JOIN sys.identity_columns ic
+       ON ic.object_id = c.object_id AND ic.column_id = c.column_id
+LEFT JOIN sys.default_constraints dc
+       ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id
+WHERE s.name = @p1 AND tb.name = @p2
+ORDER BY c.column_id`, schema, object)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var columns []mssqlColumnDefinition
+	for rows.Next() {
+		var col mssqlColumnDefinition
+		if err := rows.Scan(&col.name, &col.typeName, &col.maxLength, &col.precision, &col.scale, &col.nullable, &col.identity, &col.seed, &col.increment, &col.defaultSQL); err != nil {
+			return "", err
+		}
+		columns = append(columns, col)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if len(columns) == 0 {
+		return "", fmt.Errorf("未找到表 %s.%s", schema, object)
+	}
+
+	pk, err := loadMSSQLPrimaryKey(ctx, conn, schema, object)
+	if err != nil {
+		return "", err
+	}
+	lines := make([]string, 0, len(columns)+1)
+	for _, col := range columns {
+		line := "    " + quoteMSSQLIdentifier(col.name) + " " + mssqlColumnType(col.typeName, col.maxLength, col.precision, col.scale)
+		if col.identity {
+			seed, increment := "1", "1"
+			if col.seed.Valid && strings.TrimSpace(col.seed.String) != "" {
+				seed = strings.TrimSpace(col.seed.String)
+			}
+			if col.increment.Valid && strings.TrimSpace(col.increment.String) != "" {
+				increment = strings.TrimSpace(col.increment.String)
+			}
+			line += " IDENTITY(" + seed + "," + increment + ")"
+		}
+		if col.nullable {
+			line += " NULL"
+		} else {
+			line += " NOT NULL"
+		}
+		if col.defaultSQL.Valid && strings.TrimSpace(col.defaultSQL.String) != "" {
+			line += " DEFAULT " + strings.TrimSpace(col.defaultSQL.String)
+		}
+		lines = append(lines, line)
+	}
+	if pk.name != "" && len(pk.columns) > 0 {
+		quotedColumns := make([]string, len(pk.columns))
+		for i, column := range pk.columns {
+			quotedColumns[i] = quoteMSSQLIdentifier(column)
+		}
+		lines = append(lines, "    CONSTRAINT "+quoteMSSQLIdentifier(pk.name)+" PRIMARY KEY ("+strings.Join(quotedColumns, ", ")+")")
+	}
+	return "CREATE TABLE " + quoteMSSQLIdentifier(schema) + "." + quoteMSSQLIdentifier(object) + " (\n" + strings.Join(lines, ",\n") + "\n);", nil
+}
+
+func loadMSSQLPrimaryKey(ctx context.Context, conn *sql.Conn, schema, object string) (mssqlPrimaryKey, error) {
+	rows, err := conn.QueryContext(ctx, `
+SELECT i.name, c.name, ic.key_ordinal
+FROM sys.indexes i
+JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+JOIN sys.tables tb ON tb.object_id = i.object_id
+JOIN sys.schemas s ON s.schema_id = tb.schema_id
+WHERE s.name = @p1 AND tb.name = @p2 AND i.is_primary_key = 1
+ORDER BY ic.key_ordinal`, schema, object)
+	if err != nil {
+		return mssqlPrimaryKey{}, err
+	}
+	defer rows.Close()
+	var pk mssqlPrimaryKey
+	for rows.Next() {
+		var name, column string
+		var ordinal int64
+		if err := rows.Scan(&name, &column, &ordinal); err != nil {
+			return mssqlPrimaryKey{}, err
+		}
+		if pk.name == "" {
+			pk.name = name
+		}
+		pk.columns = append(pk.columns, column)
+	}
+	return pk, rows.Err()
+}
+
+func generateOracleTableDDL(ctx context.Context, conn *sql.Conn, object, schema string) (string, error) {
+	if schema == "" {
+		return "", fmt.Errorf("Oracle 表缺少 Schema")
+	}
+	row := conn.QueryRowContext(ctx, `SELECT DBMS_METADATA.GET_DDL('TABLE', :1, :2) FROM DUAL`, strings.ToUpper(object), strings.ToUpper(schema))
+	var value any
+	if err := row.Scan(&value); err != nil {
+		return "", err
+	}
+	ddl := databaseTextValue(value)
+	if strings.TrimSpace(ddl) == "" {
+		return "", fmt.Errorf("未生成表 %s.%s 的建表语句", schema, object)
+	}
+	return strings.TrimSpace(ddl), nil
+}
+
+func databaseTextValue(value any) string {
+	switch value := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return value
+	case []byte:
+		return string(value)
+	default:
+		return fmt.Sprint(value)
+	}
+}
+
+func quoteMSSQLIdentifier(value string) string {
+	return "[" + strings.ReplaceAll(value, "]", "]]") + "]"
+}
+
+func mssqlColumnType(typeName string, maxLength, precision, scale int64) string {
+	name := strings.ToLower(strings.TrimSpace(typeName))
+	switch name {
+	case "varchar", "char", "varbinary", "binary":
+		if maxLength < 0 {
+			return name + "(MAX)"
+		}
+		return fmt.Sprintf("%s(%d)", name, maxLength)
+	case "nvarchar", "nchar":
+		if maxLength < 0 {
+			return name + "(MAX)"
+		}
+		return fmt.Sprintf("%s(%d)", name, maxLength/2)
+	case "decimal", "numeric":
+		return fmt.Sprintf("%s(%d,%d)", name, precision, scale)
+	case "datetime2", "datetimeoffset", "time":
+		return fmt.Sprintf("%s(%d)", name, scale)
+	default:
+		return typeName
+	}
+}

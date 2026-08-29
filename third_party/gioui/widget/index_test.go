@@ -2,6 +2,7 @@ package widget
 
 import (
 	"bytes"
+	"image"
 	"io"
 	"testing"
 
@@ -12,6 +13,22 @@ import (
 	"golang.org/x/image/font/gofont/goregular"
 	"golang.org/x/image/math/fixed"
 )
+
+func TestMakeRegionUsesCeiledLineDescent(t *testing.T) {
+	line := lineInfo{
+		ascent:  fixed.Int26_6(10 * 64),
+		descent: fixed.Int26_6(3*64 + 32),
+	}
+	region := makeRegion(line, 20, fixed.I(4), fixed.I(12))
+
+	want := Region{
+		Bounds:   image.Rect(4, 10, 12, 24),
+		Baseline: 4,
+	}
+	if region != want {
+		t.Fatalf("makeRegion() = %#v, want %#v", region, want)
+	}
+}
 
 // makePosTestText returns two bidi samples of shaped text at the given
 // font size and wrapped to the given line width. The runeLimit, if nonzero,

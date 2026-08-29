@@ -1,6 +1,9 @@
 package theme
 
 import (
+	"os"
+	"path/filepath"
+
 	"gioui.org/text"
 	"gioui.org/widget/material"
 )
@@ -14,10 +17,17 @@ type Theme struct {
 // New 创建主题。若此前调用过 SetMode，将沿用已选定的配色模式。
 func New() *Theme {
 	t := &Theme{Theme: material.NewTheme()}
+	// Material controls and regular application text share one UI typeface.
+	// Code editors override this with the user-selected monospace font.
+	t.Face = CurrentUIFont().Typeface
 	SyncMaterial(t.Theme)
-	// 提前初始化文本 shaper，触发一次性的系统字体扫描（Windows 上会遍历
-	// C:\Windows\Fonts）。否则首帧排版文本时才扫描，窗口会白屏 1~2 秒。
-	t.Shaper = text.NewShaper()
+	// 使用应用自己的字体索引目录，避免全局 Gio 缓存被其他程序创建为
+	// 只读或不兼容格式后，文字退化成“有宽度但无轮廓”的伪字形。
+	fontCacheDir := ""
+	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+		fontCacheDir = filepath.Join(dir, "DBOpsStudio2026", "font-cache")
+	}
+	t.Shaper = text.NewShaper(text.FontCacheDir(fontCacheDir))
 	return t
 }
 

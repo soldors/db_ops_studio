@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"encoding/csv"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +25,7 @@ import (
 	"gioui.org/f32"
 	"gioui.org/font"
 	"gioui.org/gesture"
+	"gioui.org/io/clipboard"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
@@ -30,11 +33,15 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
+	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 	"image"
 	"image/color"
+
+	gvcode "github.com/oligo/gvcode"
+	gvEditor "github.com/oligo/gvcode/editor"
 
 	"db_ops_studio/internal/config"
 	"db_ops_studio/internal/diagnostics"
@@ -47,9 +54,9 @@ import (
 // editorTextSize 是 SQL 编辑器、行号栏与补全浮层共用的字号；
 // editorLinePitch 是共用的行距（行号对齐、悬停行带、补全锚定均依赖它），
 // 两者必须同时作用于编辑器与行号栏，任何调整需保持成对。
-const (
-	editorTextSize  = unit.Sp(12.5)
-	editorLinePitch = unit.Sp(19)
+var (
+	editorTextSize  = theme.CurrentEditorTextSize()
+	editorLinePitch = theme.CurrentEditorLineHeight()
 	// 编辑器列上边缘的内边距：行号栏与编辑器文字基线共享同一行 Flex，
 	// 但编辑器列有 Top 内边距，导致行号栏原点比编辑器原点高 editorInsetTop。
 	editorInsetTop = unit.Dp(8)
@@ -73,7 +80,7 @@ type QueryPage struct {
 	ID            string
 	Title         string
 	Connection    string
-	Editor        widget.Editor
+	Editor        gvEditor.Editor
 	Result        ResultSet
 	Status        string
 	Duration      time.Duration
@@ -106,6 +113,8 @@ type View struct {
 	// 行号栏诊断：仅当关键几何量变化时打印一次，避免刷屏。
 	gutterSig     string
 	gutterDrawSig string
+	// SQL 编辑器诊断：仅当文本、布局或绘制统计变化时打印。
+	editorDiagSig string
 
 	// ---- 当前行高亮 ----
 
@@ -113,10 +122,11 @@ type View struct {
 	pageChips  map[string]*components.Chip
 	activePage int
 
-	confirmClose   bool
-	pendingCloseID string
-	closeCancel    *components.Button
-	closeOK        *components.Button
+	confirmClose      bool
+	closeConfirmModal components.ModalDialog
+	pendingCloseID    string
+	closeCancel       *components.Button
+	closeOK           *components.Button
 
 	ResultTab    *components.Chip
 	MessageTab   *components.Chip
@@ -124,62 +134,103 @@ type View struct {
 	ExportFormat *components.SelectBox
 	TabOverflow  *components.IconButton
 
-	tab                 *QueryTab
-	schemaRoot          *SchemaNode
-	schemaRefresh       *components.IconButton
-	schemaCollapse      *components.IconButton
-	schemaSearch        components.TextField
-	schemaSearchLast    string
-	schemaSearchLoading bool
-	treeClicks          map[string]*widget.Clickable
-	lastProfileName     string
-	instanceReal        []string // 与 Instance.Options 平行的真实资产名（菜单项带引擎类型后缀）
-	refreshing          bool
-	queryRunning        bool
-	exportRunning       bool
-	queryCancel         context.CancelFunc
-	selectedTreePath    string
-	loading             map[string]bool
-	loadResults         chan func()
-	exportResults       chan exportCompletion
-	completionCatalogs  map[string]*completionCatalog
-	aliasRequests       chan aliasParseRequest
-	aliasResults        chan aliasParseResult
+	schemaRenameOpen     bool
+	schemaRenameModal    components.ModalDialog
+	schemaRenameBusy     bool
+	schemaRenameNode     *SchemaNode
+	schemaRenamePath     string
+	schemaRenameError    string
+	schemaRenameName     components.TextField
+	schemaRenameCancel   *components.Button
+	schemaRenameSave     *components.Button
+	schemaRenameModalTag int
+	schemaDDLRunning     bool
+	schemaSourceRunning  bool
 
-	schemaDBMu            sync.Mutex
-	schemaDBs             map[string]*sql.DB
-	schemaRows            []schemaRow
-	schemaList            widget.List
-	schemaHList           widget.List
-	schemaHScroll         widget.Scrollbar
-	schemaHOffset         float32
-	schemaMaxWidth        int
-	schemaWidth           float32
-	schemaCollapsed       bool
-	schemaSplitterDrag    gesture.Drag
-	schemaSplitterHover   bool
-	schemaSplitterActive  bool
-	schemaSplitterStartX  float32
-	schemaSplitterStartW  float32
-	splitterDrag          gesture.Drag
-	splitterValue         float32
-	splitterStartValue    float32
-	splitterStartY        float32
-	splitterTotalH        float32
-	splitterActive        bool
-	splitterHover         bool
-	splitterTag           int
-	dismissTag            int
-	completionDismissTag  int
-	tabOverflowDismissTag int
-	tabOverflowOpen       bool
-	tabOverflowClicks     []widget.Clickable
-	activeScope           activeScope
-	status                string
-	statusSetAt           time.Time
-	lastDuration          time.Duration
-	Grid                  *components.DataGrid
-	invalidate            func()
+	tab                     *QueryTab
+	schemaRoot              *SchemaNode
+	schemaRefresh           *components.IconButton
+	schemaCollapse          *components.IconButton
+	schemaSearch            components.TextField
+	schemaSearchLast        string
+	schemaSearchLoading     bool
+	treeClicks              map[string]*widget.Clickable
+	schemaRightClicks       map[string]*schemaRightClickTarget
+	schemaRowH              map[string]int // path → 最近一次渲染的行高（像素），菜单纵向定位用实测值
+	lastProfileName         string
+	instanceReal            []string // 与 Instance.Options 平行的真实资产名（菜单项带引擎类型后缀）
+	refreshing              bool
+	queryRunning            bool
+	exportRunning           bool
+	queryCancel             context.CancelFunc
+	selectedTreePath        string
+	schemaLastClickPath     string
+	schemaLastClickPosition image.Point
+	schemaLastClickTime     time.Duration
+	schemaMenuTag           int
+	schemaMenuOpen          bool
+	schemaMenuNode          *SchemaNode
+	schemaMenuPath          string
+	schemaMenuClickX        int // 右键事件在树行局部坐标中的 X
+	schemaMenuX             int
+	schemaMenuY             int
+	schemaMenuClicks        []widget.Clickable
+	schemaMenuDismiss       int
+	schemaMenuJustOpened    bool   // 避免打开菜单的同一按下事件触发全屏关闭监听
+	schemaPaintSelectedPath string // 当前帧绘制快照，避免事件在 List 遍历中途改变高亮
+	schemaLayoutDiagSig     string // 最近一次树布局诊断签名，避免日志刷屏
+	schemaTreeOriginX       int
+	schemaTreeWidth         int
+	schemaListOriginY       int // 列表视口相对工作台 body 的 Y
+	schemaListViewportW     int
+	schemaListViewportH     int
+	loading                 map[string]bool
+	loadResults             chan func()
+	exportResults           chan exportCompletion
+	completionCatalogs      map[string]*completionCatalog
+	aliasRequests           chan aliasParseRequest
+	aliasResults            chan aliasParseResult
+
+	schemaDBMu             sync.Mutex
+	schemaDBs              map[string]*sql.DB
+	schemaRows             []schemaRow
+	schemaRowsCacheRoot    *SchemaNode
+	schemaRowsCacheQuery   string
+	schemaRowsCacheValid   bool
+	schemaRowsMaxWidthDP   int
+	schemaRowsMaxWidthPath string
+	schemaTreeClick        widget.Clickable
+	schemaList             widget.List
+	schemaHList            widget.List
+	schemaHScroll          widget.Scrollbar
+	schemaHOffset          float32
+	schemaMaxWidth         int
+	schemaWidth            float32
+	schemaCollapsed        bool
+	schemaSplitterDrag     gesture.Drag
+	schemaSplitterHover    bool
+	schemaSplitterActive   bool
+	schemaSplitterStartX   float32
+	schemaSplitterStartW   float32
+	splitterDrag           gesture.Drag
+	splitterValue          float32
+	splitterStartValue     float32
+	splitterStartY         float32
+	splitterTotalH         float32
+	splitterActive         bool
+	splitterHover          bool
+	splitterTag            int
+	dismissTag             int
+	completionDismissTag   int
+	tabOverflowDismissTag  int
+	tabOverflowOpen        bool
+	tabOverflowClicks      []widget.Clickable
+	activeScope            activeScope
+	status                 string
+	statusSetAt            time.Time
+	lastDuration           time.Duration
+	Grid                   *components.DataGrid
+	invalidate             func()
 }
 
 type exportCompletion struct {
@@ -273,9 +324,16 @@ func NewView() *View {
 	v.ExportResult.OnClick = v.exportResult
 	v.closeCancel.OnClick = func() { v.confirmClose = false }
 	v.closeOK.OnClick = func() { v.confirmClosePage() }
+	v.schemaRenameName = components.TextField{Placeholder: "请输入新的对象名称", Width: unit.Dp(320)}
+	v.schemaRenameCancel = components.NewButton("取消", "", components.ButtonTonal)
+	v.schemaRenameSave = components.NewButton("保存", "", components.ButtonFilled)
+	v.schemaRenameCancel.OnClick = v.closeSchemaRename
+	v.schemaRenameSave.OnClick = v.saveSchemaRename
 
 	v.schemaRoot = NewSchemaTree()
 	v.treeClicks = make(map[string]*widget.Clickable)
+	v.schemaRightClicks = make(map[string]*schemaRightClickTarget)
+	v.schemaRowH = make(map[string]int)
 	v.loading = make(map[string]bool)
 	v.loadResults = make(chan func(), 16)
 	v.exportResults = make(chan exportCompletion, 4)
@@ -383,6 +441,7 @@ func (v *View) startRefresh() {
 	// Refresh resets the browser to the connection list. Connections remain
 	// closed until the user explicitly opens one by double-clicking it.
 	v.schemaRoot = v.newConnectionSchemaRoot()
+	v.invalidateSchemaRows()
 	v.closeSchemaDBs()
 	for path := range v.loading {
 		delete(v.loading, path)
@@ -413,6 +472,7 @@ func (v *View) collapseSchema() {
 		}
 	}
 	walk(v.schemaRoot)
+	v.invalidateSchemaRows()
 }
 
 func (v *View) toggleSchemaPanel() {
@@ -454,7 +514,7 @@ func (v *View) runQuery() {
 		v.setStatus("请先在设置中维护数据库资产")
 		return
 	}
-	sqlText := strings.TrimSpace(page.Editor.Text())
+	sqlText := executionSQLText(page)
 	if sqlText == "" {
 		v.setStatus("请输入 SQL 语句")
 		return
@@ -486,7 +546,7 @@ func (v *View) runQuery() {
 	start := time.Now()
 
 	go func(page *QueryPage, profile *config.ConnectionProfile, databaseName string) {
-		rs, err := v.executeQuery(ctx, driver, dsn, sqlText, profile, databaseName)
+		rs, stmtCount, err := v.executeQuery(ctx, driver, dsn, sqlText, profile, databaseName)
 		duration := time.Since(start)
 		v.enqueueLoadResult(func() {
 			v.queryRunning = false
@@ -497,7 +557,17 @@ func (v *View) runQuery() {
 				return
 			}
 			v.applyResult(page, rs)
-			v.setStatus(fmt.Sprintf("查询成功: %d 行，%d 列，耗时 %d ms", len(rs.Rows), len(rs.Columns), duration.Milliseconds()))
+			if len(rs.Columns) == 0 {
+				if stmtCount > 1 {
+					v.setStatus(fmt.Sprintf("执行成功: %d 条语句，耗时 %d ms", stmtCount, duration.Milliseconds()))
+				} else {
+					v.setStatus(fmt.Sprintf("执行成功: 耗时 %d ms", duration.Milliseconds()))
+				}
+			} else if stmtCount > 1 {
+				v.setStatus(fmt.Sprintf("查询成功: %d 条语句，%d 行，%d 列，耗时 %d ms", stmtCount, len(rs.Rows), len(rs.Columns), duration.Milliseconds()))
+			} else {
+				v.setStatus(fmt.Sprintf("查询成功: %d 行，%d 列，耗时 %d ms", len(rs.Rows), len(rs.Columns), duration.Milliseconds()))
+			}
 			page.Status = v.status
 		})
 	}(page, &queryProfile, databaseName)
@@ -509,16 +579,16 @@ func (v *View) cancelQuery() {
 	}
 }
 
-func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p *config.ConnectionProfile, databaseName string) (ResultSet, error) {
+func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p *config.ConnectionProfile, databaseName string) (ResultSet, int, error) {
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
-		return ResultSet{}, err
+		return ResultSet{}, 0, err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return ResultSet{}, err
+		return ResultSet{}, 0, err
 	}
 	defer conn.Close()
 
@@ -527,7 +597,7 @@ func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p 
 	// 避免登录阶段因目标库权限/默认库配置导致查询根本没有结果。
 	if p.Type == config.ProfileMSSQL && databaseName != "" {
 		if _, err := conn.ExecContext(ctx, mssqlUseDatabaseSQL(databaseName)); err != nil {
-			return ResultSet{}, err
+			return ResultSet{}, 0, err
 		}
 	}
 
@@ -535,16 +605,29 @@ func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p 
 	if p.Type == config.ProfileOracle && databaseName != "" {
 		schema := strings.ReplaceAll(databaseName, "\"", "\"\"")
 		if _, err := conn.ExecContext(ctx, "ALTER SESSION SET CURRENT_SCHEMA = \""+schema+"\""); err != nil {
-			return ResultSet{}, err
+			return ResultSet{}, 0, err
 		}
 	}
 
-	rows, err := conn.QueryContext(ctx, sqlText)
-	if err != nil {
-		return ResultSet{}, err
+	statements := splitSQLStatements(sqlText)
+	if len(statements) == 0 {
+		return ResultSet{}, 0, fmt.Errorf("未找到可执行的 SQL 语句")
 	}
-	defer rows.Close()
-	return readSQLResult(rows)
+	var (
+		lastResult ResultSet
+		executed   int
+	)
+	for _, stmt := range statements {
+		rs, hasResult, _, err := executeSQLStatement(ctx, conn, stmt)
+		if err != nil {
+			return ResultSet{}, executed, err
+		}
+		executed++
+		if hasResult {
+			lastResult = rs
+		}
+	}
+	return lastResult, executed, nil
 }
 
 func mssqlUseDatabaseSQL(databaseName string) string {
@@ -618,6 +701,7 @@ func (v *View) formatSQL() {
 func (v *View) loadSchema() {
 	v.closeSchemaDBs()
 	v.schemaRoot = v.newConnectionSchemaRoot()
+	v.invalidateSchemaRows()
 	v.syncDatabaseOptions()
 }
 
@@ -763,11 +847,16 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 				// options shown in the SQL toolbar. Refresh them in the same UI
 				// frame as the tree data so the selector becomes usable immediately.
 				v.syncDatabaseOptions()
+				if !v.replaceSchemaNodeRows(node, path) {
+					v.invalidateSchemaRows()
+				}
 			} else {
 				node.Children = nil
 				node.Online = false
 				node.Desc = "打开失败"
 				node.Expanded = false
+				// Loading does not add visible children on failure. The row itself
+				// reads the node state and will be repainted by the queued result.
 			}
 			delete(v.loading, path)
 			diagnostics.Schemaf("expand.ui.done path=%q type=%s ok=%t children=%d total_ms=%d", path, node.NodeType, ok, len(node.Children), time.Since(started).Milliseconds())
@@ -840,6 +929,7 @@ func (v *View) maybeStartGlobalSchemaSearch() {
 					update.node.Count = len(update.children)
 					v.registerCompletionEntities(profile, update.node, update.children)
 				}
+				v.invalidateSchemaRows()
 			}
 			if v.schemaSearchLast == query {
 				v.schemaSearchLoading = false
@@ -1178,7 +1268,7 @@ func categoryNodes(node *SchemaNode) []*SchemaNode {
 func loadMSSQLSchemas(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
 	database := node.Payload
 	quoted := "[" + strings.ReplaceAll(database, "]", "]]") + "]"
-	query := fmt.Sprintf(`SELECT name FROM %s.sys.schemas WHERE name NOT IN ('guest','INFORMATION_SCHEMA','sys') ORDER BY name`, quoted)
+	query := fmt.Sprintf(`SELECT name FROM %s.sys.schemas ORDER BY name`, quoted)
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
@@ -1190,12 +1280,30 @@ func loadMSSQLSchemas(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*Sch
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
+		if isMSSQLHiddenSchema(name) {
+			continue
+		}
 		children = append(children, &SchemaNode{
 			Name: name, Kind: SchemaFolder, Loaded: false, NodeType: "schema",
 			Payload: database, Database: database, Schema: name,
 		})
 	}
 	return children, rows.Err()
+}
+
+// isMSSQLHiddenSchema 过滤对象树中无业务意义的 schema：guest 与
+// INFORMATION_SCHEMA/sys 为系统 schema；db_* 系列 9 个固定数据库角色
+// 在每个库中都有同名 schema 但不含任何对象（SSMS/Navicat 同样不展示），
+// 不过滤会在树里堆出 9 行噪音节点。
+func isMSSQLHiddenSchema(name string) bool {
+	switch name {
+	case "guest", "INFORMATION_SCHEMA", "sys",
+		"db_accessadmin", "db_backupoperator", "db_datareader", "db_datawriter",
+		"db_ddladmin", "db_denydatareader", "db_denydatawriter", "db_owner",
+		"db_securityadmin":
+		return true
+	}
+	return false
 }
 
 func loadMSSQLViews(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
@@ -1285,7 +1393,7 @@ func loadMSSQLFunctions(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*S
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		children = append(children, &SchemaNode{Name: name, Kind: SchemaFunction})
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaFunction, Connection: node.Connection, Database: node.DatabaseOrPayload(), Schema: node.Schema, Payload: node.Payload, NodeType: "function"})
 	}
 	return children, rows.Err()
 }
@@ -1314,7 +1422,7 @@ func loadMSSQLProcedures(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		children = append(children, &SchemaNode{Name: name, Kind: SchemaProcedure})
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaProcedure, Connection: node.Connection, Database: node.DatabaseOrPayload(), Schema: node.Schema, Payload: node.Payload, NodeType: "procedure"})
 	}
 	return children, rows.Err()
 }
@@ -1331,7 +1439,7 @@ func loadOracleFunctions(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		children = append(children, &SchemaNode{Name: name, Kind: SchemaFunction})
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaFunction, Connection: node.Connection, Database: node.DatabaseOrPayload(), Schema: node.Schema, Payload: node.Payload, NodeType: "function"})
 	}
 	return children, rows.Err()
 }
@@ -1348,7 +1456,7 @@ func loadOracleProcedures(ctx context.Context, db *sql.DB, node *SchemaNode) ([]
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		children = append(children, &SchemaNode{Name: name, Kind: SchemaProcedure})
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaProcedure, Connection: node.Connection, Database: node.DatabaseOrPayload(), Schema: node.Schema, Payload: node.Payload, NodeType: "procedure"})
 	}
 	return children, rows.Err()
 }
@@ -1375,9 +1483,15 @@ func (v *View) newPage(title, sqlText string) *QueryPage {
 		v.setStatus("已复制字段结果")
 		page.Status = v.status
 	}
-	page.Editor = widget.Editor{SingleLine: false, HorizontalScroll: true}
-	page.Editor.SelectionLineHeight = true
-	page.Editor.CaretLineHeight = true
+	page.Editor = gvEditor.Editor{
+		Alignment:        text.Start,
+		LineHeight:       theme.CurrentEditorLineHeight(),
+		LineHeightScale:  1,
+		WrapLine:         theme.CurrentEditorWordWrap(),
+		SoftTab:          false,
+		TabWidth:         4,
+		LineNumberGutter: unit.Dp(12),
+	}
 	page.Editor.SetText(sqlText)
 	// 新页签插入队首并立即激活：标签再多也始终在第一位可见。
 	v.pages = append([]*QueryPage{page}, v.pages...)
@@ -1857,12 +1971,19 @@ func (v *View) currentProfileName() string {
 }
 
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	editorTextSize = theme.CurrentEditorTextSize()
+	editorLinePitch = theme.CurrentEditorLineHeight()
+	tabOverflowWasOpen := v.tabOverflowOpen
 	// A SelectBox is rendered in a local overlay, so it cannot observe a
 	// pointer press outside its own bounds. The page-level pass-through target
 	// closes the export menu whenever another control receives a press.
-	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
-	event.Op(gtx.Ops, &v.dismissTag)
 	if v.ExportFormat.Open() || v.Instance.Open() || v.Schema.Open() {
+		// Keep PassOp scoped to the dismiss listener. Applying it to the whole
+		// page also makes ordinary buttons pass-through, so a menu click can
+		// reach the table row underneath and close itself before running.
+		pass := pointer.PassOp{}.Push(gtx.Ops)
+		event.Op(gtx.Ops, &v.dismissTag)
+		pass.Pop()
 		for {
 			e, ok := gtx.Event(pointer.Filter{Target: &v.dismissTag, Kinds: pointer.Press})
 			if !ok {
@@ -1876,23 +1997,10 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		}
 	}
 	v.processButtons(gtx)
-	v.processEditorShortcuts(gtx, v.currentPage())
-	// 「显示所有页签」浮层打开时，在根布局注册全区域按下监听：
-	// 点击浮层以外的任何位置（编辑器/对象树/结果集…）都会收起。
-	// PassOp 保证该按下的原始语义（如切换其他页签）不受影响。
-	if v.tabOverflowOpen {
-		defer pointer.PassOp{}.Push(gtx.Ops).Pop()
-		defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
-		event.Op(gtx.Ops, &v.tabOverflowDismissTag)
-		for {
-			e, ok := gtx.Event(pointer.Filter{Target: &v.tabOverflowDismissTag, Kinds: pointer.Press})
-			if !ok {
-				break
-			}
-			if _, ok := e.(pointer.Event); ok {
-				v.tabOverflowOpen = false
-			}
-		}
+	if v.schemaRenameOpen {
+		v.processSchemaRenameKeys(gtx)
+	} else if !v.confirmClose {
+		v.processEditorShortcuts(gtx, v.currentPage())
 	}
 	v.drainLoadResults()
 	v.drainExportResults()
@@ -1901,23 +2009,72 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// Keep the environment indicator bound to the active tab even when the
 	// object browser finishes loading metadata asynchronously.
 	v.syncDatabaseOptions()
-	if v.confirmClose {
-		return gio.Stack{Alignment: gio.Center}.Layout(gtx,
-			gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-				return components.Background(gtx, theme.ColorScrimOverlay, func(gtx gio.Context) gio.Dimensions {
-					return gio.Dimensions{Size: gtx.Constraints.Max}
-				})
-			}),
-			gio.Stacked(func(gtx gio.Context) gio.Dimensions { return v.layoutCloseConfirm(gtx, th) }),
-		)
-	}
+	modalVisible := v.confirmClose || v.schemaRenameOpen
 	// 有异步加载任务时持续刷新，以便加载完成后立即显示结果并隐藏 loading。
-	if v.queryRunning || v.exportRunning || len(v.loading) > 0 || v.schemaSearchLoading || v.completionWorkPending() {
+	if v.queryRunning || v.exportRunning || v.schemaDDLRunning || v.schemaSourceRunning || v.schemaRenameBusy || len(v.loading) > 0 || v.schemaSearchLoading || v.completionWorkPending() {
 		gtx.Execute(op.InvalidateCmd{At: time.Now().Add(100 * time.Millisecond)})
 	}
-	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutBody(gtx, th) }),
+	dims := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+			if modalVisible {
+				// Keep the page visible under the scrim, but prevent its controls
+				// from registering focus and pointer handlers while the modal is open.
+				gtx = gtx.Disabled()
+			}
+			return v.layoutBody(gtx, th)
+		}),
 	)
+	if !modalVisible {
+		v.processTabOverflowDismiss(gtx, tabOverflowWasOpen)
+	}
+	if v.confirmClose {
+		v.closeConfirmModal.Visible = true
+		return v.closeConfirmModal.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return v.layoutCloseConfirm(gtx, th)
+		})
+	}
+	v.closeConfirmModal.Visible = false
+	if v.schemaRenameOpen {
+		v.schemaRenameModal.Visible = true
+		return v.schemaRenameModal.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSchemaRenameModal(gtx, th)
+		})
+	}
+	v.schemaRenameModal.Visible = false
+	return dims
+}
+
+// processTabOverflowDismiss registers the full-page dismiss target after the
+// page content has been laid out. It is pass-through, but because it is the
+// last pointer target in the frame it receives the press together with the
+// foremost control instead of blocking popup menu items or the editor.
+func (v *View) processTabOverflowDismiss(gtx gio.Context, wasOpen bool) {
+	if !wasOpen && !v.tabOverflowOpen {
+		return
+	}
+	// The popup itself is deferred by layoutTabOverflow so it is painted above
+	// the toolbar. Defer this listener as well, after that popup, making it the
+	// last hit target while keeping it pass-through.
+	var call op.CallOp
+	func() {
+		macro := op.Record(gtx.Ops)
+		pass := pointer.PassOp{}.Push(gtx.Ops)
+		pageClip := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
+		event.Op(gtx.Ops, &v.tabOverflowDismissTag)
+		pageClip.Pop()
+		pass.Pop()
+		call = macro.Stop()
+	}()
+	op.Defer(gtx.Ops, call)
+	for {
+		e, ok := gtx.Event(pointer.Filter{Target: &v.tabOverflowDismissTag, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		if _, ok := e.(pointer.Event); ok {
+			v.tabOverflowOpen = false
+		}
+	}
 }
 
 func (v *View) processEditorShortcuts(gtx gio.Context, page *QueryPage) {
@@ -1951,6 +2108,53 @@ func (v *View) processEditorShortcuts(gtx gio.Context, page *QueryPage) {
 			page.Editor.SetCaret(n, n)
 		}
 	}
+	if theme.CurrentEditorAutoIndent() && !page.Completion.visible {
+		for _, name := range []key.Name{key.NameEnter, key.NameReturn} {
+			for {
+				e, ok := gtx.Event(key.Filter{Focus: &page.Editor, Name: name})
+				if !ok {
+					break
+				}
+				ke, ok := e.(key.Event)
+				if ok && ke.State == key.Press {
+					v.insertAutoIndent(page)
+				}
+			}
+		}
+	}
+}
+
+func (v *View) insertAutoIndent(page *QueryPage) {
+	if page == nil {
+		return
+	}
+	text := page.Editor.Text()
+	start, _ := page.Editor.Selection()
+	if start < 0 {
+		start = 0
+	}
+	runes := []rune(text)
+	if start > len(runes) {
+		start = len(runes)
+	}
+	lineStart := start
+	for lineStart > 0 {
+		r := runes[lineStart-1]
+		if r == '\n' || r == '\r' {
+			break
+		}
+		lineStart--
+	}
+	indentEnd := lineStart
+	for indentEnd < len(runes) {
+		r := runes[indentEnd]
+		if r != ' ' && r != '\t' {
+			break
+		}
+		indentEnd++
+	}
+	indent := string(runes[lineStart:indentEnd])
+	page.Editor.Insert("\n" + indent)
 }
 
 func clampInt(v, lo, hi int) int {
@@ -2114,7 +2318,15 @@ func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimension
 
 func (v *View) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	children := []gio.FlexChild{
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSchemaTree(gtx, th) }),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			// The schema tree is the first child of the body flex, so its local
+			// origin is also the body origin. Keep the measured width for the
+			// top-level context menu clamp.
+			v.schemaTreeOriginX = 0
+			dims := v.layoutSchemaTree(gtx, th)
+			v.schemaTreeWidth = dims.Size.X
+			return dims
+		}),
 	}
 	if !v.schemaCollapsed {
 		children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -2139,6 +2351,16 @@ func (v *View) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				return gio.Dimensions{Size: gtx.Constraints.Max}
 			}
 			return v.layoutSchemaSplitterOverlay(gtx)
+		}),
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+			if v.schemaCollapsed || !v.schemaMenuOpen {
+				return gio.Dimensions{}
+			}
+			// The menu is deliberately outside the scrolling tree. Its position
+			// is resolved only after the tree/list child has finished layout, so
+			// List.Position contains the final scroll state for this frame.
+			v.updateSchemaMenuPosition(gtx)
+			return v.layoutSchemaMenu(gtx, th)
 		}),
 	)
 }
@@ -2269,9 +2491,10 @@ func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions
 			searchWidth = 120
 		}
 		v.schemaSearch.Width = unit.Dp(searchWidth)
-		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+		listOriginY := 0
+		main := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
+				dims := components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
 					return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 						return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 							gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
@@ -2289,15 +2512,22 @@ func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions
 						)
 					})
 				})
+				listOriginY += dims.Size.Y
+				return dims
 			}),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(8), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				dims := gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(8), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 					return v.schemaSearch.Layout(gtx, th)
 				})
+				listOriginY += dims.Size.Y
+				return dims
 			}),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 				v.maybeStartGlobalSchemaSearch()
-				v.schemaRows = v.flattenSchema(v.schemaRoot)
+				v.ensureSchemaRows()
+				v.schemaListOriginY = listOriginY
+				v.schemaListViewportW = gtx.Constraints.Max.X
+				v.schemaListViewportH = gtx.Constraints.Max.Y
 				if len(v.schemaRows) == 0 {
 					return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -2309,7 +2539,7 @@ func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions
 				if viewportW <= 0 {
 					viewportW = 1
 				}
-				maxWidth := gtx.Dp(unit.Dp(v.treeMaxWidth()))
+				maxWidth := gtx.Dp(unit.Dp(v.schemaRowsMaxWidthDP))
 				if maxWidth < viewportW {
 					maxWidth = viewportW
 				}
@@ -2339,19 +2569,38 @@ func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions
 					}
 				}
 
-				dims := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+				// Snapshot the selection before List starts invoking row callbacks.
+				// Pointer events are consumed while the list is traversed; using the
+				// mutable field directly would paint rows before and after the event
+				// with different selections in one frame.
+				v.schemaPaintSelectedPath = v.selectedTreePath
+				// Pointer events may change the visible-row slice while List is
+				// invoking callbacks. Keep this frame's traversal immutable; the
+				// patched slice is consumed by the next frame.
+				rows := v.schemaRows
+				layoutStarted := time.Now()
+				listDims := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 					gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 						gtx.Constraints.Min.X = viewportW
 						gtx.Constraints.Max.X = viewportW
-						return vList.Layout(gtx, len(v.schemaRows), func(gtx gio.Context, index int) gio.Dimensions {
-							row := v.schemaRows[index]
+						listDims := vList.Layout(gtx, len(rows), func(gtx gio.Context, index int) gio.Dimensions {
+							row := rows[index]
 							return v.layoutSchemaNode(gtx, th, row.node, row.depth, row.path)
 						})
+						v.schemaListViewportH = listDims.Size.Y
+						return listDims
 					}),
 					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 						return hScroll.Layout(gtx, gio.Horizontal, start, end)
 					}),
 				)
+				dims := listDims
+				layoutElapsed := time.Since(layoutStarted)
+				schemaDiag := fmt.Sprintf("rows=%d first=%d offset=%d count=%d", len(rows), v.schemaList.Position.First, v.schemaList.Position.Offset, v.schemaList.Position.Count)
+				if layoutElapsed >= 5*time.Millisecond || schemaDiag != v.schemaLayoutDiagSig {
+					v.schemaLayoutDiagSig = schemaDiag
+					diagnostics.Schemaf("tree.layout %s layout_us=%d", schemaDiag, layoutElapsed.Microseconds())
+				}
 				if d := v.schemaHScroll.ScrollDistance(); d != 0 {
 					v.schemaHOffset += d * float32(maxWidth)
 					maxOffset := float32(maxWidth - viewportW)
@@ -2366,24 +2615,166 @@ func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions
 					}
 				}
 				return dims
+
 			}),
 		)
+		return main
 	})
 }
 
 func (v *View) treeMaxWidth() int {
+	maxWidth, _ := v.treeMaxWidthInfo()
+	return maxWidth
+}
+
+func (v *View) treeMaxWidthInfo() (int, string) {
 	maxWidth := 0
+	maxPath := ""
 	for _, row := range v.schemaRows {
-		w := row.depth*12 + len([]rune(row.node.Name))*7 + 30
+		w := schemaRowWidth(row)
 		if w > maxWidth {
 			maxWidth = w
+			maxPath = row.path
 		}
 	}
-	return maxWidth
+	return maxWidth, maxPath
+}
+
+func schemaRowWidth(row schemaRow) int {
+	if row.node == nil {
+		return 0
+	}
+	return row.depth*12 + len([]rune(schemaNodeDisplayName(row.node)))*7 + 30
 }
 
 func (v *View) flattenSchema(root *SchemaNode) []schemaRow {
 	return filterSchemaRows(root, v.schemaSearch.Editor.Text())
+}
+
+// invalidateSchemaRows keeps the previous slice available for the frame that
+// is currently processing an input event, but forces the next frame to rebuild
+// the visible rows. Rebuilding on every frame is expensive for databases with
+// thousands of tables/views and made collapse feel slower than the query.
+func (v *View) invalidateSchemaRows() {
+	v.schemaRowsCacheValid = false
+	v.schemaRowsCacheRoot = nil
+	v.schemaRowsMaxWidthDP = 0
+	v.schemaRowsMaxWidthPath = ""
+}
+
+// ensureSchemaRows rebuilds the flattened tree only when the tree root,
+// search text or an explicit structural invalidation changed.
+func (v *View) ensureSchemaRows() {
+	query := v.schemaSearch.Editor.Text()
+	if v.schemaRowsCacheValid && v.schemaRowsCacheRoot == v.schemaRoot && v.schemaRowsCacheQuery == query {
+		return
+	}
+	started := time.Now()
+	v.schemaRows = v.flattenSchema(v.schemaRoot)
+	v.schemaRowsCacheRoot = v.schemaRoot
+	v.schemaRowsCacheQuery = query
+	v.schemaRowsCacheValid = true
+	v.schemaRowsMaxWidthDP, v.schemaRowsMaxWidthPath = v.treeMaxWidthInfo()
+	diagnostics.Schemaf("rows.rebuild query=%t rows=%d elapsed_ms=%d", strings.TrimSpace(query) != "", len(v.schemaRows), time.Since(started).Milliseconds())
+}
+
+// replaceSchemaNodeRows updates only the visible descendants of one folder.
+// Search results intentionally keep their recursive matching semantics and
+// therefore fall back to the normal invalidation path.
+func (v *View) replaceSchemaNodeRows(node *SchemaNode, path string) bool {
+	if node == nil || !v.schemaRowsCacheValid || v.schemaRowsCacheRoot != v.schemaRoot ||
+		strings.TrimSpace(v.schemaRowsCacheQuery) != "" {
+		return false
+	}
+	index := -1
+	for i, row := range v.schemaRows {
+		if row.path == path {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return false
+	}
+
+	start := index + 1
+	end := start
+	prefix := path + "/"
+	for end < len(v.schemaRows) && strings.HasPrefix(v.schemaRows[end].path, prefix) {
+		end++
+	}
+	branch := []schemaRow(nil)
+	if node.Expanded {
+		branch = flattenSchemaChildren(node, v.schemaRows[index].depth+1, path)
+	}
+	removed := end - start
+	added := len(branch)
+	if removed == 0 && added == 0 {
+		return true
+	}
+	removedMax := false
+	if removed > 0 && v.schemaRowsMaxWidthPath != "" {
+		for i := start; i < end; i++ {
+			if v.schemaRows[i].path == v.schemaRowsMaxWidthPath {
+				removedMax = true
+				break
+			}
+		}
+	}
+
+	rows := make([]schemaRow, 0, len(v.schemaRows)-removed+added)
+	rows = append(rows, v.schemaRows[:start]...)
+	rows = append(rows, branch...)
+	rows = append(rows, v.schemaRows[end:]...)
+	v.schemaRows = rows
+	v.adjustSchemaListPosition(start, removed, added)
+
+	if removedMax {
+		v.schemaRowsMaxWidthDP, v.schemaRowsMaxWidthPath = v.treeMaxWidthInfo()
+	}
+	if added > 0 {
+		for _, row := range branch {
+			if width := schemaRowWidth(row); width > v.schemaRowsMaxWidthDP {
+				v.schemaRowsMaxWidthDP = width
+				v.schemaRowsMaxWidthPath = row.path
+			}
+		}
+	}
+	v.schemaRowsCacheRoot = v.schemaRoot
+	v.schemaRowsCacheQuery = v.schemaSearch.Editor.Text()
+	v.schemaRowsCacheValid = true
+	diagnostics.Schemaf("rows.patch path=%q removed=%d added=%d rows=%d", path, removed, added, len(v.schemaRows))
+	return true
+}
+
+// adjustSchemaListPosition keeps the first visible row stable when a branch
+// is inserted or removed above it. layout.List recalculates Count and offsets
+// on the next layout, but it must not retain an index into deleted rows.
+func (v *View) adjustSchemaListPosition(start, removed, added int) {
+	position := &v.schemaList.Position
+	oldFirst := position.First
+	if removed > 0 {
+		end := start + removed
+		switch {
+		case oldFirst >= end:
+			position.First = oldFirst - removed + added
+		case oldFirst >= start:
+			// The old first row was inside the replaced branch. Keep the
+			// viewport at the first newly inserted row, or its following row
+			// when the branch is collapsed.
+			position.First = start
+			position.Offset = 0
+		}
+	} else if added > 0 && oldFirst >= start {
+		position.First = oldFirst + added
+	}
+	if position.First < 0 {
+		position.First = 0
+	}
+	if position.First > len(v.schemaRows) {
+		position.First = len(v.schemaRows)
+		position.Offset = 0
+	}
 }
 
 func (v *View) schemaChildren(gtx gio.Context, th *theme.Theme, node *SchemaNode, depth int, path string) []gio.FlexChild {
@@ -2402,56 +2793,59 @@ func (v *View) schemaChildren(gtx gio.Context, th *theme.Theme, node *SchemaNode
 }
 
 func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNode, depth int, path string) gio.Dimensions {
+	if node == nil {
+		return gio.Dimensions{}
+	}
+	click := v.treeClick(path)
 	if node.Kind == SchemaFolder {
-		click := v.treeClick(path)
 		if cl, ok := click.Update(gtx); ok {
+			v.closeSchemaMenu()
 			v.selectedTreePath = path
-			if cl.NumClicks >= 2 {
-				// Connections are closed by default. The first double-click opens
-				// that specific profile and loads its database list; later double-
-				// clicks simply toggle the already loaded branch.
-				if !node.Loaded {
-					v.startLoadNode(node, path)
-				} else {
-					node.Expanded = !node.Expanded
-				}
-			} else if cl.NumClicks == 1 {
+			arrowClick := schemaExpanderClickPosition(cl.Position, depth)
+			doubleClick := v.schemaClickIsDouble(path, cl)
+			if arrowClick && !doubleClick {
+				diagnostics.Schemaf("schema.click path=%q area=expander clicks=%d double=%t x=%d y=%d action=toggle", path, cl.NumClicks, doubleClick, cl.Position.X, cl.Position.Y)
+				v.toggleSchemaNode(node, path)
+			} else if !arrowClick && doubleClick {
+				diagnostics.Schemaf("schema.click path=%q area=row clicks=%d double=%t x=%d y=%d action=toggle", path, cl.NumClicks, doubleClick, cl.Position.X, cl.Position.Y)
+				v.toggleSchemaNode(node, path)
+			} else if !arrowClick {
+				diagnostics.Schemaf("schema.click path=%q area=row clicks=%d double=%t x=%d y=%d action=select", path, cl.NumClicks, doubleClick, cl.Position.X, cl.Position.Y)
 				switch node.NodeType {
 				case "database", "schema":
-					// 单击库/Schema 仅选中：高亮并记录作用域，
-					// 由用户手动点击「新建」生成绑定该库的标签页；
-					// 不改当前页签绑定，也不自动建页。
 					v.selectDatabaseNode(node, path)
 				default:
 					v.setActiveScope(node)
 				}
 			}
+			click.ResetClickCount()
 		}
-		hovered := click.Hovered()
-		active := v.selectedTreePath == path || hovered
-		return click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			expander := "▸"
-			if node.Expanded {
-				expander = "▾"
-			}
-			if v.loading[path] {
-				expander = "↻"
-			}
-			icon := icons.IconFolder
-			switch node.NodeType {
-			case "connection":
-				icon = icons.IconServer
-			case "database":
-				icon = icons.IconDatabase
-			case "tables", "views":
-				icon = icons.IconTable
-			case "functions":
-				icon = icons.IconZap
-			case "procedures":
-				icon = icons.IconServer
-			}
-			return v.schemaNode(gtx, th, expander, icon, node.Name, active, depth, node.Count, node.Desc, node.Online)
+		active := v.schemaPaintSelectedPath == path
+		expander := "▸"
+		if node.Expanded {
+			expander = "▾"
+		}
+		if v.loading[path] {
+			expander = "↻"
+		}
+		icon := icons.IconFolder
+		switch node.NodeType {
+		case "connection":
+			icon = icons.IconServer
+		case "database":
+			icon = icons.IconDatabase
+		case "tables", "views":
+			icon = icons.IconTable
+		case "functions":
+			icon = icons.IconZap
+		case "procedures":
+			icon = icons.IconServer
+		}
+		dims := click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return v.schemaNode(gtx, th, expander, icon, schemaNodeDisplayName(node), active, depth, node.Count, node.Desc, node.Online)
 		})
+		v.recordSchemaRowHeight(path, dims.Size.Y)
+		return dims
 	}
 
 	icon := icons.IconTable
@@ -2463,19 +2857,472 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 	case SchemaProcedure:
 		icon = icons.IconServer
 	}
-	click := v.treeClick(path)
+	active := v.schemaPaintSelectedPath == path
 	if cl, ok := click.Update(gtx); ok {
+		v.closeSchemaMenu()
 		v.selectedTreePath = path
 		v.setActiveScope(node)
-		if cl.NumClicks >= 2 && (node.Kind == SchemaTable || node.Kind == SchemaView) {
+		if v.schemaClickIsDouble(path, cl) && (node.Kind == SchemaTable || node.Kind == SchemaView) {
 			v.openSchemaTable(node)
 		}
+		click.ResetClickCount()
 	}
-	hovered := click.Hovered()
-	active := v.selectedTreePath == path || hovered
-	return click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-		return v.schemaNode(gtx, th, "", icon, node.Name, active, depth, node.Count, node.Desc, node.Online)
+	dims := click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		return v.schemaNode(gtx, th, "", icon, schemaNodeDisplayName(node), active, depth, node.Count, node.Desc, node.Online)
 	})
+	v.recordSchemaRowHeight(path, dims.Size.Y)
+	v.handleSchemaSecondaryClick(gtx, node, path, dims.Size)
+	return dims
+}
+
+// recordSchemaRowHeight 记录某节点的实际渲染行高（像素），
+// 供右键菜单纵向定位按真实行距累加，避免硬编码行距造成的漂移。
+func (v *View) recordSchemaRowHeight(path string, h int) {
+	if h <= 0 {
+		return
+	}
+	if v.schemaRowH == nil {
+		v.schemaRowH = make(map[string]int)
+	}
+	v.schemaRowH[path] = h
+}
+
+type schemaMenuItem struct{ label, action string }
+
+func (v *View) handleSchemaSecondaryClick(gtx gio.Context, node *SchemaNode, path string, rowSize image.Point) {
+	if node == nil || node.Kind == SchemaFolder {
+		return
+	}
+	target := v.schemaRightClick(path)
+	if rowSize.X <= 0 {
+		rowSize.X = gtx.Constraints.Max.X
+	}
+	if rowSize.Y <= 0 {
+		rowSize.Y = gtx.Dp(28)
+	}
+	// Register the secondary-button target after the row has been laid out,
+	// using exactly the row's dimensions. PassOp lets the normal Clickable
+	// continue receiving primary-button events for the same row.
+	pass := pointer.PassOp{}.Push(gtx.Ops)
+	rowClip := clip.Rect{Max: rowSize}.Push(gtx.Ops)
+	event.Op(gtx.Ops, target)
+	rowClip.Pop()
+	pass.Pop()
+	for {
+		e, ok := gtx.Event(pointer.Filter{Target: target, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		pe, ok := e.(pointer.Event)
+		if !ok || !pe.Buttons.Contain(pointer.ButtonSecondary) {
+			continue
+		}
+		// A malformed/duplicated hit area must not replace the first target
+		// selected by this pointer press in the same frame.
+		if v.schemaMenuJustOpened {
+			continue
+		}
+		v.selectedTreePath = path
+		v.schemaMenuNode = node
+		v.schemaMenuPath = path
+		v.schemaMenuClickX = int(pe.Position.X)
+		v.schemaMenuOpen = true
+		v.schemaMenuClicks = nil
+		v.schemaMenuJustOpened = true
+		// 弹出后把键盘焦点交给菜单标签，菜单打开期间 Esc 可关闭；
+		// 关闭后焦点自动回到编辑器。
+		gtx.Execute(key.FocusCmd{Tag: &v.schemaMenuTag})
+	}
+}
+
+// schemaRightClickTarget must have non-zero size. A pointer to an empty
+// struct is allowed to share an address with other zero-size allocations,
+// which would make every row use the same Gio event tag.
+type schemaRightClickTarget struct {
+	path string
+}
+
+func (v *View) schemaRightClick(path string) *schemaRightClickTarget {
+	if v.schemaRightClicks == nil {
+		v.schemaRightClicks = make(map[string]*schemaRightClickTarget)
+	}
+	if target := v.schemaRightClicks[path]; target != nil {
+		return target
+	}
+	target := &schemaRightClickTarget{path: path}
+	v.schemaRightClicks[path] = target
+	return target
+}
+
+// schemaRowMenuY 返回目标行顶部在「列表视口坐标系」中的 Y。
+// 依据 vendored layout.List 的 Position 语义：item First 顶部位于
+// 视口 -Offset 处，其后的行按各自实测高度顺序累加。硬编码行距曾导致
+// 滚动后菜单偏离点击行（漂移量 = Σ(行距-实测高)）。
+func (v *View) schemaRowMenuY(path string, gtx gio.Context) int {
+	index := -1
+	for i, row := range v.schemaRows {
+		if row.path == path {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return 0
+	}
+	y := -v.schemaList.Position.Offset
+	for i := v.schemaList.Position.First; i < index; i++ {
+		y += v.schemaRowHeightAt(i)
+	}
+	return y
+}
+
+// schemaRowHeightAt 返回第 i 个扁平行最近的实测渲染高度；未记录时给保守估计。
+func (v *View) schemaRowHeightAt(i int) int {
+	if i >= 0 && i < len(v.schemaRows) {
+		if h, ok := v.schemaRowH[v.schemaRows[i].path]; ok && h > 0 {
+			return h
+		}
+	}
+	return 28
+}
+
+func (v *View) schemaRowHeightAtPath(path string, fallback int) int {
+	for i, row := range v.schemaRows {
+		if row.path == path {
+			if h := v.schemaRowHeightAt(i); h > 0 {
+				return h
+			}
+		}
+	}
+	return fallback
+}
+
+func (v *View) schemaMenuItems() []schemaMenuItem {
+	if v.schemaMenuNode == nil {
+		return nil
+	}
+	switch v.schemaMenuNode.Kind {
+	case SchemaTable:
+		return []schemaMenuItem{{"复制名称", "copy"}, {"重命名", "rename"}, {"导出表结构", "export_schema"}}
+	case SchemaView:
+		return []schemaMenuItem{{"复制名称", "copy"}, {"重命名", "rename"}, {"查看源码", "source"}}
+	case SchemaProcedure:
+		return []schemaMenuItem{{"执行存储过程", "execute_procedure"}, {"查看源码", "source"}, {"复制名称", "copy"}, {"重命名", "rename"}}
+	case SchemaFunction:
+		return []schemaMenuItem{{"查看源码", "source"}, {"复制名称", "copy"}, {"重命名", "rename"}}
+	}
+	return nil
+}
+
+func (v *View) closeSchemaMenu() {
+	v.schemaMenuOpen = false
+	v.schemaMenuNode = nil
+	v.schemaMenuPath = ""
+	v.schemaMenuJustOpened = false
+}
+
+// updateSchemaMenuPosition converts the row-local right-click anchor into
+// body coordinates. It runs after the tree child has laid out the List, so
+// Position.First/Offset and the measured row heights are final for this frame.
+func (v *View) updateSchemaMenuPosition(gtx gio.Context) {
+	if !v.schemaMenuOpen || v.schemaMenuNode == nil {
+		return
+	}
+	path := v.schemaMenuPath
+	if path == "" {
+		return
+	}
+	width := gtx.Dp(unit.Dp(210))
+	if width <= 0 {
+		width = 210
+	}
+	margin := gtx.Dp(unit.Dp(4))
+	if margin <= 0 {
+		margin = 4
+	}
+
+	// The event position is local to the row target. Add the tree origin and
+	// keep the popup inside the object-browser panel whenever it fits.
+	x := v.schemaTreeOriginX + v.schemaMenuClickX + gtx.Dp(unit.Dp(10))
+	if v.schemaTreeWidth >= width+margin*2 {
+		minX := v.schemaTreeOriginX + margin
+		maxX := v.schemaTreeOriginX + v.schemaTreeWidth - width - margin
+		if x < minX {
+			x = minX
+		}
+		if x > maxX {
+			x = maxX
+		}
+	}
+
+	rowH := v.schemaRowHeightAtPath(path, gtx.Dp(unit.Dp(28)))
+	if rowH <= 0 {
+		rowH = 28
+	}
+	y := v.schemaListOriginY + v.schemaRowMenuY(path, gtx) + rowH
+	v.schemaMenuX = x
+	v.schemaMenuY = y
+}
+
+func (v *View) layoutSchemaMenu(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	items := v.schemaMenuItems()
+	if len(items) == 0 {
+		v.closeSchemaMenu()
+		return gio.Dimensions{}
+	}
+	if !v.schemaMenuOpen {
+		return gio.Dimensions{}
+	}
+	// 树被刷新/切换后节点可能已失效：此时自动关闭菜单。
+	if !v.schemaMenuNodeStillVisible() {
+		v.closeSchemaMenu()
+		return gio.Dimensions{}
+	}
+	if len(v.schemaMenuClicks) != len(items) {
+		v.schemaMenuClicks = make([]widget.Clickable, len(items))
+	}
+	width := gtx.Dp(unit.Dp(210))
+	if width <= 0 {
+		width = 210
+	}
+	itemH := gtx.Dp(unit.Dp(30))
+	if itemH <= 0 {
+		itemH = 30
+	}
+	padding := gtx.Dp(unit.Dp(2))
+	if padding <= 0 {
+		padding = 2
+	}
+	menuH := padding*2 + itemH*len(items)
+	viewW, viewH := gtx.Constraints.Max.X, gtx.Constraints.Max.Y
+	if viewW <= 0 {
+		viewW = width
+	}
+	if viewH <= 0 {
+		viewH = menuH
+	}
+
+	x, y := v.schemaMenuX, v.schemaMenuY
+	if x+width > viewW {
+		x = viewW - width
+	}
+	if y+menuH > viewH {
+		y = viewH - menuH
+	}
+	if x < 0 {
+		x = 0
+	}
+	if y < 0 {
+		y = 0
+	}
+	v.schemaMenuX, v.schemaMenuY = x, y
+	menuRect := image.Rectangle{Min: image.Pt(x, y), Max: image.Pt(x+width, y+menuH)}
+
+	// The secondary press that opened the menu is delivered to this newly
+	// registered full-body target as well. Ignore dismissal for that frame;
+	// subsequent frames use the normal outside-click behavior.
+	ignoreDismiss := v.schemaMenuJustOpened
+	v.schemaMenuJustOpened = false
+	pass := pointer.PassOp{}.Push(gtx.Ops)
+	bodyClip := clip.Rect{Max: image.Pt(viewW, viewH)}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &v.schemaMenuDismiss)
+	bodyClip.Pop()
+	pass.Pop()
+	for {
+		if ignoreDismiss {
+			break
+		}
+		e, ok := gtx.Event(pointer.Filter{Target: &v.schemaMenuDismiss, Kinds: pointer.Press | pointer.Scroll})
+		if !ok {
+			break
+		}
+		pe, ok := e.(pointer.Event)
+		if !ok {
+			continue
+		}
+		if pe.Kind == pointer.Press && image.Pt(int(pe.Position.X), int(pe.Position.Y)).In(menuRect) {
+			continue // 菜单项上的按下交给菜单项自身处理
+		}
+		v.closeSchemaMenu()
+	}
+	if !v.schemaMenuOpen {
+		return gio.Dimensions{Size: image.Pt(viewW, viewH)}
+	}
+
+	// Esc 关闭：菜单弹出时焦点已交给 schemaMenuTag（见 handleSchemaSecondaryClick）。
+	for {
+		e, ok := gtx.Event(
+			key.FocusFilter{Target: &v.schemaMenuTag},
+			key.Filter{Focus: &v.schemaMenuTag, Name: key.NameEscape},
+		)
+		if !ok {
+			break
+		}
+		if ke, ok := e.(key.Event); ok && ke.State == key.Press {
+			v.closeSchemaMenu()
+		}
+	}
+	if !v.schemaMenuOpen {
+		return gio.Dimensions{Size: image.Pt(viewW, viewH)}
+	}
+
+	trans := op.Offset(image.Pt(x, y)).Push(gtx.Ops)
+	p := gtx
+	p.Constraints.Min = image.Pt(width, menuH)
+	p.Constraints.Max = image.Pt(width, menuH)
+	components.Card(p, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			children := make([]gio.FlexChild, 0, len(items))
+			for i, item := range items {
+				i, item := i, item
+				children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					gtx.Constraints.Min.Y = itemH
+					gtx.Constraints.Max.Y = itemH
+					clicked := v.schemaMenuClicks[i].Clicked(gtx)
+					hovered := v.schemaMenuClicks[i].Hovered()
+					bg := theme.ColorSurfaceContainerHigh
+					if hovered {
+						bg = theme.ColorSecondaryContainer
+					}
+					dims := v.schemaMenuClicks[i].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+						return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
+							return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+								lbl := material.Body1(th.Theme, item.label)
+								lbl.Color = theme.ColorOnSurface
+								lbl.TextSize = unit.Sp(11)
+								// Stack.W keeps the label left aligned while centering its
+								// natural line box vertically inside the fixed menu row.
+								return gio.Stack{Alignment: gio.W}.Layout(gtx,
+									gio.Stacked(lbl.Layout),
+								)
+							})
+						})
+					})
+					if clicked {
+						node := v.schemaMenuNode
+						path := v.schemaMenuPath
+						v.closeSchemaMenu()
+						v.handleSchemaMenuAction(gtx, item.action, node, path)
+					}
+					return dims
+				}))
+			}
+			return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children...)
+		})
+	})
+	trans.Pop()
+	// Occupy the body so the overlay remains part of the top-level Stack while
+	// the card itself is placed at the resolved menu coordinates.
+	return gio.Dimensions{Size: image.Pt(viewW, viewH)}
+}
+
+// schemaMenuNodeStillVisible 报告菜单目标节点当前是否仍在展开树中。
+func (v *View) schemaMenuNodeStillVisible() bool {
+	if v.schemaMenuNode == nil {
+		return false
+	}
+	for _, row := range v.schemaRows {
+		if row.node == v.schemaMenuNode {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *View) handleSchemaMenuAction(gtx gio.Context, action string, node *SchemaNode, path string) {
+	if node == nil {
+		return
+	}
+	if action == "rename" {
+		v.openSchemaRename(gtx, node, path)
+		return
+	}
+	if action == "export_schema" {
+		v.startSchemaDDLExport(node)
+		return
+	}
+	if action == "source" {
+		v.startSchemaSourceView(node)
+		return
+	}
+	if action == "copy" {
+		gtx.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(node.Name))})
+		v.setStatus("已复制对象名称")
+		return
+	}
+	p := v.profileByName(node.Connection)
+	if p == nil {
+		p = v.profileForPage(v.currentPage())
+	}
+	name := v.schemaNodeObjectName(node, p)
+	sqlText := v.schemaMenuSQL(action, node, name, p)
+	if sqlText == "" {
+		v.setStatus("该对象暂不支持此操作")
+		return
+	}
+	page := v.newPage(node.Name, sqlText)
+	page.Connection = node.Connection
+	if page.Connection == "" && p != nil {
+		page.Connection = p.Name
+	}
+	page.Database = node.DatabaseOrPayload()
+	v.syncDatabaseOptions()
+	v.syncEnvironmentSelection()
+	if action == "execute_procedure" {
+		v.runQuery()
+	} else {
+		v.setStatus("已生成 " + node.Name + " 操作 SQL")
+	}
+}
+
+func (v *View) schemaNodeObjectName(node *SchemaNode, p *config.ConnectionProfile) string {
+	if node == nil {
+		return ""
+	}
+	name := node.Name
+	if node.Schema != "" && !strings.Contains(name, ".") {
+		name = node.Schema + "." + name
+	}
+	return v.quoteObjectNameForProfile(name, p)
+}
+
+func (v *View) schemaMenuSQL(action string, node *SchemaNode, name string, p *config.ConnectionProfile) string {
+	oracle := p != nil && p.Type == config.ProfileOracle
+	switch action {
+	case "execute_procedure":
+		if oracle {
+			return "BEGIN " + name + "; END;"
+		}
+		return "EXEC " + name + ";"
+	case "source", "edit_view":
+		if oracle {
+			schema, object := schemaObjectParts(node)
+			if schema == "" {
+				schema = node.Payload
+			}
+			return "SELECT DBMS_METADATA.GET_DDL('" + schemaObjectKeyword(node.Kind) + "', '" + strings.ToUpper(object) + "', '" + strings.ToUpper(schema) + "') FROM DUAL;"
+		}
+		schema, object := schemaObjectParts(node)
+		qualified := object
+		if schema != "" {
+			qualified = schema + "." + object
+		}
+		return "SELECT OBJECT_DEFINITION(OBJECT_ID(N'" + escapeSQLString(qualified) + "'));"
+	}
+	return ""
+}
+
+func schemaObjectKeyword(kind SchemaKind) string {
+	switch kind {
+	case SchemaView:
+		return "VIEW"
+	case SchemaFunction:
+		return "FUNCTION"
+	case SchemaProcedure:
+		return "PROCEDURE"
+	default:
+		return "TABLE"
+	}
 }
 
 // openSchemaDatabase 已由手动模式取代：单击库节点仅选中
@@ -2523,6 +3370,18 @@ func (v *View) openSchemaTable(node *SchemaNode) {
 		return
 	}
 	v.setActiveScope(node)
+	connectionName := node.Connection
+	if connectionName == "" {
+		connectionName = v.currentProfileName()
+	}
+	name := v.quoteObjectNameForProfile(node.Name, v.profileByName(connectionName))
+	if node.Schema != "" && !strings.Contains(node.Name, ".") {
+		name = v.quoteObjectNameForProfile(node.Schema+"."+node.Name, v.profileByName(connectionName))
+	}
+	if strings.TrimSpace(name) == "" {
+		v.setStatus("对象名称为空，无法生成查询")
+		return
+	}
 	title := node.Name
 	if title == "" {
 		title = "查询"
@@ -2536,10 +3395,6 @@ func (v *View) openSchemaTable(node *SchemaNode) {
 	if page.Database == "" {
 		page.Database = node.Payload
 	}
-	name := v.quoteObjectNameForProfile(node.Name, v.profileByName(page.Connection))
-	if node.Schema != "" && !strings.Contains(node.Name, ".") {
-		name = v.quoteObjectNameForProfile(node.Schema+"."+node.Name, v.profileByName(page.Connection))
-	}
 	v.syncDatabaseOptions()
 	v.syncEnvironmentSelection()
 	page.Editor.SetText(v.defaultTableSQLForPage(page, name))
@@ -2552,14 +3407,20 @@ func (v *View) defaultTableSQL(name string) string {
 	if p := v.selectedProfile(); p != nil && p.Type == config.ProfileOracle {
 		return "SELECT * FROM " + name
 	}
-	return "SELECT TOP 100 * FROM " + name
+	if strings.TrimSpace(name) == "" {
+		return ""
+	}
+	return "SELECT * FROM " + name
 }
 
 func (v *View) defaultTableSQLForPage(page *QueryPage, name string) string {
 	if p := v.profileForPage(page); p != nil && p.Type == config.ProfileOracle {
 		return "SELECT * FROM " + name
 	}
-	return "SELECT TOP 100 * FROM " + name
+	if strings.TrimSpace(name) == "" {
+		return ""
+	}
+	return "SELECT * FROM " + name
 }
 
 func (v *View) setActiveScope(node *SchemaNode) {
@@ -2618,6 +3479,69 @@ func (v *View) treeClick(path string) *widget.Clickable {
 	c := new(widget.Clickable)
 	v.treeClicks[path] = c
 	return c
+}
+
+func schemaExpanderClickPosition(position image.Point, depth int) bool {
+	left := 10 + depth*12
+	return position.X >= left && position.X < left+18
+}
+
+func (v *View) resetSchemaClick() {
+	v.schemaLastClickPath = ""
+	v.schemaLastClickPosition = image.Point{}
+	v.schemaLastClickTime = 0
+}
+
+func (v *View) toggleSchemaNode(node *SchemaNode, path string) {
+	if node == nil || v.loading[path] {
+		return
+	}
+	if !node.Loaded {
+		v.startLoadNode(node, path)
+		return
+	}
+	started := time.Now()
+	wasExpanded := node.Expanded
+	node.Expanded = !node.Expanded
+	patched := v.replaceSchemaNodeRows(node, path)
+	if !patched {
+		v.invalidateSchemaRows()
+	}
+	diagnostics.Schemaf("toggle.done path=%q expanded=%t previous=%t patched=%t rows=%d first=%d offset=%d elapsed_ms=%d", path, node.Expanded, wasExpanded, patched, len(v.schemaRows), v.schemaList.Position.First, v.schemaList.Position.Offset, time.Since(started).Milliseconds())
+	// The click is handled while layout.List is traversing the current frame.
+	// That traversal keeps a snapshot of the old rows, so changing the tree
+	// state alone does not guarantee a follow-up FrameEvent. Without an
+	// explicit invalidation, a loaded branch could remain visually expanded for
+	// seconds until an unrelated input event arrived.
+	if v.invalidate != nil {
+		v.invalidate()
+	}
+}
+
+const schemaDoubleClickWindow = 500 * time.Millisecond
+
+func (v *View) schemaClickIsDouble(path string, click widget.Click) bool {
+	if click.Time <= 0 {
+		return false
+	}
+	double := v.schemaLastClickPath == path &&
+		click.Time >= v.schemaLastClickTime &&
+		click.Time-v.schemaLastClickTime <= schemaDoubleClickWindow
+	v.schemaLastClickPath = path
+	v.schemaLastClickPosition = click.Position
+	v.schemaLastClickTime = click.Time
+	if double {
+		v.schemaLastClickPath = ""
+		v.schemaLastClickTime = 0
+	}
+	return double
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func (v *View) schemaNode(gtx gio.Context, th *theme.Theme, expander, icon, name string, active bool, depth, count int, desc string, online bool) gio.Dimensions {
@@ -2813,7 +3737,7 @@ type visLine struct {
 
 // collectVisibleLines 在着色层遍历 regions 时顺带收集可见行几何：
 // 相邻 region 基线相同视为同一行；基线变化即为新行开始。
-func collectVisibleLines(lines []visLine, rg widget.Region) []visLine {
+func collectVisibleLines(lines []visLine, rg gvEditor.Region) []visLine {
 	bl := rg.Bounds.Max.Y - rg.Baseline
 	if n := len(lines); n > 0 && lines[n-1].baselineY == bl {
 		if rg.Bounds.Min.Y < lines[n-1].top {
@@ -2879,6 +3803,16 @@ func (v *View) paintCaretLineBand(gtx gio.Context, th *theme.Theme, page *QueryP
 		descent = pitch - ascent
 	}
 	bandTop, bandBot := editorLineCell(caretPos.Y, ascent, descent, pitch)
+	// 行高亮带与选区背景共用 gvcode 的墨水居中修正量：选区围绕字形
+	// 墨水带居中，行带若仍围绕字体盒居中会与选区形成双层错位。
+	if s := page.Editor.InkShift(); s != 0 {
+		bandTop -= s
+		bandBot -= s
+	}
+	// 行带作为底层背景包裹光标与选区：外扩 1px 抵消取整噪声，
+	// 保证选区/光标不会高出行带。
+	bandTop--
+	bandBot++
 
 	band := color.NRGBA{
 		R: theme.ColorSurfaceContainerHighest.R,
@@ -3008,7 +3942,7 @@ func (v *View) drawGutterRows(gtx gio.Context, th *theme.Theme, content string, 
 	for n := 1; n <= total; n++ {
 		numStr := strconv.Itoa(n)
 		lbl := material.Body1(th.Theme, numStr)
-		lbl.Font = font.Font{Typeface: "Consolas"}
+		lbl.Font = theme.CurrentEditorFont()
 		lbl.TextSize = editorTextSize
 		lbl.LineHeight = editorLinePitch
 		lbl.LineHeightScale = 1
@@ -3256,7 +4190,7 @@ func (v *View) layoutCompletionPopup(gtx gio.Context, th *theme.Theme, page *Que
 							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Baseline}.Layout(gtx,
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 									label := material.Body1(th.Theme, item.Text)
-									label.Font = font.Font{Typeface: "Consolas"}
+									label.Font = theme.CurrentEditorFont()
 									label.TextSize = editorTextSize
 									label.Color = theme.ColorOnSurface
 									label.MaxLines = 1
@@ -3291,6 +4225,8 @@ func (v *View) layoutCompletionPopup(gtx gio.Context, th *theme.Theme, page *Que
 
 // vCenterLabel 把 widget 在 rowH 像素高度内按实测尺寸垂直居中绘制，
 // 返回高度为 rowH（供 Flex 交叉轴对齐），保证文字真正上下居中且不裁剪。
+// 注意偏移变换必须先 Push 再回放宏、随后立即 Pop；若用 defer 会在内容
+// 回放之后才压栈，导致居中偏移完全失效。
 func vCenterLabel(gtx gio.Context, rowH int, w gio.Widget) gio.Dimensions {
 	macro := op.Record(gtx.Ops)
 	dims := w(gtx)
@@ -3300,9 +4236,12 @@ func vCenterLabel(gtx gio.Context, rowH int, w gio.Widget) gio.Dimensions {
 		offY = 0
 	}
 	if offY != 0 {
-		defer op.Offset(image.Pt(0, offY)).Push(gtx.Ops).Pop()
+		trans := op.Offset(image.Pt(0, offY)).Push(gtx.Ops)
+		call.Add(gtx.Ops)
+		trans.Pop()
+	} else {
+		call.Add(gtx.Ops)
 	}
-	call.Add(gtx.Ops)
 	return gio.Dimensions{Size: image.Pt(dims.Size.X, rowH)}
 }
 
@@ -3323,8 +4262,18 @@ func completionPrefixWidth(gtx gio.Context, prefix string) int {
 	return width
 }
 
-func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) (dims gio.Dimensions) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			diagnostics.Editorf("[gvcode] layout panic value=%v text_len=%d constraints=%v stack=%s",
+				recovered, len([]rune(v.currentPage().Editor.Text())), gtx.Constraints, debug.Stack())
+			dims = gio.Dimensions{Size: gtx.Constraints.Max}
+		}
+	}()
 	page := v.currentPage()
+	page.Editor.LineHeight = theme.CurrentEditorLineHeight()
+	page.Editor.WrapLine = theme.CurrentEditorWordWrap()
+	page.Editor.UpdateTextStyles(v.gvcodeStyles(gtx, th, page))
 	v.processCompletionKeys(gtx, page)
 	if !gtx.Focused(&page.Editor) {
 		page.Completion.visible = false
@@ -3337,9 +4286,6 @@ func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				// local origins then refer to the same row cell.
 				return gio.Inset{Top: editorInsetTop, Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 					return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							return v.layoutLineNumbers(gtx, th, page)
-						}),
 						gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 							return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 								return gio.Stack{}.Layout(gtx,
@@ -3349,25 +4295,28 @@ func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 										return gio.Dimensions{}
 									}),
 									gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-										// An empty widget.Editor reports its natural width as one
-										// pixel. In a Stack that would shrink its hit area to 1x24,
-										// so give the editor the full available surface explicitly.
 										gtx.Constraints.Min = gtx.Constraints.Max
-										ed := material.Editor(th.Theme, &page.Editor, "")
-										ed.Font = font.Font{Typeface: "Consolas"}
+										ed := gvcode.NewEditor(th.Theme, &page.Editor)
+										ed.Font = theme.CurrentEditorFont()
 										ed.TextSize = editorTextSize
 										ed.LineHeight = editorLinePitch
 										ed.LineHeightScale = 1
-										// 文字全透明：可见字形由语法着色覆盖层绘制；
-										// 光标使用独立颜色保持可见（vendored caretMaterial 扩展）。
-										ed.Color = color.NRGBA{A: 0}
+										ed.LineNumberGutter = unit.Dp(12)
+										ed.Color = theme.ColorOnSurface
 										ed.SelectionColor = theme.ColorTextSelection
-										ed.CaretColor = theme.ColorPrimary
-										return ed.Layout(gtx)
-									}),
-									gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-										v.paintSyntaxHighlights(gtx, th, page)
-										return gio.Dimensions{}
+										ed.LineHighlightColor = color.NRGBA{A: 0}
+										dims := ed.Layout(gtx)
+										info := page.Editor.DebugInfo()
+										sig := fmt.Sprintf("%q|%+v|%v", page.Title, info, dims.Size)
+										if sig != v.editorDiagSig {
+											v.editorDiagSig = sig
+											diagnostics.Editorf("[gvcode] frame page=%q text_len=%d lines=%d glyphs=%d styles=%d view=%v full=%v scroll=%v painted_lines=%d painted_glyphs=%d spans=%d zero_material_spans=%d paint_call=%t text_material_zero=%t shaper=%t paint_viewport=%v padding=%v dims=%v",
+												page.Title, info.TextLen, info.LineCount, info.GlyphCount, info.StyleCount,
+												info.ViewSize, info.FullSize, info.ScrollOff, info.PaintedLines, info.PaintedGlyphs,
+												info.PaintedSpans, info.ZeroMaterialSpans, info.PaintCallRecorded, info.TextMaterialZero,
+												info.ShaperPresent, info.PaintViewport, info.PaintPadding, dims.Size)
+										}
+										return dims
 									}),
 									// 点击空白处关闭补全：此层必须先于候选行注册（Stack 中
 									// 靠后者为命中最前层），让行内点击确定地命中小节点的
@@ -3460,6 +4409,9 @@ func (v *View) layoutEditorVerticalScrollbar(gtx gio.Context, th *theme.Theme, p
 
 func (v *View) layoutEditorHorizontalScrollbar(gtx gio.Context, th *theme.Theme, page *QueryPage) gio.Dimensions {
 	if page == nil {
+		return gio.Dimensions{}
+	}
+	if theme.CurrentEditorWordWrap() {
 		return gio.Dimensions{}
 	}
 	bounds := page.Editor.ScrollBounds()

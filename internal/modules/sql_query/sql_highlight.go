@@ -11,8 +11,9 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/text"
-	"gioui.org/widget"
 	material "gioui.org/widget/material"
+
+	gvEditor "github.com/oligo/gvcode/editor"
 
 	"db_ops_studio/internal/ui/theme"
 )
@@ -296,7 +297,7 @@ func (v *View) paintSyntaxHighlights(gtx gio.Context, th *theme.Theme, page *Que
 	tables = v.hlTables
 
 	runs := buildDisplayRuns(text, v.hlTokens, tables)
-	regions := make([]widget.Region, 0, 4)
+	regions := make([]gvEditor.Region, 0, 4)
 
 	v.visLines = v.visLines[:0]
 	for _, run := range runs {
@@ -312,7 +313,7 @@ func (v *View) paintSyntaxHighlights(gtx gio.Context, th *theme.Theme, page *Que
 
 // drawOverlayText 使用编辑器 region 的真实基线绘制覆盖文字，避免额外
 // 的网格吸附把文字从选区/当前行单元中抬高或压低。
-func (v *View) drawOverlayText(gtx gio.Context, th *theme.Theme, content string, rg widget.Region, col color.NRGBA) {
+func (v *View) drawOverlayText(gtx gio.Context, th *theme.Theme, content string, rg gvEditor.Region, col color.NRGBA) {
 	if content == "" || rg.Bounds.Empty() {
 		return
 	}

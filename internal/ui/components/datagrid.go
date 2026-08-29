@@ -108,6 +108,12 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		g.ensureRowClicks(len(g.Rows))
 		for i := range g.Rows {
 			if g.rowClicks[i].Clicked(gtx) {
+				// Update the visual selection before laying out rows. The callback
+				// may update the owner's selection, but that state is only reflected
+				// in Rows after the next refresh.
+				for j := range g.Rows {
+					g.Rows[j].Selected = j == i
+				}
 				g.OnRowClick(i)
 			}
 		}

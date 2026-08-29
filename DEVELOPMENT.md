@@ -1,10 +1,10 @@
 # DB & Ops Studio 2026 — 开发进度与实现文档
 
-> 文档版本：0.8
-> 更新日期：2026-08-22
+> 文档版本：0.9
+> 更新日期：2026-08-29
 > 关联文档：`/doc/AGENT.md`（唯一权威开发规范）、`/doc/index.html`（UI 高保真原型）
 
-> 本版本同步范围：`main` 分支提交 `a56aef5` 之后的工作区改动。代码当前仍包含未提交的模块增强，本文档只记录已存在于工作区并已通过测试/编译验证的实现，不代表本轮已创建新的 Git 提交。
+> 本文对应阶段版本 `20260829a`。核心模块和主要交互功能已完成，当前没有已知阻断性大问题；后续工作以真实环境测试、回归验证和小问题修复为主。
 
 ---
 
@@ -368,10 +368,10 @@ GOOS=windows GOARCH=386 CGO_ENABLED=0 go vet ./...
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/studio.exe` | x64 | 29,527,552 字节 | `0CDFCBC7D32B07313C01D1F78931A9BCCD4DC2D1DA7BAE2C0D460F93BB0F55B2` |
-| `bin/studio-x86.exe` | x86 | 22,055,936 字节 | `6C3EBBD3549E5BBEE688E0A2FBC8E3FD8482FA29785C32CA7FD60077A36C1E91` |
+| `bin/studio.exe` | x64 | 30,495,744 字节 | `609C4E7ADAB7C0DE52AE61D3B0C582C3921B71A00C52355D4A7FBEA632844A33` |
+| `bin/studio-x86.exe` | x86 | 23,006,720 字节 | `E0C4BB372F9533C208CA78F8557ACCB7A4FE91F0DD1BF5917798E8198E320C3E` |
 
-> 窗口标题末尾带构建标记（当前 `20260822c`），用于确认运行的是最新产物。
+> 窗口标题末尾带构建标记（当前 `20260829a`），用于确认运行的是最新产物。本版为阶段性开发完成版本，包含 gvcode 本地编辑器组件集成、Oracle 跟踪与 SQL 查询对象树、API/SSH/设置中心等核心功能及对应回归测试。
 
 ---
 
@@ -447,6 +447,12 @@ GOOS=windows GOARCH=386 CGO_ENABLED=0 go vet ./...
 | 08-22 | SQL 查询结果和编辑器体验补齐：DataGrid 支持列宽拖动、横向滚动、SSMS 风格淡边框、序号双击整行选择、空格分隔复制；SQL 编辑器接入 SQL/JSON 格式化、真彩语法高亮、可见区域滚动条与补全浮层对齐；编辑器 vendored Gio 增加独立 caret 颜色以支持“透明原文 + 高亮覆盖层” |
 | 08-22 | Win7/启动窗口诊断增强：入口记录启动日志与 Go/OS/架构，窗口首帧/GPU context/refresh/pipeline/present 分阶段计时；首帧提交完成前隐藏 HWND、深色清屏、最大化按工作区修正，规避启动白屏和任务栏覆盖；窗口逐帧原生尺寸动画暂时移除以降低交换链闪烁 |
 | 08-22 | 通用 UI 与主题继续统一：新增 `OnClickContext`、TextField 尾部图标点击、IconButton 帧末 Tooltip、DataGrid 滚动锚点修复、主题派生交互色和组件颜色绑定；`Shell.SetInvalidate` 扩展到所有后台模块 |
+| 08-25 | 修复 Oracle 跟踪详情面板 5 个页签标题全部显示「执行计划」：`layoutDetailTabs` 的闭包捕获了 go 1.20 语言语义下共享的 range 循环变量 `label`，Flex 布局执行时统一读到最后一个元素；现逐迭代复制 `name := label` 后传入（与 08-23 行号闭包修复同源）。全仓排查其余 range+闭包点均已有副本或为立即求值，无同类隐患 |
+| 08-25 | 修复 Oracle 跟踪「本机」过滤看不到本机程序 SQL 的核心缺陷（如 HIS6.exe）：OCI 类客户端上报的 `V$SESSION.MACHINE` 常为 `WORKGROUP\机器名` 形态，`normalizeMachine` 取分隔符之前的部分导致归一化成域名（`workgroup`），与本机别名永不匹配而被整行过滤；现取最后一个 `\`/`@`/`/` 之后的主机主体并正确处理 `\\host` 前缀。附带：视图层缓存本机别名表（60s TTL），不再每帧触发 DNS 解析与网卡枚举；修正与规范矛盾的「本机」默认值注释。oracle_profiler 新增首个测试文件 filter_test.go（归一化表驱动、sameMachine 变体、本机过滤三场景、别名含主机名），全仓测试通过 |
+| 08-26 | Oracle 跟踪新增「会话视图可见性」诊断：客户环境日志实锤账号被零散授权——GV$SQL 可读（数百行）而 GV$SESSION 仅 0~1 行，机器名/程序名/SID 归因全部缺失，本机程序（如 HIS6.exe）无法识别。引擎在「GV$SESSION 零行且 GV$SQL 缓存 >20 行」时置位原子标志：模块状态条持久告警 + 3 秒浮动提示 + `oracle_profiler.log` 记录带 `GRANT SELECT ON SYS.GV_$SESSION/V_$SESSION` 建议的 `session_visibility_limited` 行；判定逻辑抽为 `sessionVisibilityLimited` 并加阈值回归测试。依赖侧：go.mod/go.sum 因并行会话半接线状态被 `-mod=mod` 自动解析污染（go 1.25 / typesetting v0.3.4 等），已恢复 HEAD 基线并预埋 `replace github.com/oligo/gvcode => ./third_party/gvcode` 接线，gvcode 编辑器集成的最终对齐由并行工作收尾 |
+| 08-26 | 修复 SQL查询对象树右键菜单三项缺陷：① 定位错位——菜单纵向坐标曾硬编码 34dp/行行距，实际行高约 24~28dp，随 (index-First) 累积漂移且滚动越深越离谱；现逐行记录实测渲染高度（`recordSchemaRowHeight`/`schemaRowH`），`schemaRowMenuY` 按 `Position.First/Offset` 语义（item First 顶部位于视口 -Offset 处）+ 实测行高前缀和累加，锚点统一到列表视口坐标系（菜单与列表区同 Stack 渲染，消除 76dp 魔法值与坐标系换算）；② 交互失效——菜单子项此前可能整体落到面板裁剪区外；现按实测菜单高度做越界钳制，并补充 hover 高亮；③ 关闭逻辑缺失——`schemaMenuDismiss` 此前声明未用；现补全：点击菜单矩形外任意位置关闭（PassOp 穿透不破坏原始语义）、滚轮滚动关闭、Esc 关闭（弹出时焦点交给 `schemaMenuTag`，关闭自动归还）、左键点击任意树节点关闭、目标节点失效自动关闭；并处理了「同帧打开菜单的那次按下被新注册关闭监听再次收到导致刚弹就关」的 Gio 事件派发问题。新增 `TestSchemaRowMenuYUsesRealHeights`、`TestSchemaRowHeightAtFallback` 回归测试 |
+| 08-26 | 对象树双击展开经 input.Router 事件注入回归验证正常：`TestSchemaTreeDoubleClickExpandsCategory`（Loaded 分类双击 Expanded 翻转）与 `TestSchemaTreeDoubleClickStartsLoad`（Loaded=false 分类双击进入 startLoadNode 异步加载）均通过，覆盖「表/视图/函数/存储过程」分类节点的展开明细链路。测试环境三陷阱已排除并沉淀：盲扫双击会折叠 Loaded 父节点导致树塌缩（须先单击定位再精确双击）、事件时间戳负差值被 gesture 判为连击（双击时间戳须大于扫描最大时间戳）、诊断日志器持有日志文件句柄致 t.TempDir 清理失败（测试须 CloseEditorLogger/CloseSchemaLogger）。真实环境若仍不展开，按 `%APPDATA%\DBOpsStudio2026\schema-browser.log` 的 `expand.begin`/`expand.worker.done`/`expand.ui.done` 或 `metadata.query_error`/「打开失败」定位是点击未达还是加载失败 |
+| 08-29 | 阶段性开发版本 `20260829a`：设置中心、主题/字体/文本编辑器、API 调试器、SSH/SFTP、Oracle/MSSQL 跟踪、SQL 查询执行与对象资源浏览器等核心功能完成收敛；补齐对象树缓存、虚拟列表、双击/右键菜单、源码与重命名、SQL 多语句执行等回归测试。Go 1.20.14 下全仓测试与 Windows x64/x86 静态编译通过，后续进入真实环境测试和小问题维护阶段 |
 
 ---
 

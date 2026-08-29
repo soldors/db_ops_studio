@@ -251,18 +251,29 @@ func (d debugLogger) Printf(format string, args ...any) {
 }
 
 func newShaperImpl(systemFonts bool, collection []FontFace) *shaperImpl {
+	return newShaperImplWithCache(systemFonts, collection, "")
+}
+
+func newShaperImplWithCache(systemFonts bool, collection []FontFace, fontCacheDir string) *shaperImpl {
 	var shaper shaperImpl
 	shaper.logger = newDebugLogger()
 	shaper.fontMap = fontscan.NewFontMap(shaper.logger)
 	shaper.faceToIndex = make(map[font.Font]int)
 	if systemFonts {
-		str, err := os.UserCacheDir()
-		if err != nil {
-			shaper.logger.Printf("failed resolving font cache dir: %v", err)
-			shaper.logger.Printf("skipping system font load")
+		if fontCacheDir == "" {
+			var err error
+			fontCacheDir, err = os.UserCacheDir()
+			if err != nil {
+				shaper.logger.Printf("failed resolving font cache dir: %v", err)
+				fontCacheDir = ""
+			}
 		}
-		if err := shaper.fontMap.UseSystemFonts(str); err != nil {
-			shaper.logger.Printf("failed loading system fonts: %v", err)
+		if fontCacheDir != "" {
+			if err := shaper.fontMap.UseSystemFonts(fontCacheDir); err != nil {
+				shaper.logger.Printf("failed loading system fonts from %q: %v", fontCacheDir, err)
+			}
+		} else {
+			shaper.logger.Printf("skipping system font load: no usable cache directory")
 		}
 	}
 	for _, f := range collection {

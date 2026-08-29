@@ -254,22 +254,13 @@ func (v *View) addTab() {
 		Auth:     AuthConfig{Mode: AuthInherit},
 	}
 	page.URL.SingleLine = true
-	page.URL.SetText("{{base_url}}/")
 	page.Body.SingleLine = false
-	page.Body.HorizontalScroll = true
-	page.Body.SetText("{\n  \"message\": \"hello\"\n}")
+	page.Body.HorizontalScroll = !theme.CurrentEditorWordWrap()
+	page.Body.WrapPolicy = theme.CurrentEditorWrapPolicy()
 	page.BodyMode.Selected = 0
 	page.AuthMode.Selected = 0
 	page.BodyMode.OnOpen = func() { v.Env.Close(); v.Method.Close(); page.AuthMode.Close() }
 	page.AuthMode.OnOpen = func() { v.Env.Close(); v.Method.Close(); page.BodyMode.Close() }
-	paramRow := newKVRow(v.removeParam)
-	paramRow.key.SetText("page")
-	paramRow.value.SetText("1")
-	page.Params = append(page.Params, paramRow)
-	headerRow := newKVRow(v.removeHeader)
-	headerRow.key.SetText("Accept")
-	headerRow.value.SetText("application/json")
-	page.Headers = append(page.Headers, headerRow)
 	v.requestTabs = append(v.requestTabs, page)
 	v.active = len(v.requestTabs) - 1
 	chip := components.NewChip(page.Title, icons.IconNavApi)
@@ -440,7 +431,7 @@ func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { v.Method.Width = unit.Dp(86); return v.Method.Layout(gtx, th) }),
 		gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
 		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-			return v.layoutEditorBox(gtx, th, &page.URL, "https://api.example.com/path", 30, false)
+			return v.layoutEditorBox(gtx, th, &page.URL, "请求 URL", 30, false)
 		}),
 		gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Send.Layout(gtx, th) }),
@@ -662,11 +653,13 @@ func (v *View) layoutBody(gtx gio.Context, th *theme.Theme, page *requestTab) gi
 					}
 					page.Body.ReadOnly = false
 					page.Body.SingleLine = false
-					page.Body.HorizontalScroll = true
-					page.Body.LineHeight = unit.Sp(15)
+					page.Body.LineHeight = theme.CurrentEditorLineHeight()
+					page.Body.WrapPolicy = theme.CurrentEditorWrapPolicy()
+					page.Body.HorizontalScroll = !theme.CurrentEditorWordWrap()
 					ed := apiEditorStyle(th, &page.Body, "请求体")
-					ed.TextSize = unit.Sp(12)
-					ed.LineHeight = unit.Sp(15)
+					ed.Font = theme.CurrentEditorFont()
+					ed.TextSize = theme.CurrentEditorTextSize()
+					ed.LineHeight = theme.CurrentEditorLineHeight()
 					return ed.Layout(gtx)
 				})
 			})
@@ -831,11 +824,13 @@ func (v *View) layoutResponseContent(gtx gio.Context, th *theme.Theme, page *req
 	}
 	page.responseEditor.ReadOnly = true
 	page.responseEditor.SingleLine = false
-	page.responseEditor.HorizontalScroll = true
-	page.responseEditor.LineHeight = unit.Sp(15)
+	page.responseEditor.LineHeight = theme.CurrentEditorLineHeight()
+	page.responseEditor.WrapPolicy = theme.CurrentEditorWrapPolicy()
+	page.responseEditor.HorizontalScroll = !theme.CurrentEditorWordWrap()
 	ed := apiEditorStyle(th, &page.responseEditor, "发送请求后显示响应")
-	ed.TextSize = unit.Sp(12)
-	ed.LineHeight = unit.Sp(15)
+	ed.Font = theme.CurrentEditorFont()
+	ed.TextSize = theme.CurrentEditorTextSize()
+	ed.LineHeight = theme.CurrentEditorLineHeight()
 	return ed.Layout(gtx)
 }
 
@@ -868,12 +863,22 @@ func (v *View) layoutEditorBox(gtx gio.Context, th *theme.Theme, editor *widget.
 	gtx.Constraints.Min.Y = gtx.Dp(unit.Dp(height))
 	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
 	return components.Card(gtx, theme.ColorSurfaceContainerLow, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Top: unit.Dp(6), Right: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			editor.SingleLine = height <= 30
 			editor.ReadOnly = readonly
+			if editor.SingleLine {
+				// 文字/占位符的垂直居中由 SingleLineEditor 内部按字形盒
+				// 度量完成（编辑器在固定高度内会被钳制，几何居中无效）。
+				return components.SingleLineEditor(gtx, th, editor, hint)
+			} else {
+				editor.HorizontalScroll = !theme.CurrentEditorWordWrap()
+				editor.WrapPolicy = theme.CurrentEditorWrapPolicy()
+				editor.LineHeight = theme.CurrentEditorLineHeight()
+			}
 			ed := apiEditorStyle(th, editor, hint)
-			ed.TextSize = unit.Sp(11.5)
-			ed.LineHeight = unit.Sp(13)
+			ed.Font = theme.CurrentEditorFont()
+			ed.TextSize = theme.CurrentEditorTextSize()
+			ed.LineHeight = theme.CurrentEditorLineHeight()
 			ed.Color = theme.ColorOnSurface
 			ed.HintColor = theme.ColorOutline
 			return ed.Layout(gtx)

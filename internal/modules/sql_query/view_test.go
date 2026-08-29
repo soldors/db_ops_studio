@@ -1,16 +1,24 @@
 package sql_query
 
 import (
+	"fmt"
 	"image"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"gioui.org/f32"
+	"gioui.org/io/input"
+	"gioui.org/io/pointer"
+	gio "gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
 
 	"db_ops_studio/internal/config"
 
-	gio "gioui.org/layout"
-	"gioui.org/op"
-
+	"db_ops_studio/internal/diagnostics"
 	"db_ops_studio/internal/ui/theme"
 )
 
@@ -159,6 +167,651 @@ func TestQuoteObjectNameUsesDatabaseIdentifierRules(t *testing.T) {
 	if got != "[dbo].[Order Details]" {
 		t.Fatalf("quoted object = %q", got)
 	}
+}
+
+func TestMSSQLHiddenSchemaFiltersSystemRoles(t *testing.T) {
+	for _, name := range []string{"guest", "INFORMATION_SCHEMA", "sys", "db_owner", "db_datareader", "db_securityadmin"} {
+		if !isMSSQLHiddenSchema(name) {
+			t.Fatalf("schema %q should be hidden", name)
+		}
+	}
+	for _, name := range []string{"dbo", "app", "db_custom"} {
+		if isMSSQLHiddenSchema(name) {
+			t.Fatalf("schema %q should remain visible", name)
+		}
+	}
+}
+
+func TestSchemaMenuItemsByObjectKind(t *testing.T) {
+	v := NewView()
+	cases := []struct {
+		kind SchemaKind
+		want []string
+	}{
+		{SchemaTable, []string{"复制名称", "重命名", "导出表结构"}},
+		{SchemaView, []string{"复制名称", "重命名", "查看源码"}},
+		{SchemaProcedure, []string{"执行存储过程", "查看源码", "复制名称", "重命名"}},
+		{SchemaFunction, []string{"查看源码", "复制名称", "重命名"}},
+	}
+	for _, tc := range cases {
+		v.schemaMenuNode = &SchemaNode{Kind: tc.kind}
+		items := v.schemaMenuItems()
+		if len(items) != len(tc.want) {
+			t.Fatalf("kind %d items = %d, want %d", tc.kind, len(items), len(tc.want))
+		}
+		for i := range items {
+			if items[i].label != tc.want[i] {
+				t.Fatalf("kind %d item %d = %q, want %q", tc.kind, i, items[i].label, tc.want[i])
+			}
+		}
+	}
+}
+
+func TestSchemaMenuSQLUsesProfileQuoting(t *testing.T) {
+	node := &SchemaNode{Name: "Order Details", Kind: SchemaTable, Schema: "dbo"}
+	mssql := &config.ConnectionProfile{Type: config.ProfileMSSQL}
+	if got, err := schemaRenameSQL(node, "Order Archive", mssql); err != nil || got != "EXEC sys.sp_rename @objname = N'dbo.Order Details', @newname = N'Order Archive', @objtype = N'OBJECT';" {
+		t.Fatalf("mssql rename SQL = %q, err = %v", got, err)
+	}
+	oracle := &config.ConnectionProfile{Type: config.ProfileOracle}
+	node.Name, node.Schema = "ORDERS", "SCOTT"
+	if got, err := schemaRenameSQL(node, "ORDERS_ARCHIVE", oracle); err != nil || got != `RENAME "ORDERS" TO "ORDERS_ARCHIVE";` {
+		t.Fatalf("oracle rename SQL = %q, err = %v", got, err)
+	}
+}
+
+func TestSchemaMenuSQLBuildsValidMSSQLSourceLookup(t *testing.T) {
+	v := NewView()
+	node := &SchemaNode{Name: "dbo.f_dn_scheduling_color", Schema: "dbo", Kind: SchemaFunction}
+	got := v.schemaMenuSQL("source", node, v.schemaNodeObjectName(node, &config.ConnectionProfile{Type: config.ProfileMSSQL}), &config.ConnectionProfile{Type: config.ProfileMSSQL})
+	want := "SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.f_dn_scheduling_color'));"
+	if got != want {
+		t.Fatalf("source SQL = %q, want %q", got, want)
+	}
+}
+
+func TestOracleRoutineRenameSource(t *testing.T) {
+	procedure := `CREATE OR REPLACE PROCEDURE "SCOTT"."OLD_PROC" IS
+BEGIN
+  NULL;
+END;`
+	got, err := renameOracleRoutineSource(procedure, "PROCEDURE", "OLD_PROC", "NEW_PROC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == procedure || !strings.Contains(got, `"SCOTT"."NEW_PROC"`) || strings.Contains(got, `"SCOTT"."OLD_PROC"`) {
+		t.Fatalf("renamed procedure source = %q", got)
+	}
+
+	function := "function old_fn return number is\nbegin\n  return 1;\nend;"
+	got, err = renameOracleRoutineSource(function, "FUNCTION", "old_fn", "new_fn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.ToLower(got), "function new_fn") {
+		t.Fatalf("renamed function source = %q", got)
+	}
+}
+
+func TestSchemaObjectPartsPreserveMSSQLSchemaPrefix(t *testing.T) {
+	schema, object := schemaObjectParts(&SchemaNode{Name: "dbo.Order Details", Schema: "dbo", Kind: SchemaTable})
+	if schema != "dbo" || object != "Order Details" {
+		t.Fatalf("parts = (%q, %q), want (dbo, Order Details)", schema, object)
+	}
+	if got := schemaObjectLeafName(&SchemaNode{Name: "dbo.Order Details", Kind: SchemaTable}); got != "Order Details" {
+		t.Fatalf("leaf = %q, want Order Details", got)
+	}
+}
+
+func TestSchemaNodeDisplayNameHidesMSSQLSchemaPrefix(t *testing.T) {
+	cases := []struct {
+		kind   SchemaKind
+		name   string
+		schema string
+		want   string
+	}{
+		{SchemaTable, "dbo.orders", "dbo", "orders"},
+		{SchemaView, "dbo.v_orders", "dbo", "v_orders"},
+		{SchemaFunction, "dbo.fn_total", "dbo", "fn_total"},
+		{SchemaProcedure, "dbo.usp_refresh", "dbo", "usp_refresh"},
+		// Oracle and already-short names must remain unchanged.
+		{SchemaTable, "ORDERS", "SCOTT", "ORDERS"},
+		{SchemaTable, "dbo.orders", "", "orders"},
+	}
+	for _, tc := range cases {
+		node := &SchemaNode{Name: tc.name, Schema: tc.schema, Kind: tc.kind}
+		if got := schemaNodeDisplayName(node); got != tc.want {
+			t.Fatalf("display name for %q/%q = %q, want %q", tc.schema, tc.name, got, tc.want)
+		}
+	}
+
+	folder := &SchemaNode{Name: "表", Kind: SchemaFolder}
+	if got := schemaNodeDisplayName(folder); got != "表" {
+		t.Fatalf("folder display name = %q, want 表", got)
+	}
+}
+
+func TestMSSQLColumnTypeFormatting(t *testing.T) {
+	cases := []struct {
+		name string
+		max  int64
+		p    int64
+		s    int64
+		want string
+	}{
+		{"nvarchar", 200, 0, 0, "nvarchar(100)"},
+		{"varchar", -1, 0, 0, "varchar(MAX)"},
+		{"decimal", 0, 18, 4, "decimal(18,4)"},
+		{"datetime2", 0, 0, 3, "datetime2(3)"},
+	}
+	for _, tc := range cases {
+		if got := mssqlColumnType(tc.name, tc.max, tc.p, tc.s); got != tc.want {
+			t.Fatalf("mssqlColumnType(%q) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestSchemaRowMenuYUsesRealHeights 锁定右键菜单纵向定位：
+// 行距必须用实测行高累加（曾硬编码 34dp，滚动越深漂移越大），
+// 并正确叠加 List.Position 的 First/Offset 滚动语义。
+func TestSchemaRowMenuYUsesRealHeights(t *testing.T) {
+	v := &View{
+		schemaRowH: map[string]int{"a": 24, "b": 26, "c": 28},
+		schemaRows: []schemaRow{{path: "a"}, {path: "b"}, {path: "c"}},
+	}
+	// 未滚动：行 c 顶部 = 24 + 26 = 50。
+	if got := v.schemaRowMenuY("c", gio.Context{}); got != 50 {
+		t.Fatalf("unscrolled Y = %d, want 50", got)
+	}
+	// 已滚动：First=1 且 Offset=2 → 行 b 顶部在视口 -2 处（见 vendored
+	// layout.List 语义），行 c 顶部 = -2 + 26 = 24。
+	v.schemaList.Position.First = 1
+	v.schemaList.Position.Offset = 2
+	if got := v.schemaRowMenuY("c", gio.Context{}); got != 24 {
+		t.Fatalf("scrolled Y = %d, want 24", got)
+	}
+	// 未知路径回退 0，不 panic。
+	if got := v.schemaRowMenuY("missing", gio.Context{}); got != 0 {
+		t.Fatalf("missing path Y = %d, want 0", got)
+	}
+}
+
+func TestSchemaRowMenuYUsesFinalScrollPosition(t *testing.T) {
+	v := &View{
+		schemaRowH: map[string]int{"a": 24, "b": 31, "c": 27, "d": 29},
+		schemaRows: []schemaRow{{path: "a"}, {path: "b"}, {path: "c"}, {path: "d"}},
+	}
+	v.schemaList.Position.First = 2
+	v.schemaList.Position.Offset = 7
+	if got := v.schemaRowMenuY("d", gio.Context{}); got != 20 {
+		t.Fatalf("deep-scrolled row top = %d, want 20", got)
+	}
+	// 菜单锚点应位于行底部，而不是因旧 Position 计算为负值后固定到顶部。
+	if got := v.schemaRowMenuY("d", gio.Context{}) + v.schemaRowHeightAtPath("d", 28); got != 49 {
+		t.Fatalf("deep-scrolled menu anchor = %d, want 49", got)
+	}
+}
+
+// TestSchemaRowHeightAtFallback 验证行高记录与缺省回退。
+func TestSchemaRowHeightAtFallback(t *testing.T) {
+	v := &View{
+		schemaRowH: map[string]int{"a": 24},
+		schemaRows: []schemaRow{{path: "a"}, {path: "b"}},
+	}
+	if got := v.schemaRowHeightAt(0); got != 24 {
+		t.Fatalf("recorded height = %d, want 24", got)
+	}
+	if got := v.schemaRowHeightAt(1); got != 28 {
+		t.Fatalf("fallback height = %d, want 28", got)
+	}
+	if got := v.schemaRowHeightAt(99); got != 28 {
+		t.Fatalf("out-of-range height = %d, want 28", got)
+	}
+}
+
+// TestSchemaRightClickKeepsTargetAndBodyCoordinates verifies the complete
+// input path: a scrolled row receives the secondary press, the menu keeps that
+// row as its target, and the top-level overlay converts the row-local anchor
+// into body coordinates only after List.Layout has finalized its position.
+func TestSchemaRightClickKeepsTargetAndBodyCoordinates(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	t.Cleanup(diagnostics.CloseEditorLogger)
+	t.Cleanup(diagnostics.CloseSchemaLogger)
+	config.SetProfiles([]config.ConnectionProfile{{
+		ID: "p1", Name: "测试连接", Type: config.ProfileMSSQL,
+	}})
+	t.Cleanup(func() { config.SetProfiles(nil) })
+
+	v := NewView()
+	th := theme.New()
+	var r input.Router
+	gtx := gio.Context{
+		Ops:    new(op.Ops),
+		Source: r.Source(),
+		Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+	}
+	frame := func() {
+		gtx.Reset()
+		gtx.Constraints = gio.Exact(image.Pt(1180, 760))
+		v.Layout(gtx, th)
+		r.Frame(gtx.Ops)
+	}
+
+	// Replace the initial profile tree with enough rows to exercise a non-zero
+	// List.First/Offset position, while keeping the target inside the viewport.
+	leaves := make([]*SchemaNode, 24)
+	for i := range leaves {
+		leaves[i] = &SchemaNode{
+			Name:       fmt.Sprintf("dbo.table_%02d", i),
+			Kind:       SchemaTable,
+			NodeType:   "table",
+			Connection: "测试连接",
+			Database:   "DB",
+		}
+	}
+	category := &SchemaNode{Name: "表", Kind: SchemaFolder, NodeType: "tables", Loaded: true, Expanded: true, Children: leaves}
+	db := &SchemaNode{Name: "DB", Kind: SchemaFolder, NodeType: "database", Loaded: true, Expanded: true, Children: []*SchemaNode{category}}
+	conn := &SchemaNode{Name: "测试连接", Kind: SchemaFolder, NodeType: "connection", Connection: "测试连接", Loaded: true, Expanded: true, Children: []*SchemaNode{db}}
+	v.schemaRoot = &SchemaNode{Name: "连接", Kind: SchemaFolder, Loaded: true, Expanded: true, Children: []*SchemaNode{conn}}
+	v.lastProfileName = "测试连接"
+	v.schemaList.Position.First = 8
+	v.schemaList.Position.Offset = 3
+	frame()
+
+	target := ""
+	for _, row := range v.schemaRows {
+		if row.node == leaves[12] {
+			target = row.path
+			break
+		}
+	}
+	if target == "" {
+		t.Fatalf("target row was not flattened: %v", schemaPaths(v))
+	}
+	idx := -1
+	for i, row := range v.schemaRows {
+		if row.path == target {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		t.Fatal("target row index not found")
+	}
+	rowH := v.schemaRowHeightAt(idx)
+	rowTop := v.schemaListOriginY + v.schemaRowMenuY(target, gtx)
+	if rowTop < v.schemaListOriginY || rowTop+rowH > v.schemaListOriginY+v.schemaListViewportH {
+		t.Fatalf("target row is not visible: top=%d rowH=%d origin=%d viewport=%d position=%+v", rowTop, rowH, v.schemaListOriginY, v.schemaListViewportH, v.schemaList.Position)
+	}
+
+	// Leave a different row selected before opening the context menu. The next
+	// frame must converge to exactly the right-clicked path.
+	v.selectedTreePath = v.schemaRows[idx-1].path
+	clickPt := f32.Pt(24, float32(rowTop+rowH/2))
+	r.Queue(
+		pointer.Event{Kind: pointer.Move, PointerID: 7, Source: pointer.Mouse, Position: clickPt, Time: time.Second * 9},
+		pointer.Event{Kind: pointer.Press, PointerID: 7, Source: pointer.Mouse, Buttons: pointer.ButtonSecondary, Position: clickPt, Time: time.Second * 10},
+		pointer.Event{Kind: pointer.Release, PointerID: 7, Source: pointer.Mouse, Position: clickPt, Time: time.Second*10 + time.Millisecond},
+	)
+	frame()
+
+	if !v.schemaMenuOpen {
+		t.Fatal("right-click did not open the schema menu")
+	}
+	if v.schemaMenuPath != target {
+		t.Fatalf("menu path = %q, want %q", v.schemaMenuPath, target)
+	}
+	if v.schemaMenuNode != leaves[12] {
+		t.Fatal("menu node is not the right-clicked table")
+	}
+	if v.selectedTreePath != target {
+		t.Fatalf("selected path = %q, want %q", v.selectedTreePath, target)
+	}
+	wantY := v.schemaListOriginY + v.schemaRowMenuY(target, gtx) + rowH
+	if v.schemaMenuY != wantY {
+		t.Fatalf("menu Y = %d, want %d (origin=%d position=%+v)", v.schemaMenuY, wantY, v.schemaListOriginY, v.schemaList.Position)
+	}
+	if v.schemaMenuY <= v.schemaListOriginY {
+		t.Fatalf("menu unexpectedly anchored at tree top: menuY=%d listOriginY=%d", v.schemaMenuY, v.schemaListOriginY)
+	}
+
+	// The event is consumed in the opening frame; on the following frame the
+	// selection snapshot must contain only the clicked path.
+	frame()
+	if v.schemaPaintSelectedPath != target {
+		t.Fatalf("paint selection = %q, want %q", v.schemaPaintSelectedPath, target)
+	}
+
+	// The menu is rendered in body coordinates. A primary click on its first
+	// item must reach that item's Clickable instead of the pass-through dismiss
+	// target or the underlying table row.
+	menuPt := f32.Pt(float32(v.schemaMenuX+20), float32(v.schemaMenuY+4+17))
+	r.Queue(
+		pointer.Event{Kind: pointer.Move, PointerID: 8, Source: pointer.Mouse, Position: menuPt, Time: time.Second * 20},
+	)
+	frame()
+	r.Queue(
+		pointer.Event{Kind: pointer.Press, PointerID: 8, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: menuPt, Time: time.Second*20 + time.Millisecond},
+		pointer.Event{Kind: pointer.Release, PointerID: 8, Source: pointer.Mouse, Position: menuPt, Time: time.Second*20 + 2*time.Millisecond},
+	)
+	frame()
+	if v.schemaMenuOpen {
+		t.Fatal("menu remains open after clicking its first item")
+	}
+	if v.status != "已复制对象名称" {
+		t.Fatalf("menu action status = %q, want copy confirmation", v.status)
+	}
+}
+
+// TestSchemaTreeDoubleClickExpandsCategory 回归验证：双击「表/视图/函数/
+// 存储过程」分类节点必须触发展开（此前曾出现双击后不展开明细的回归）。
+// 通过 input.Router 注入两次完整的左键按下/抬起，断言节点 Expanded 翻转。
+func TestSchemaTreeDoubleClickExpandsCategory(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	// 编辑器/对象树诊断日志器持有日志文件句柄，不关闭会导致
+	// t.TempDir 清理失败并把通过断言的测试标记为失败。
+	t.Cleanup(diagnostics.CloseEditorLogger)
+	t.Cleanup(diagnostics.CloseSchemaLogger)
+
+	th := theme.New()
+	v := NewView()
+
+	var r input.Router
+	gtx := gio.Context{
+		Ops:    new(op.Ops),
+		Source: r.Source(),
+		Metric: unit.Metric{},
+	}
+	frame := func() {
+		gtx.Reset()
+		gtx.Constraints = gio.Exact(image.Pt(1180, 760))
+		v.Layout(gtx, th)
+		r.Frame(gtx.Ops)
+	}
+	// 首帧：让 syncProfiles 先落定（其他测试可能已写入全局 profile 缓存，
+	// 首帧会用真实连接重建对象树）。
+	frame()
+
+	// 合成对象树：连接 → 数据库 → 「表」分类（已加载、未展开、带两个表）。
+	// 在首帧之后播种，并锁定当前 profile，避免后续帧的 syncProfiles 覆盖。
+	table := &SchemaNode{Name: "dbo.orders", Kind: SchemaTable, NodeType: "table"}
+	category := &SchemaNode{Name: "表", Kind: SchemaFolder, Loaded: true, Expanded: false,
+		NodeType: "tables", Children: []*SchemaNode{table}}
+	dbNode := &SchemaNode{Name: "ERP", Kind: SchemaFolder, Loaded: true, Expanded: true,
+		NodeType: "database", Children: []*SchemaNode{category}}
+	conn := &SchemaNode{Name: "生产-ERP主库", Kind: SchemaFolder, Loaded: true, Expanded: true,
+		NodeType: "connection", Connection: "生产-ERP主库", Children: []*SchemaNode{dbNode}}
+	v.schemaRoot = &SchemaNode{Name: "连接", Kind: SchemaFolder, Loaded: true, Expanded: true, Children: []*SchemaNode{conn}}
+	v.lastProfileName = v.currentProfileName()
+	categoryPath := "root/生产-ERP主库/ERP/表"
+
+	click := func(x, y int, t0 time.Duration) {
+		pt := f32.Pt(float32(x), float32(y))
+		r.Queue(
+			pointer.Event{Kind: pointer.Move, Time: t0, Position: pt, Source: pointer.Mouse},
+			pointer.Event{Kind: pointer.Press, Time: t0, Position: pt, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary},
+			pointer.Event{Kind: pointer.Release, Time: t0, Position: pt, Source: pointer.Mouse},
+		)
+		frame()
+	}
+
+	// 先单击扫描定位分类行的真实 y。扫描点击时间戳相隔 1 秒，
+	// 避免 Gio 把相邻扫描点击误判为双击而折叠父节点。
+	categoryY := -1
+	{
+		ts := time.Duration(1_000_000_000)
+		for y := 76; y <= 400 && categoryY < 0; y += 2 {
+			v.selectedTreePath = ""
+			click(30, y, ts)
+			ts += time.Second
+			if v.selectedTreePath == categoryPath {
+				categoryY = y
+			}
+		}
+	}
+	if categoryY < 0 {
+		t.Fatalf("未找到「表」分类行：行=%v Position=%+v", schemaPaths(v), v.schemaList.Position)
+	}
+
+	// 在分类行上双击（两击间隔 300ms，覆盖常见 Windows 双击节奏）。
+	// 时间戳必须远大于扫描用到的最大时间戳（1s×行数），否则负差值
+	// 会被 gesture 误判为快速连击（点击计数 >2 导致翻转两次）。
+	category.Expanded = false
+	frame()
+	ts := time.Duration(1_000_000_000_000)
+	click(30, categoryY, ts)
+	click(30, categoryY, ts+300*time.Millisecond)
+	if !category.Expanded {
+		t.Fatalf("双击「表」分类节点后未展开：行=%v Position=%+v 行高=%v", schemaPaths(v), v.schemaList.Position, v.schemaRowH)
+	}
+
+	// 双击展开后，单击同一层级的箭头应立即收起，不依赖再次双击。
+	frame()
+	click(34, categoryY, ts+time.Second)
+	if category.Expanded {
+		t.Fatalf("单击「表」分类节点箭头后未收起：行=%v Position=%+v", schemaPaths(v), v.schemaList.Position)
+	}
+
+	// Arrow double-click must still perform exactly one toggle. The arrow is a
+	// single-click affordance, so the second click must not toggle it back.
+	category.Expanded = false
+	v.resetSchemaClick()
+	frame()
+	click(34, categoryY, ts+2*time.Second)
+	click(34, categoryY, ts+2*time.Second+300*time.Millisecond)
+	if !category.Expanded {
+		t.Fatalf("箭头双击后未展开：行=%v Position=%+v", schemaPaths(v), v.schemaList.Position)
+	}
+}
+
+func TestSchemaExpanderClickPosition(t *testing.T) {
+	if !schemaExpanderClickPosition(image.Pt(34, 10), 2) {
+		t.Fatal("expander start should be clickable")
+	}
+	if schemaExpanderClickPosition(image.Pt(32, 10), 2) {
+		t.Fatal("point before expander should not be clickable")
+	}
+	if schemaExpanderClickPosition(image.Pt(52, 10), 2) {
+		t.Fatal("point after expander should not be clickable")
+	}
+}
+
+// TestSchemaRowsAreCachedUntilTreeChanges guards the hot path used while the
+// object browser is repainting. A large expanded branch must not be flattened
+// again when no tree or search state changed, while collapse must invalidate
+// the cache and remove the hidden descendants on the next frame.
+func TestSchemaRowsAreCachedUntilTreeChanges(t *testing.T) {
+	root := NewSchemaTree()
+	category := &SchemaNode{
+		Name: "表", Kind: SchemaFolder, NodeType: "tables", Loaded: true, Expanded: true,
+		Children: []*SchemaNode{
+			{Name: "dbo.orders", Kind: SchemaTable, NodeType: "table"},
+			{Name: "dbo.users", Kind: SchemaTable, NodeType: "table"},
+		},
+	}
+	root.Children = []*SchemaNode{category}
+
+	v := NewView()
+	v.schemaRoot = root
+	v.ensureSchemaRows()
+	if got := len(v.schemaRows); got != 3 {
+		t.Fatalf("initial rows = %d, want 3", got)
+	}
+	first := v.schemaRows
+	v.ensureSchemaRows()
+	if &first[0] != &v.schemaRows[0] {
+		t.Fatal("unchanged schema tree was flattened again")
+	}
+
+	v.toggleSchemaNode(category, "root/表")
+	v.ensureSchemaRows()
+	if category.Expanded {
+		t.Fatal("category remains expanded after toggle")
+	}
+	if got := len(v.schemaRows); got != 1 {
+		t.Fatalf("collapsed rows = %d, want 1", got)
+	}
+}
+
+func TestLoadedSchemaToggleRequestsFollowUpFrame(t *testing.T) {
+	root := NewSchemaTree()
+	category := &SchemaNode{
+		Name: "表", Kind: SchemaFolder, NodeType: "tables", Loaded: true, Expanded: true,
+		Children: []*SchemaNode{{Name: "dbo.orders", Kind: SchemaTable, NodeType: "table"}},
+	}
+	root.Children = []*SchemaNode{category}
+
+	v := NewView()
+	v.schemaRoot = root
+	v.ensureSchemaRows()
+	invalidations := 0
+	v.invalidate = func() { invalidations++ }
+
+	v.toggleSchemaNode(category, "root/表")
+	if invalidations != 1 {
+		t.Fatalf("collapse invalidations = %d, want 1", invalidations)
+	}
+	if category.Expanded {
+		t.Fatal("category remains expanded after collapse")
+	}
+
+	v.toggleSchemaNode(category, "root/表")
+	if invalidations != 2 {
+		t.Fatalf("second expand invalidations = %d, want 2", invalidations)
+	}
+	if !category.Expanded {
+		t.Fatal("category remains collapsed after second expand")
+	}
+}
+
+func TestSchemaRowsPatchKeepsScrollAnchorAcrossCollapseAndExpand(t *testing.T) {
+	v := NewView()
+	parent := &SchemaNode{
+		Name: "表", Kind: SchemaFolder, NodeType: "tables", Loaded: true, Expanded: true,
+		Children: []*SchemaNode{
+			{Name: "dbo.orders", Kind: SchemaTable, NodeType: "table"},
+			{Name: "dbo.users", Kind: SchemaTable, NodeType: "table"},
+			{Name: "dbo.audit", Kind: SchemaTable, NodeType: "table"},
+		},
+	}
+	sibling := &SchemaNode{Name: "视图", Kind: SchemaFolder, NodeType: "views", Loaded: true, Expanded: false}
+	root := NewSchemaTree()
+	root.Children = []*SchemaNode{parent, sibling}
+	v.schemaRoot = root
+	v.ensureSchemaRows()
+
+	// The sibling is the first visible row before the collapse. Removing the
+	// three descendants must move its index up without leaving List at a stale
+	// position in the old, longer slice.
+	v.schemaList.Position.First = 4
+	v.toggleSchemaNode(parent, "root/表")
+	if parent.Expanded {
+		t.Fatal("parent remains expanded after collapse")
+	}
+	if got := len(v.schemaRows); got != 2 {
+		t.Fatalf("collapsed rows = %d, want 2", got)
+	}
+	if got := v.schemaList.Position.First; got != 1 {
+		t.Fatalf("collapsed first = %d, want 1", got)
+	}
+	if !v.schemaRowsCacheValid {
+		t.Fatal("collapse invalidated the patched rows cache")
+	}
+
+	// Re-expanding uses the cached child branch and restores the sibling's
+	// original visual anchor after the inserted rows.
+	v.toggleSchemaNode(parent, "root/表")
+	if got := len(v.schemaRows); got != 5 {
+		t.Fatalf("expanded rows = %d, want 5", got)
+	}
+	if got := v.schemaList.Position.First; got != 4 {
+		t.Fatalf("expanded first = %d, want 4", got)
+	}
+	if got := v.schemaRows[4].path; got != "root/视图" {
+		t.Fatalf("expanded anchor = %q, want root/视图", got)
+	}
+}
+
+// TestSchemaTreeDoubleClickStartsLoad 回归验证未加载分类节点（Load=false）
+// 双击后进入异步加载：Expanded 置位且 loading 标记挂起（不依赖数据库）。
+func TestSchemaTreeDoubleClickStartsLoad(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	t.Cleanup(diagnostics.CloseEditorLogger)
+	t.Cleanup(diagnostics.CloseSchemaLogger)
+	// 注入一个指向不可达地址的假 Profile，让加载 goroutine 挂起，
+	// 断言在它结束前完成，保证确定性。
+	config.SetProfiles([]config.ConnectionProfile{{
+		ID: "p1", Name: "生产-ERP主库", Type: config.ProfileMSSQL, Host: "10.255.255.1", Port: 1521,
+	}})
+
+	th := theme.New()
+	v := NewView()
+	// 预置 lastProfileName，避免 syncProfiles 首帧用新连接树覆盖下面
+	// 的合成树（无 profile 变更时对象树应保持原样）。
+	v.lastProfileName = "生产-ERP主库"
+
+	category := &SchemaNode{Name: "表", Kind: SchemaFolder, Loaded: false, Expanded: false,
+		NodeType: "tables", Connection: "生产-ERP主库"}
+	dbNode := &SchemaNode{Name: "ERP", Kind: SchemaFolder, Loaded: true, Expanded: true,
+		NodeType: "database", Children: []*SchemaNode{category}}
+	conn := &SchemaNode{Name: "生产-ERP主库", Kind: SchemaFolder, Loaded: true, Expanded: true,
+		NodeType: "connection", Connection: "生产-ERP主库", Children: []*SchemaNode{dbNode}}
+	v.schemaRoot = &SchemaNode{Name: "连接", Kind: SchemaFolder, Loaded: true, Expanded: true, Children: []*SchemaNode{conn}}
+	categoryPath := "root/生产-ERP主库/ERP/表"
+
+	var r input.Router
+	gtx := gio.Context{
+		Ops:    new(op.Ops),
+		Source: r.Source(),
+		Metric: unit.Metric{},
+	}
+	frame := func() {
+		gtx.Reset()
+		gtx.Constraints = gio.Exact(image.Pt(1180, 760))
+		v.Layout(gtx, th)
+		r.Frame(gtx.Ops)
+	}
+	frame()
+
+	click := func(x, y int, t0 time.Duration) {
+		pt := f32.Pt(float32(x), float32(y))
+		r.Queue(
+			pointer.Event{Kind: pointer.Press, Time: t0, Position: pt, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary},
+			pointer.Event{Kind: pointer.Release, Time: t0, Position: pt, Source: pointer.Mouse},
+		)
+		frame()
+	}
+
+	categoryY := -1
+	{
+		ts := time.Duration(1_000_000_000)
+		for y := 76; y <= 400 && categoryY < 0; y += 2 {
+			v.selectedTreePath = ""
+			click(30, y, ts)
+			ts += time.Second
+			if v.selectedTreePath == categoryPath {
+				categoryY = y
+			}
+		}
+	}
+	if categoryY < 0 {
+		t.Fatalf("未找到「表」分类行：行=%v Position=%+v", schemaPaths(v), v.schemaList.Position)
+	}
+
+	ts := time.Duration(1_000_000_000_000)
+	click(30, categoryY, ts)
+	click(30, categoryY, ts+time.Millisecond)
+	if !v.loading[categoryPath] || !category.Expanded {
+		t.Fatalf("双击未进入加载：loading=%t expanded=%t", v.loading[categoryPath], category.Expanded)
+	}
+}
+
+func schemaPaths(v *View) []string {
+	out := make([]string, 0, len(v.schemaRows))
+	for _, row := range v.schemaRows {
+		out = append(out, row.path)
+	}
+	return out
 }
 
 func TestNewViewUsesPrototypeEditorResultRatio(t *testing.T) {

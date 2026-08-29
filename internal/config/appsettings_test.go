@@ -14,11 +14,11 @@ func TestAppSettingsRoundTrip(t *testing.T) {
 		t.Fatalf("无配置文件时应返回零值, got theme=%q", s.Theme)
 	}
 
-	if err := SaveAppSettings(AppSettings{Theme: ThemeLight, ConfirmOnExit: true}); err != nil {
+	if err := SaveAppSettings(AppSettings{Theme: ThemeLight, Accent: AccentBlue, UIScale: 1.25, Density: DensityCompact, EditorFont: "JetBrains Mono", EditorFontSize: 13.5, EditorAutoIndent: BoolPtr(false), EditorWordWrap: true, ConfirmOnExit: true}); err != nil {
 		t.Fatalf("SaveAppSettings: %v", err)
 	}
-	if s := LoadAppSettings(); s.Theme != ThemeLight || !s.ConfirmOnExit {
-		t.Fatalf("round-trip settings = %+v, want light theme and confirm on exit", s)
+	if s := LoadAppSettings(); s.Theme != ThemeLight || s.Accent != AccentBlue || s.UIScale != 1.25 || s.Density != DensityCompact || s.EditorFont != "JetBrains Mono" || s.EditorFontSize != 13.5 || s.EditorAutoIndent == nil || *s.EditorAutoIndent || !s.EditorWordWrap || !s.ConfirmOnExit {
+		t.Fatalf("round-trip settings = %+v, want all new fields preserved", s)
 	}
 
 	// 文件应落在 <APPDATA>\DBOpsStudio2026\app_settings.json。
@@ -38,15 +38,29 @@ func TestAppSettingsConfirmOnExitDefaultsToFalse(t *testing.T) {
 func TestToggleFavoritePreservesGlobalSettings(t *testing.T) {
 	s := AppSettings{
 		Theme:         ThemeLight,
+		Accent:        AccentRose,
+		UIScale:       1.1,
+		Density:       DensitySpacious,
+		EditorFont:    "Consolas",
+		EditorFontSize: 12.5,
+		EditorAutoIndent: BoolPtr(false),
+		EditorWordWrap: true,
 		Favorites:     []string{"one"},
 		ConfirmOnExit: true,
 	}
 	out := s.ToggleFavorite("two")
-	if out.Theme != s.Theme || !out.ConfirmOnExit {
+	if out.Theme != s.Theme || out.Accent != s.Accent || out.UIScale != s.UIScale || out.Density != s.Density || out.EditorFont != s.EditorFont || out.EditorFontSize != s.EditorFontSize || out.EditorAutoIndent == nil || *out.EditorAutoIndent != false || !out.EditorWordWrap || !out.ConfirmOnExit {
 		t.Fatalf("ToggleFavorite lost global settings: got %+v", out)
 	}
 	if len(out.Favorites) != 2 || out.Favorites[0] != "one" || out.Favorites[1] != "two" {
 		t.Fatalf("ToggleFavorite favorites = %#v", out.Favorites)
+	}
+}
+
+func TestAppSettingsWithDefaults(t *testing.T) {
+	s := AppSettings{}.WithDefaults()
+	if s.Theme != ThemeDark || s.Accent != AccentPurple || s.UIScale != 1 || s.Density != DensityComfortable || s.EditorFont != EditorFontConsolas || s.EditorFontSize != DefaultEditorFontSize || s.EditorAutoIndent == nil || !*s.EditorAutoIndent {
+		t.Fatalf("WithDefaults = %+v", s)
 	}
 }
 

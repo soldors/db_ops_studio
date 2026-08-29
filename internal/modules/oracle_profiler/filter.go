@@ -46,7 +46,7 @@ func (f FilterState) Match(ev TraceEvent) bool {
 		return false
 	}
 	if q := strings.TrimSpace(strings.ToLower(f.Search)); q != "" {
-		all := strings.Join([]string{ev.SQLText, ev.SQLID, ev.Username, ev.Machine, ev.Program, ev.Service, ev.WaitEvent, ev.Status, strconv.Itoa(ev.SID)}, " ")
+		all := strings.Join([]string{ev.SQLText, ev.Parameters, ev.SQLID, ev.Username, ev.Machine, ev.Program, ev.Service, ev.WaitEvent, ev.Status, strconv.Itoa(ev.SID)}, " ")
 		if !strings.Contains(strings.ToLower(all), q) {
 			return false
 		}
@@ -71,8 +71,14 @@ func sameMachine(value, host string) bool {
 func normalizeMachine(value string) string {
 	value = strings.TrimSpace(strings.ToLower(value))
 	value = strings.Trim(value, "[]")
-	if slash := strings.IndexAny(value, `\\/@`); slash >= 0 {
-		value = value[:slash]
+	// UNC 前缀（\\host\...）：先剥掉开头两个反斜杠，否则下面会截出空串。
+	value = strings.TrimPrefix(value, `\\`)
+	// DOMAIN\host、user@host、路径样式：保留最后一个分隔符之后的主机主体。
+	// 旧实现取分隔符之前的部分，导致 WORKGROUP\PC-01 被归一化成
+	// "workgroup"，与本机别名永远不相等，「本机」过滤因此看不到
+	// 本机程序（如 HIS6.exe）的会话。
+	if idx := strings.LastIndexAny(value, `\@/`); idx >= 0 {
+		value = value[idx+1:]
 	}
 	if host, _, err := net.SplitHostPort(value); err == nil {
 		value = host

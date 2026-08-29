@@ -352,14 +352,19 @@ func makeRegion(line lineInfo, y int, start, end fixed.Int26_6) Region {
 	if start > end {
 		start, end = end, start
 	}
+	// Keep selection geometry consistent with caret and viewport calculations.
+	// Descent is commonly fractional for Latin glyphs; flooring it makes the
+	// selection background sit one pixel higher than the rendered text.
+	ascent := line.ascent.Ceil()
+	descent := line.descent.Ceil()
 	dotStart := image.Pt(start.Round(), y)
 	dotEnd := image.Pt(end.Round(), y)
 	return Region{
 		Bounds: image.Rectangle{
-			Min: dotStart.Sub(image.Point{Y: line.ascent.Ceil()}),
-			Max: dotEnd.Add(image.Point{Y: line.descent.Floor()}),
+			Min: dotStart.Sub(image.Point{Y: ascent}),
+			Max: dotEnd.Add(image.Point{Y: descent}),
 		},
-		Baseline: line.descent.Floor(),
+		Baseline: descent,
 	}
 }
 

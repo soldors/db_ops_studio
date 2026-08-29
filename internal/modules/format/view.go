@@ -7,7 +7,6 @@ import (
 	"io"
 	"strings"
 
-	"gioui.org/font"
 	"gioui.org/io/clipboard"
 	gio "gioui.org/layout"
 	"gioui.org/unit"
@@ -247,10 +246,12 @@ func (v *View) layoutStatus(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return components.Card(gtx, theme.ColorEditorSurface, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			v.editor.WrapPolicy = theme.CurrentEditorWrapPolicy()
+			v.editor.HorizontalScroll = !theme.CurrentEditorWordWrap()
 			ed := material.Editor(th.Theme, &v.editor, "")
-			ed.Font = font.Font{Typeface: "Consolas"}
-			ed.TextSize = editTextSize
-			ed.LineHeight = editLinePitch
+			ed.Font = theme.CurrentEditorFont()
+			ed.TextSize = theme.CurrentEditorTextSize()
+			ed.LineHeight = theme.CurrentEditorLineHeight()
 			ed.LineHeightScale = 1
 			ed.Color = theme.ColorOnSurface
 			ed.CaretColor = theme.ColorPrimary

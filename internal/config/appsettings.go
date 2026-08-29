@@ -11,6 +11,20 @@ import (
 type AppSettings struct {
 	// Theme 界面配色模式："dark"（默认，含空值）或 "light"。
 	Theme string `json:"theme,omitempty"`
+	// Accent 强调色方案标识。
+	Accent string `json:"accent,omitempty"`
+	// UIScale 界面缩放倍数，1.0 为默认。
+	UIScale float32 `json:"ui_scale,omitempty"`
+	// Density 界面密度："comfortable"（默认）、"compact"、"spacious"。
+	Density string `json:"density,omitempty"`
+	// EditorFont 编辑器字体族。
+	EditorFont string `json:"editor_font,omitempty"`
+	// EditorFontSize 编辑器字号（sp）。
+	EditorFontSize float32 `json:"editor_font_size,omitempty"`
+	// EditorAutoIndent 编辑器自动缩进；nil 表示沿用默认开启。
+	EditorAutoIndent *bool `json:"editor_auto_indent,omitempty"`
+	// EditorWordWrap 编辑器自动换行。
+	EditorWordWrap bool `json:"editor_word_wrap,omitempty"`
 	// Favorites 收藏的资产 ID 列表（工作台置顶展示）。
 	Favorites []string `json:"favorites,omitempty"`
 	// ConfirmOnExit 关闭程序前是否显示确认弹窗，默认关闭。
@@ -29,10 +43,8 @@ func (s AppSettings) IsFavorite(id string) bool {
 
 // ToggleFavorite 切换收藏状态，返回新设置副本。
 func (s AppSettings) ToggleFavorite(id string) AppSettings {
-	out := AppSettings{
-		Theme:         s.Theme,
-		ConfirmOnExit: s.ConfirmOnExit,
-	}
+	out := s
+	out.Favorites = nil
 	skipped := false
 	for _, f := range s.Favorites {
 		if f == id {
@@ -47,12 +59,108 @@ func (s AppSettings) ToggleFavorite(id string) AppSettings {
 	return out
 }
 
+// BoolPtr 返回布尔值指针，便于配置默认值声明。
+func BoolPtr(v bool) *bool { return &v }
+
+// WithDefaults 返回补齐默认值后的设置副本。零值字段仍保持可序列化的显式配置。
+func (s AppSettings) WithDefaults() AppSettings {
+	if s.Theme == "" {
+		s.Theme = ThemeDark
+	}
+	if s.Accent == "" {
+		s.Accent = AccentPurple
+	}
+	if s.UIScale <= 0 {
+		s.UIScale = 1
+	}
+	if s.Density == "" {
+		s.Density = DensityComfortable
+	}
+	if s.EditorFont == "" {
+		s.EditorFont = EditorFontConsolas
+	}
+	if s.EditorFontSize <= 0 {
+		s.EditorFontSize = DefaultEditorFontSize
+	}
+	if s.EditorAutoIndent == nil {
+		s.EditorAutoIndent = BoolPtr(true)
+	}
+	return s
+}
+
+// EffectiveTheme 返回当前应生效的主题标识。
+func (s AppSettings) EffectiveTheme() string {
+	if s.Theme == "" {
+		return ThemeDark
+	}
+	return s.Theme
+}
+
+// EffectiveAccent 返回当前应生效的强调色标识。
+func (s AppSettings) EffectiveAccent() string {
+	if s.Accent == "" {
+		return AccentPurple
+	}
+	return s.Accent
+}
+
+// EffectiveUIScale 返回当前应生效的界面缩放倍数。
+func (s AppSettings) EffectiveUIScale() float32 {
+	if s.UIScale <= 0 {
+		return 1
+	}
+	return s.UIScale
+}
+
+// EffectiveDensity 返回当前应生效的界面密度。
+func (s AppSettings) EffectiveDensity() string {
+	if s.Density == "" {
+		return DensityComfortable
+	}
+	return s.Density
+}
+
+// EffectiveEditorFont 返回当前应生效的编辑器字体族。
+func (s AppSettings) EffectiveEditorFont() string {
+	if s.EditorFont == "" {
+		return EditorFontConsolas
+	}
+	return s.EditorFont
+}
+
+// EffectiveEditorFontSize 返回当前应生效的编辑器字号。
+func (s AppSettings) EffectiveEditorFontSize() float32 {
+	if s.EditorFontSize <= 0 {
+		return DefaultEditorFontSize
+	}
+	return s.EditorFontSize
+}
+
+// EffectiveEditorAutoIndent 返回当前应生效的编辑器自动缩进开关。
+func (s AppSettings) EffectiveEditorAutoIndent() bool {
+	return s.EditorAutoIndent == nil || *s.EditorAutoIndent
+}
+
 const AppSettingsFileName = "app_settings.json"
 
 // Theme 常量取值。
 const (
 	ThemeDark  = "dark"
 	ThemeLight = "light"
+
+	AccentPurple = "purple"
+	AccentBlue   = "blue"
+	AccentTeal   = "teal"
+	AccentGreen  = "green"
+	AccentOrange = "orange"
+	AccentRose   = "rose"
+
+	DensityComfortable = "comfortable"
+	DensityCompact     = "compact"
+	DensitySpacious    = "spacious"
+
+	EditorFontConsolas   = "Consolas"
+	DefaultEditorFontSize = 12.5
 )
 
 // LoadAppSettings 读取全局偏好；文件不存在或损坏时返回零值（深色默认）。

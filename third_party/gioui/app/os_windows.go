@@ -46,6 +46,11 @@ type window struct {
 	cursorIn bool
 	cursor   syscall.Handle
 
+	// imeCommitted 跟踪进行中的 IME 组合是否已提交（收到 GCS_RESULTSTR）。
+	// 未提交就收到 WM_IME_ENDCOMPOSITION 说明组合被取消或中断，
+	// 此时需要清除编辑缓冲中残留的组合文本。
+	imeCommitted bool
+
 	// placement saves the previous window position when in full screen mode.
 	placement *windows.WindowPlacement
 
@@ -55,6 +60,12 @@ type window struct {
 	showMode   int32
 	frameSeq   uint64
 	frameLog   bool
+
+	// sizing is true while Windows owns the native move/resize modal loop.
+	// resizeDrawAt limits synchronous D3D submissions to roughly 60 FPS while
+	// still allowing the final size to be drawn immediately on exit.
+	sizing       bool
+	resizeDrawAt time.Time
 
 	borderSize image.Point
 	config     Config
@@ -122,6 +133,10 @@ var resources struct {
 	class uint16
 	// cursor is the arrow cursor resource.
 	cursor syscall.Handle
+	// icon and iconSm are assigned explicitly to each HWND so Windows uses
+	// the application icon in the taskbar as well as the window class.
+	icon   syscall.Handle
+	iconSm syscall.Handle
 }
 
 func osMain() {
@@ -163,6 +178,11 @@ func newWindow(win *callbacks, options []Option) {
 // initResources initializes the resources global.
 func initResources() error {
 	windows.SetProcessDPIAware()
+	if err := windows.SetCurrentProcessExplicitAppUserModelID("DBOpsStudio2026.Desktop"); err != nil {
+		windowLogf("app_id.set_failed error=%v", err)
+	} else {
+		windowLogf("app_id.set id=%q", "DBOpsStudio2026.Desktop")
+	}
 	hInst, err := windows.GetModuleHandle()
 	if err != nil {
 		return err
@@ -173,13 +193,23 @@ func initResources() error {
 		return err
 	}
 	resources.cursor = c
-	icon, _ := windows.LoadImage(hInst, iconID, windows.IMAGE_ICON, 0, 0, windows.LR_DEFAULTSIZE|windows.LR_SHARED)
+	icon, err := windows.LoadImage(hInst, iconID, windows.IMAGE_ICON, 0, 0, windows.LR_DEFAULTSIZE|windows.LR_SHARED)
+	if err != nil {
+		return fmt.Errorf("load application icon: %w", err)
+	}
+	iconSm, err := windows.LoadImage(hInst, iconID, windows.IMAGE_ICON, 16, 16, windows.LR_SHARED)
+	if err != nil {
+		return fmt.Errorf("load small application icon: %w", err)
+	}
+	resources.icon = icon
+	resources.iconSm = iconSm
 	wcls := windows.WndClassEx{
 		CbSize:        uint32(unsafe.Sizeof(windows.WndClassEx{})),
 		Style:         windows.CS_HREDRAW | windows.CS_VREDRAW | windows.CS_OWNDC,
 		LpfnWndProc:   syscall.NewCallback(windowProc),
 		HInstance:     hInst,
 		HIcon:         icon,
+		HIconSm:       iconSm,
 		LpszClassName: syscall.StringToUTF16Ptr("GioWindow"),
 	}
 	cls, err := windows.RegisterClassEx(&wcls)
@@ -216,12 +246,15 @@ func (w *window) init() error {
 	if err != nil {
 		return err
 	}
+	w.hwnd = hwnd
+	windows.SendMessage(hwnd, windows.WM_SETICON, windows.ICON_BIG, uintptr(resources.icon))
+	windows.SendMessage(hwnd, windows.WM_SETICON, windows.ICON_SMALL, uintptr(resources.iconSm))
 	w.hdc, err = windows.GetDC(hwnd)
 	if err != nil {
 		windows.DestroyWindow(hwnd)
+		w.hwnd = 0
 		return err
 	}
-	w.hwnd = hwnd
 	return nil
 }
 
@@ -269,7 +302,25 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 	case windows.WM_ERASEBKGND:
 		// Avoid flickering between GPU content and background color.
 		return windows.TRUE
+	case windows.WM_ENTERSIZEMOVE:
+		w.sizing = true
+		w.resizeDrawAt = time.Time{}
+		windowLogf("resize_loop.enter hwnd=%#x mode=%s client=%dx%d", w.hwnd, w.config.Mode, w.config.Size.X, w.config.Size.Y)
+	case windows.WM_EXITSIZEMOVE:
+		if w.sizing {
+			w.sizing = false
+			// WM_SIZE may have been coalesced by the native modal loop. Force
+			// one final synchronized frame with the actual client dimensions.
+			w.drawResizeFrame(true)
+			windowLogf("resize_loop.exit hwnd=%#x client=%dx%d", w.hwnd, w.config.Size.X, w.config.Size.Y)
+		}
 	case windows.WM_KEYDOWN, windows.WM_KEYUP, windows.WM_SYSKEYDOWN, windows.WM_SYSKEYUP:
+		if msg == windows.WM_KEYDOWN && (wParam == windows.VK_SHIFT || wParam == windows.VK_ESCAPE) {
+			// Shift 常用于切换中英文输入模式，Esc 用于退出组合态。部分
+			// IME 在这两种操作后不结束组合会话，导致组合窗/候选窗残留；
+			// 若组合仍处于活跃状态，主动取消并清理。
+			w.cancelIMEComposition()
+		}
 		if n, ok := convertKeyCode(wParam); ok {
 			e := key.Event{
 				Name:      n,
@@ -390,6 +441,11 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 			}
 		}
 		w.update()
+		if w.configured && w.sizing {
+			// Draw from inside the native sizing loop. Waiting for the outer
+			// GetMessage loop leaves the D3D surface stale for several seconds.
+			w.drawResizeFrame(false)
+		}
 		windowLogf("wm_size.done hwnd=%#x mode_after=%s client=%dx%d rect_after=%s", w.hwnd, w.config.Mode, w.config.Size.X, w.config.Size.Y, formatWindowRect(windows.GetWindowRect(w.hwnd)))
 	case windows.WM_GETMINMAXINFO:
 		mm := (*windows.MinMaxInfo)(unsafe.Pointer(lParam))
@@ -437,6 +493,7 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 		w.loop.Wakeup()
 		w.loop.FlushEvents()
 	case windows.WM_IME_STARTCOMPOSITION:
+		w.imeCommitted = false
 		imc := windows.ImmGetContext(w.hwnd)
 		if imc == 0 {
 			return windows.TRUE
@@ -464,6 +521,7 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 		var replacement string
 		switch {
 		case lParam&windows.GCS_RESULTSTR != 0:
+			w.imeCommitted = true
 			replacement = windows.ImmGetCompositionString(imc, windows.GCS_RESULTSTR)
 		case lParam&windows.GCS_COMPSTR != 0:
 			replacement = windows.ImmGetCompositionString(imc, windows.GCS_COMPSTR)
@@ -488,11 +546,35 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 		w.w.SetEditorSelection(key.Range{Start: pos, End: pos})
 		return windows.TRUE
 	case windows.WM_IME_ENDCOMPOSITION:
-		w.w.SetComposingRegion(key.Range{Start: -1, End: -1})
+		if !w.imeCommitted {
+			// 组合被取消或中断（如 Shift 切换中英文模式且 IME 未发送
+			// 清除消息）：通知 IME 关闭组合窗口，并清除编辑缓冲中残留
+			// 的组合文本，避免候选窗残留。
+			w.cancelIMEComposition()
+		} else {
+			w.imeCommitted = false
+			w.w.SetComposingRegion(key.Range{Start: -1, End: -1})
+		}
 		return windows.TRUE
 	}
 
 	return windows.DefWindowProc(hwnd, msg, wParam, lParam)
+}
+
+// drawResizeFrame submits a synchronized frame while Windows is inside its
+// modal move/resize loop. Gio's normal invalidation wakeup cannot reliably
+// reach the outer loop until that modal loop exits, so WM_SIZE must drive the
+// frame submission directly. The throttle prevents a flood of D3D presents
+// when Windows reports more geometry updates than the display can show.
+func (w *window) drawResizeFrame(force bool) {
+	if w.config.Size.X <= 0 || w.config.Size.Y <= 0 {
+		return
+	}
+	if !force && !w.resizeDrawAt.IsZero() && time.Since(w.resizeDrawAt) < 16*time.Millisecond {
+		return
+	}
+	w.resizeDrawAt = time.Now()
+	w.draw(true)
 }
 
 func getModifiers() key.Modifiers {
@@ -652,6 +734,28 @@ loop:
 		windows.TranslateMessage(msg)
 		windows.DispatchMessage(msg)
 	}
+}
+
+// cancelIMEComposition 通知 IME 取消进行中的组合串并关闭候选窗，同时
+// 清除编辑缓冲中残留的组合文本。用于组合态被外部中断（如 Shift 切换
+// 中英文模式）时清理候选窗/组合窗残留。
+func (w *window) cancelIMEComposition() {
+	// 无论组合区是否仍活跃，都显式要求 IME 取消组合串并关闭候选窗：
+	// 部分 IME 在组合会话被中断后不会自行收起候选窗。
+	if imc := windows.ImmGetContext(w.hwnd); imc != 0 {
+		windows.ImmNotifyIME(imc, windows.NI_COMPOSITIONSTR, windows.CPS_CANCEL, 0)
+		windows.ImmNotifyIME(imc, windows.NI_CLOSECANDIDATE, 0, 0)
+		windows.ImmReleaseContext(w.hwnd, imc)
+	}
+	compose := w.w.EditorState().compose
+	if compose.Start == -1 {
+		return
+	}
+	if compose.Start > compose.End {
+		compose.Start, compose.End = compose.End, compose.Start
+	}
+	w.w.EditorReplace(compose, "")
+	w.w.SetComposingRegion(key.Range{Start: -1, End: -1})
 }
 
 func (w *window) EditorStateChanged(old, new editorState) {

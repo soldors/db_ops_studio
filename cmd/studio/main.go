@@ -21,7 +21,7 @@ import (
 
 // buildTag 是交付构建的可见版本标记：显示在窗口标题末尾，
 // 用于确认运行的是最新产物（每次交付手动递增）。
-const buildTag = "20260825b"
+const buildTag = "20260829a"
 
 func init() {
 	// 让诊断日志（schema/oracle/editor）头部带上构建标记，
@@ -76,20 +76,14 @@ func main() {
 			}
 		}()
 		startupf("window.goroutine.begin")
-		// 在创建窗口之前恢复上次保存的全局偏好（浅色/深色主题），
-		// 保证首帧即为目标配色。
-		if s := config.LoadAppSettings(); s.Theme == config.ThemeLight {
-			theme.UseLight()
-			startupf("settings.theme=light")
-		} else {
-			theme.UseDark()
-			startupf("settings.theme=dark")
+		// 在创建窗口之前恢复上次保存的全局偏好，保证首帧即为目标配色与编辑器默认值。
+		prefs := config.LoadAppSettings().WithDefaults()
+		mode := theme.ModeDark
+		if prefs.Theme == config.ThemeLight {
+			mode = theme.ModeLight
 		}
-		// 在创建窗口之前先初始化主题（触发系统字体扫描），这样首帧可以立即
-		// 渲染，避免窗口先显示出来再白屏一两秒。
-		th := theme.New()
-		startupf("theme.ready")
-
+		theme.ApplyPreferences(mode, prefs.Accent, prefs.UIScale, prefs.Density, prefs.EditorFont, prefs.EditorFontSize, prefs.EffectiveEditorAutoIndent(), prefs.EditorWordWrap)
+		startupf("settings.theme=%s accent=%s scale=%.2f density=%s", prefs.EffectiveTheme(), prefs.EffectiveAccent(), prefs.EffectiveUIScale(), prefs.EffectiveDensity())
 		w := new(app.Window)
 		w.Option(
 			app.Title("DB & Ops Studio 2026 "+buildTag),
@@ -98,7 +92,7 @@ func main() {
 			app.Decorated(false), // 使用自绘 36px 标题栏与极简 Windows 三键
 		)
 		startupf("window.options.ready")
-		if err := run(w, th); err != nil {
+		if err := run(w); err != nil {
 			startupf("run.error error=%q", err.Error())
 			log.Print(err)
 			return
@@ -111,7 +105,7 @@ func main() {
 	startupf("app.main.return")
 }
 
-func run(w *app.Window, th *theme.Theme) error {
+func run(w *app.Window) error {
 	startupf("run.begin")
 	shell := applayout.NewShell()
 	startupf("shell.ready")
@@ -132,10 +126,18 @@ func run(w *app.Window, th *theme.Theme) error {
 	}
 
 	var ops op.Ops
+	var th *theme.Theme
 	firstFrame := true
 	for {
 		switch e := w.Event().(type) {
 		case app.FrameEvent:
+			// Gio requires system font discovery after the window/app backend has
+			// been initialized. Creating the shaper before the first window event
+			// produces fallback glyphs with advance but no drawable outlines.
+			if th == nil {
+				th = theme.New()
+				startupf("theme.ready after_first_frame")
+			}
 			frameStarted := time.Now()
 			if firstFrame {
 				startupf("first.frame size=%v", e.Size)

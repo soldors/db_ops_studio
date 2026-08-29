@@ -81,9 +81,12 @@ type TraceEvent struct {
 	BlockingSID int
 	Database    string
 	SQLText     string
-	Message     string
-	PlanHash    int64
-	Trace       bool
+	// Parameters contains decoded Oracle bind parameters when the TNS/TTC
+	// payload exposes an unambiguous value; unknown values are marked as such.
+	Parameters string
+	Message    string
+	PlanHash   int64
+	Trace      bool
 }
 
 func eventFromSession(s SessionRow, class string, now time.Time) TraceEvent {

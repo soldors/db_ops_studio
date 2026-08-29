@@ -203,6 +203,7 @@ type GlyphID uint64
 type Shaper struct {
 	config struct {
 		disableSystemFonts bool
+		fontCacheDir       string
 		collection         []FontFace
 	}
 	initialized      bool
@@ -238,6 +239,16 @@ func NoSystemFonts() ShaperOption {
 	}
 }
 
+// FontCacheDir selects the directory used for the system font index.
+// Supplying an application-owned writable directory avoids collisions with
+// caches created by other Gio applications and works in restricted Windows
+// environments where the global user cache is read-only.
+func FontCacheDir(dir string) ShaperOption {
+	return func(s *Shaper) {
+		s.config.fontCacheDir = dir
+	}
+}
+
 // WithCollection can be used to provide a collection of pre-loaded fonts to the shaper.
 func WithCollection(collection []FontFace) ShaperOption {
 	return func(s *Shaper) {
@@ -265,7 +276,7 @@ func (l *Shaper) init() {
 	}
 	l.initialized = true
 	l.reader = bufio.NewReader(nil)
-	l.shaper = *newShaperImpl(!l.config.disableSystemFonts, l.config.collection)
+	l.shaper = *newShaperImplWithCache(!l.config.disableSystemFonts, l.config.collection, l.config.fontCacheDir)
 }
 
 // Layout text from an io.Reader according to a set of options. Results can be retrieved by

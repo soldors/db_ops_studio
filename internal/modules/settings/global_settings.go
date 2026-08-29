@@ -17,11 +17,11 @@ import (
 )
 
 const (
-	settingsUIScaleMin      = float32(0.85)
-	settingsUIScaleMax      = float32(1.35)
-	settingsEditorSizeMin   = float32(10)
-	settingsEditorSizeMax   = float32(18)
-	settingsSectionWidthMin = 220
+	settingsUIScaleMin        = float32(0.85)
+	settingsUIScaleMax        = float32(1.35)
+	settingsEditorSizeMin     = float32(10)
+	settingsEditorSizeMax     = float32(18)
+	settingsSectionWidthMin   = 220
 	settingsDetailSelectWidth = 220
 )
 
@@ -588,13 +588,13 @@ func (v *View) layoutAppearanceSettings(gtx gio.Context, th *theme.Theme) gio.Di
 func (v *View) layoutEditorSettings(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-			return v.layoutSectionHeader(gtx, th, "字体", "编辑器与文本输入统一使用该字体族。")
+			return v.layoutSectionHeader(gtx, th, "字体", "代码编辑器使用所选等宽字体，普通输入框使用统一界面字体。")
 		}),
 		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutFont(gtx, th) }),
 		gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-			return v.layoutSectionHeader(gtx, th, "字号", "仅影响代码编辑器与正文输入。")
+			return v.layoutSectionHeader(gtx, th, "字号", "仅影响代码编辑器文本大小。")
 		}),
 		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutEditorFontSize(gtx, th) }),

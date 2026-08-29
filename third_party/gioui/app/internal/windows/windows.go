@@ -170,6 +170,8 @@ const (
 	MONITOR_DEFAULTTOPRIMARY = 1
 
 	NI_COMPOSITIONSTR = 0x0015
+	// NI_CLOSECANDIDATE 通知 IME 关闭候选窗（dwIndex=候选列表序号）。
+	NI_CLOSECANDIDATE = 0x0011
 
 	SIZE_MAXIMIZED = 2
 	SIZE_MINIMIZED = 1
@@ -262,6 +264,8 @@ const (
 	WM_DPICHANGED           = 0x02E0
 	WM_DESTROY              = 0x0002
 	WM_ERASEBKGND           = 0x0014
+	WM_ENTERSIZEMOVE        = 0x0231
+	WM_EXITSIZEMOVE         = 0x0232
 	WM_GETMINMAXINFO        = 0x0024
 	WM_IME_COMPOSITION      = 0x010F
 	WM_IME_ENDCOMPOSITION   = 0x010E
@@ -281,6 +285,7 @@ const (
 	WM_NCLBUTTONDBLCLK      = 0x00A3
 	WM_NCCALCSIZE           = 0x0083
 	WM_PAINT                = 0x000F
+	WM_SETICON              = 0x0080
 	WM_QUIT                 = 0x0012
 	WM_SETCURSOR            = 0x0020
 	WM_SETFOCUS             = 0x0007
@@ -329,6 +334,8 @@ const (
 	IMAGE_BITMAP   = 0
 	IMAGE_ICON     = 1
 	IMAGE_CURSOR   = 2
+	ICON_SMALL     = 0
+	ICON_BIG       = 1
 
 	LR_CREATEDIBSECTION = 0x00002000
 	LR_DEFAULTCOLOR     = 0x00000000
@@ -385,6 +392,7 @@ var (
 	_ReleaseCapture              = user32.NewProc("ReleaseCapture")
 	_RegisterClassExW            = user32.NewProc("RegisterClassExW")
 	_ReleaseDC                   = user32.NewProc("ReleaseDC")
+	_SendMessage                 = user32.NewProc("SendMessageW")
 	_ScreenToClient              = user32.NewProc("ScreenToClient")
 	_ShowWindow                  = user32.NewProc("ShowWindow")
 	_AnimateWindow               = user32.NewProc("AnimateWindow")
@@ -403,6 +411,9 @@ var (
 	_TranslateMessage            = user32.NewProc("TranslateMessage")
 	_UnregisterClass             = user32.NewProc("UnregisterClassW")
 	_UpdateWindow                = user32.NewProc("UpdateWindow")
+
+	shell32                                  = syscall.NewLazySystemDLL("shell32.dll")
+	_SetCurrentProcessExplicitAppUserModelID = shell32.NewProc("SetCurrentProcessExplicitAppUserModelID")
 
 	shcore            = syscall.NewLazySystemDLL("shcore")
 	_GetDpiForMonitor = shcore.NewProc("GetDpiForMonitor")
@@ -798,6 +809,22 @@ func RegisterClassEx(cls *WndClassEx) (uint16, error) {
 
 func ReleaseDC(hdc syscall.Handle) {
 	_ReleaseDC.Call(uintptr(hdc))
+}
+
+func SendMessage(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr {
+	r, _, _ := _SendMessage.Call(uintptr(hwnd), uintptr(msg), wParam, lParam)
+	return r
+}
+
+// SetCurrentProcessExplicitAppUserModelID gives Windows a stable taskbar
+// identity for this desktop process. It is available on Windows 7 and later.
+func SetCurrentProcessExplicitAppUserModelID(appID string) error {
+	id := syscall.StringToUTF16Ptr(appID)
+	hr, _, _ := _SetCurrentProcessExplicitAppUserModelID.Call(uintptr(unsafe.Pointer(id)))
+	if hr != 0 {
+		return fmt.Errorf("SetCurrentProcessExplicitAppUserModelID failed: %#x", hr)
+	}
+	return nil
 }
 
 func SetForegroundWindow(hwnd syscall.Handle) {

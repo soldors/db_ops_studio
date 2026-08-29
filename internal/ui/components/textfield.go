@@ -4,7 +4,6 @@ import (
 	gio "gioui.org/layout"
 	"gioui.org/unit"
 	"gioui.org/widget"
-	"gioui.org/widget/material"
 
 	"db_ops_studio/internal/ui/icons"
 	"db_ops_studio/internal/ui/theme"
@@ -36,41 +35,34 @@ func (t *TextField) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	}
 
 	return Card(gtx, theme.ColorSurfaceContainerLow, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
-		return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-						if t.PrefixIcon == "" {
-							return gio.Dimensions{}
-						}
-						return icons.Draw(gtx, t.PrefixIcon, theme.ColorOutline, unit.Dp(13))
-					}),
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-						if t.PrefixIcon == "" {
-							return gio.Dimensions{}
-						}
-						return gio.Spacer{Width: unit.Dp(6)}.Layout(gtx)
-					}),
-					gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-						ed := material.Editor(th.Theme, &t.Editor, t.Placeholder)
-						ed.TextSize = unit.Sp(11.5)
-						ed.LineHeight = unit.Sp(13) // 与 13dp 前缀图标同高
-						ed.Color = theme.ColorOnSurface
-						ed.HintColor = theme.ColorOutline
-						return ed.Layout(gtx)
-					}),
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-						if t.SuffixIcon == "" {
-							return gio.Dimensions{}
-						}
-						return t.SuffixClick.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-							return gio.Inset{Left: unit.Dp(6), Right: unit.Dp(1)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-								return icons.Draw(gtx, t.SuffixIcon, theme.ColorOutline, unit.Dp(14))
-							})
+		return gio.Inset{Top: unit.Dp(6), Right: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					if t.PrefixIcon == "" {
+						return gio.Dimensions{}
+					}
+					return icons.Draw(gtx, t.PrefixIcon, theme.ColorOutline, unit.Dp(13))
+				}),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					if t.PrefixIcon == "" {
+						return gio.Dimensions{}
+					}
+					return gio.Spacer{Width: unit.Dp(6)}.Layout(gtx)
+				}),
+				gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+					return SingleLineEditor(gtx, th, &t.Editor, t.Placeholder)
+				}),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					if t.SuffixIcon == "" {
+						return gio.Dimensions{}
+					}
+					return t.SuffixClick.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+						return gio.Inset{Left: unit.Dp(6), Right: unit.Dp(1)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+							return icons.Draw(gtx, t.SuffixIcon, theme.ColorOutline, unit.Dp(14))
 						})
-					}),
-				)
-			})
+					})
+				}),
+			)
 		})
 	})
 }

@@ -174,7 +174,7 @@ func SetMode(m Mode) {
 		m = ModeDark
 	}
 	currentMode = m
-	applyPalette(paletteOf(m))
+	applyCurrentPalette()
 }
 
 // UseDark 切换到深色主题。
@@ -183,7 +183,7 @@ func UseDark() { SetMode(ModeDark) }
 // UseLight 切换到浅色主题。
 func UseLight() { SetMode(ModeLight) }
 
-func paletteOf(m Mode) Palette {
+func basePaletteOf(m Mode) Palette {
 	if m == ModeLight {
 		return LightPalette()
 	}

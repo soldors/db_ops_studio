@@ -47,6 +47,10 @@ type Editor struct {
 	SelectionLineHeight bool
 	// CaretLineHeight makes the caret occupy the same line cell as the text.
 	CaretLineHeight bool
+	// VerticalOffset moves the rendered text, selection and caret together
+	// without changing the editor's hit area. It is useful for compact
+	// single-line fields whose text needs a small baseline adjustment.
+	VerticalOffset unit.Dp
 	// SingleLine force the text to stay on a single line.
 	// SingleLine also sets the scrolling direction to
 	// horizontal.
@@ -294,7 +298,7 @@ func (e *Editor) processPointerEvent(gtx layout.Context, ev event.Event) (Editor
 			e.blinkStart = gtx.Now
 			e.text.MoveCoord(image.Point{
 				X: int(math.Round(float64(evt.Position.X))),
-				Y: int(math.Round(float64(evt.Position.Y))),
+				Y: int(math.Round(float64(evt.Position.Y))) - e.verticalOffsetPx(gtx),
 			})
 			gtx.Execute(key.FocusCmd{Tag: e})
 			if e.scroller.State() != gesture.StateFlinging {
@@ -336,7 +340,7 @@ func (e *Editor) processPointerEvent(gtx layout.Context, ev event.Event) (Editor
 				e.blinkStart = gtx.Now
 				e.text.MoveCoord(image.Point{
 					X: int(math.Round(float64(evt.Position.X))),
-					Y: int(math.Round(float64(evt.Position.Y))),
+					Y: int(math.Round(float64(evt.Position.Y))) - e.verticalOffsetPx(gtx),
 				})
 				e.scrollCaret = true
 
@@ -631,6 +635,7 @@ func (e *Editor) Update(gtx layout.Context) (EditorEvent, bool) {
 		End:   end,
 	}
 	caretPos, carAsc, carDesc := e.text.CaretInfo()
+	caretPos.Y += e.verticalOffsetPx(gtx)
 	newSel.caret = key.Caret{
 		Pos:     layout.FPt(caretPos),
 		Ascent:  float32(carAsc),
@@ -744,6 +749,9 @@ func (e *Editor) layout(gtx layout.Context, textMaterial, selectMaterial, caretM
 		e.showCaret = !blinking || dt%timePerBlink < timePerBlink/2
 	}
 	semantic.Editor.Add(gtx.Ops)
+	offset := e.verticalOffsetPx(gtx)
+	trans := op.Offset(image.Pt(0, offset)).Push(gtx.Ops)
+	defer trans.Pop()
 	if e.Len() > 0 {
 		e.paintSelection(gtx, selectMaterial)
 		e.paintText(gtx, textMaterial)
@@ -756,6 +764,10 @@ func (e *Editor) layout(gtx layout.Context, textMaterial, selectMaterial, caretM
 		e.paintCaret(gtx, caret)
 	}
 	return visibleDims
+}
+
+func (e *Editor) verticalOffsetPx(gtx layout.Context) int {
+	return gtx.Dp(e.VerticalOffset)
 }
 
 // paintSelection paints the contrasting background for selected text using the provided

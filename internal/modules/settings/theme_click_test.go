@@ -62,11 +62,11 @@ func TestThemeCardClickSwitchesMode(t *testing.T) {
 		}
 	}
 
-	// 在浅色卡片的预期区域内按小步长网格尝试点击；每对 Press/Release
+	// 在右侧详情面板的主题卡片区域内按小步长网格尝试点击；每对 Press/Release
 	// 之后走一帧让路由器派发事件。命中卡片时主题立即切换为浅色。
 	clicked := false
 	for y := 90; y <= 220 && !clicked; y += 13 {
-		for x := 36; x <= 264 && !clicked; x += 16 {
+		for x := 300; x <= 800 && !clicked; x += 16 {
 			r.Queue(clickEvents(x, y)...)
 			frame()
 			if theme.CurrentMode() == theme.ModeLight {
@@ -87,7 +87,7 @@ func TestThemeCardClickSwitchesMode(t *testing.T) {
 	// 再点击深色卡片应能切回（覆盖第二个卡片的交互路径）。
 	theme.UseDark()
 	for y := 90; y <= 220; y += 13 {
-		for x := 300; x <= 540; x += 16 {
+		for x := 300; x <= 800; x += 16 {
 			r.Queue(clickEvents(x, y)...)
 			frame()
 			if theme.CurrentMode() == theme.ModeDark {

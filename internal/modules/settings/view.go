@@ -73,9 +73,10 @@ type View struct {
 	Test    *components.Button
 	Save    *components.Button
 
-	confirmDelete bool
-	confirmCancel *components.Button
-	confirmOK     *components.Button
+	confirmDelete      bool
+	confirmDeleteModal components.ModalDialog
+	confirmCancel      *components.Button
+	confirmOK          *components.Button
 
 	Grid *components.DataGrid
 
@@ -234,18 +235,21 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		}
 	}
 
+	baseGtx := gtx
 	if v.confirmDelete {
-		// 遮罩层必须占满整个设置区，弹窗由 Stack 的 Center 对齐居中。
-		return gio.Stack{Alignment: gio.Center}.Layout(gtx,
-			gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-				return components.Background(gtx, theme.ColorScrimDialog, func(gtx gio.Context) gio.Dimensions {
-					return gio.Dimensions{Size: gtx.Constraints.Max}
-				})
-			}),
-			gio.Stacked(func(gtx gio.Context) gio.Dimensions { return v.layoutConfirmDialog(gtx, th) }),
-		)
+		// Keep the settings page visible below the scrim while disabling its
+		// controls so only the confirmation dialog can receive input.
+		baseGtx = gtx.Disabled()
 	}
-	return v.layoutMain(gtx, th)
+	dims := v.layoutMain(baseGtx, th)
+	if !v.confirmDelete {
+		v.confirmDeleteModal.Visible = false
+		return dims
+	}
+	v.confirmDeleteModal.Visible = true
+	return v.confirmDeleteModal.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		return v.layoutConfirmDialog(gtx, th)
+	})
 }
 
 func (v *View) processButtons(gtx gio.Context) {

@@ -54,7 +54,7 @@ type moduleMeta struct {
 var moduleMetas = [...]moduleMeta{
 	{label: "工作台", title: "工作台", icon: icons.IconHome, status: "工作台 | 从常用资产一键开始"},
 	{label: "SQL跟踪", title: "SQL Server 实时跟踪", icon: icons.IconNavTrace, status: "就绪 | XEvents 会话未启动"},
-	{label: "Oracle", title: "Oracle 性能与会话跟踪", icon: icons.IconNavOracle, status: "会话总数: 48 (活动: 3) | 绑定连接: 核心-账务库"},
+	{label: "Ora跟踪", title: "Oracle 性能与会话跟踪", icon: icons.IconNavOracle, status: "会话总数: 48 (活动: 3) | 绑定连接: 核心-账务库"},
 	{label: "SQL查询", title: "SQL 查询与分析器", icon: icons.IconNavQuery, status: "就绪 | 绑定数据源: 生产-ERP主库 (MSSQL) | 方言: T-SQL"},
 	{label: "API调试", title: "REST API 接口调试", icon: icons.IconNavApi, status: "环境: PROD_GATEWAY | 响应就绪"},
 	{label: "SSH终端", title: "SSH 远程终端 & SFTP", icon: icons.IconNavSsh, status: "连接正常 | 绑定主机: 生产-Node01 | 延迟: 2ms"},
@@ -82,7 +82,7 @@ type Shell struct {
 	navClicks          [8]widget.Clickable
 	minClick, maxClick widget.Clickable
 	closeClick         widget.Clickable
-	confirmExitScrim   widget.Clickable
+	confirmExitModal   components.ModalDialog
 	confirmExitCancel  *components.Button
 	confirmExitOK      *components.Button
 
@@ -123,6 +123,8 @@ func NewShell() *Shell {
 	homeView.OnGoSSH = func() { s.Active = ModuleSSH }
 	homeView.OnGoAPI = func() { s.Active = ModuleAPI }
 	homeView.OnGoSettings = func() { s.Active = ModuleSettings }
+	homeView.OnGoTrace = func() { s.Active = ModuleMSSQL }
+	homeView.OnGoFormat = func() { s.Active = ModuleFormat }
 	s.confirmExitCancel.OnClick = func() {
 		s.confirmExit = false
 		if s.invalidate != nil {
@@ -161,6 +163,12 @@ func (s *Shell) SetMaximized(maximized bool) {
 func (s *Shell) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// 每帧将当前全局色板同步到 material 调色板，主题切换后立即生效。
 	theme.SyncMaterial(th.Theme)
+	scale := theme.CurrentUIScale() * theme.CurrentDensityFactor()
+	if scale <= 0 {
+		scale = 1
+	}
+	gtx.Metric.PxPerDp *= scale
+	gtx.Metric.PxPerSp *= scale
 	// 所有导航点击必须先于布局处理，避免同帧内旧/新激活背景同时绘制。
 	if !s.confirmExit {
 		for i := range s.navClicks {
@@ -180,18 +188,19 @@ func (s *Shell) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		})
 	}
 	if !s.confirmExit {
+		s.confirmExitModal.Visible = false
 		return base(gtx)
 	}
-	return gio.Stack{Alignment: gio.Center}.Layout(gtx,
-		gio.Expanded(base),
+	s.confirmExitModal.Visible = true
+	return gio.Stack{}.Layout(gtx,
+		gio.Expanded(func(gtx gio.Context) gio.Dimensions {
+			return base(gtx.Disabled())
+		}),
 		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-			return s.confirmExitScrim.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-				return components.Background(gtx, theme.ColorScrimDialog, func(gtx gio.Context) gio.Dimensions {
-					return gio.Dimensions{Size: gtx.Constraints.Max}
-				})
+			return s.confirmExitModal.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return s.layoutExitConfirm(gtx, th)
 			})
 		}),
-		gio.Stacked(func(gtx gio.Context) gio.Dimensions { return s.layoutExitConfirm(gtx, th) }),
 	)
 }
 
@@ -475,25 +484,42 @@ func (s *Shell) layoutStatusBar(gtx gio.Context, th *theme.Theme) gio.Dimensions
 	return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
 		return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			return gio.Inset{Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-						lbl := material.Body1(th.Theme, s.activeStatusText())
-						lbl.Color = theme.ColorOutline
-						lbl.TextSize = unit.Sp(11)
-						lbl.MaxLines = 1
-						return lbl.Layout(gtx)
-					}),
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-						lbl := material.Body1(th.Theme, s.runtimeInfoText(gtx.Now))
-						lbl.Color = theme.ColorOutline
-						lbl.TextSize = unit.Sp(11)
-						lbl.MaxLines = 1
-						return lbl.Layout(gtx)
-					}),
-				)
+				return s.layoutStatusBarRow(gtx, th)
 			})
 		})
 	})
+}
+
+// layoutStatusBarRow 布局状态栏内容行。左侧状态占满剩余宽度：外层 gio.Center
+// 会清空 Min.X，而 Flex 的 SpaceBetween 依赖 mainMin 计算间距（恒为 0），
+// 两个 Rigid 子项会粘在中间，因此用 layoutBarRow 的 Flexed(1) 结构把右侧
+// 运行信息推到最右。
+func (s *Shell) layoutStatusBarRow(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return layoutBarRow(gtx,
+		func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Body1(th.Theme, s.activeStatusText())
+			lbl.Color = theme.ColorOutline
+			lbl.TextSize = unit.Sp(11)
+			lbl.MaxLines = 1
+			return lbl.Layout(gtx)
+		},
+		func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Body1(th.Theme, s.runtimeInfoText(gtx.Now))
+			lbl.Color = theme.ColorOutline
+			lbl.TextSize = unit.Sp(11)
+			lbl.MaxLines = 1
+			return lbl.Layout(gtx)
+		},
+	)
+}
+
+// layoutBarRow 左侧占满剩余宽度、右侧固定宽度的通用状态行布局。
+// Rigid 右项先于 Flexed 左项测量（Gio Flex 语义），右侧保持自然宽度。
+func layoutBarRow(gtx gio.Context, left, right gio.Widget) gio.Dimensions {
+	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+		gio.Flexed(1, left),
+		gio.Rigid(right),
+	)
 }
 
 // StatusProvider 由模块可选实现：向底部状态栏提供实时状态文本。

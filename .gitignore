@@ -5,6 +5,11 @@
 # 本地构建缓存（不提交）
 .gocache/
 .gocache120/
+.gocache20/
+.gomodcache*/
+
+# 本地打包归档（不提交）
+*.zip
 
 # 备份/编辑器临时文件
 *.backup

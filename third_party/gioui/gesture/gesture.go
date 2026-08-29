@@ -25,8 +25,10 @@ import (
 	"gioui.org/unit"
 )
 
-// The duration is somewhat arbitrary.
-const doubleClickDuration = 200 * time.Millisecond
+// Keep the gesture window close to the default Windows double-click interval.
+// The old 200 ms window was noticeably shorter than normal desktop input and
+// caused ordinary double-clicks to be reported as two separate clicks.
+const doubleClickDuration = 500 * time.Millisecond
 
 // Hover detects the hover gesture for a pointer area.
 type Hover struct {
@@ -97,6 +99,7 @@ type Click struct {
 type ClickEvent struct {
 	Kind      ClickKind
 	Position  image.Point
+	Time      time.Duration
 	Source    pointer.Source
 	Modifiers key.Modifiers
 	// NumClicks records successive clicks occurring
@@ -176,6 +179,14 @@ func (c *Click) Pressed() bool {
 	return c.pressed
 }
 
+// ResetClickCount starts a new click sequence without disturbing the current
+// hover or press state. It is useful for widgets that implement their own
+// double-click policy and must not let successive clicks accumulate forever.
+func (c *Click) ResetClickCount() {
+	c.clickedAt = 0
+	c.clicks = 0
+}
+
 // Update state and return the next click events, if any.
 func (c *Click) Update(q input.Source) (ClickEvent, bool) {
 	for {
@@ -200,6 +211,7 @@ func (c *Click) Update(q input.Source) (ClickEvent, bool) {
 				return ClickEvent{
 					Kind:      KindClick,
 					Position:  e.Position.Round(),
+					Time:      e.Time,
 					Source:    e.Source,
 					Modifiers: e.Modifiers,
 					NumClicks: c.clicks,
@@ -235,7 +247,7 @@ func (c *Click) Update(q input.Source) (ClickEvent, bool) {
 				c.clicks = 1
 			}
 			c.clickedAt = e.Time
-			return ClickEvent{Kind: KindPress, Position: e.Position.Round(), Source: e.Source, Modifiers: e.Modifiers, NumClicks: c.clicks}, true
+			return ClickEvent{Kind: KindPress, Position: e.Position.Round(), Time: e.Time, Source: e.Source, Modifiers: e.Modifiers, NumClicks: c.clicks}, true
 		case pointer.Leave:
 			if !c.pressed {
 				c.pid = e.PointerID

@@ -13,11 +13,11 @@ $env:CGO_ENABLED = "0"
 $env:GOOS = "windows"
 
 $env:GOARCH = "amd64"
-go build -trimpath -ldflags "-H windowsgui -s -w" -o bin\studio.exe .\cmd\studio
+go build -trimpath -ldflags "-H windowsgui -s -w -buildid=" -o bin\studio.exe .\cmd\studio
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $env:GOARCH = "386"
-go build -trimpath -ldflags "-H windowsgui -s -w" -o bin\studio-x86.exe .\cmd\studio
+go build -trimpath -ldflags "-H windowsgui -s -w -buildid=" -o bin\studio-x86.exe .\cmd\studio
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "OK:"

@@ -1,6 +1,7 @@
 package sql_query
 
 import (
+	"fmt"
 	"image"
 	"testing"
 
@@ -77,5 +78,61 @@ func TestTabOverflowStaysOpenWhenNoPress(t *testing.T) {
 	}
 	if !v.tabOverflowOpen {
 		t.Fatal("无按下时菜单不应自行收起")
+	}
+}
+
+// TestTabOverflowItemClickIsNotBlockedByDismissTarget 菜单项位于全屏关闭
+// 监听之上时，点击第一项仍应切换页签，而不是只触发外部关闭。
+func TestTabOverflowItemClickIsNotBlockedByDismissTarget(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	closeLoggersForTest(t)
+
+	v := NewView()
+	v.addPage()
+	v.addPage()
+	// Page IDs are time-based in production and can collide on the coarse test
+	// clock. Give this interaction test stable IDs so it only exercises input
+	// routing and not page identity generation.
+	for i, page := range v.pages {
+		oldID := page.ID
+		page.ID = fmt.Sprintf("test-page-%d", i)
+		if chip := v.pageChips[oldID]; chip != nil {
+			delete(v.pageChips, oldID)
+			v.pageChips[page.ID] = chip
+		}
+	}
+	v.tabOverflowOpen = true
+
+	var r input.Router
+	gtx := gio.Context{
+		Ops:    new(op.Ops),
+		Source: r.Source(),
+		Metric: unit.Metric{},
+	}
+	th := theme.New()
+	frame := func() {
+		gtx.Reset()
+		gtx.Constraints = gio.Exact(image.Pt(1180, 760))
+		v.Layout(gtx, th)
+		r.Frame(gtx.Ops)
+	}
+
+	frame()
+	// The overflow card is anchored to the right side of the query pane;
+	// this point is inside its second row for the test viewport above. The
+	// first row is the currently active page and would correctly leave the
+	// active index unchanged.
+	pt := f32.Pt(970, 85)
+	r.Queue(
+		pointer.Event{Kind: pointer.Press, Position: pt, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary},
+		pointer.Event{Kind: pointer.Release, Position: pt, Source: pointer.Mouse},
+	)
+	frame()
+
+	if v.activePage != 2 {
+		t.Fatalf("菜单项点击后 activePage = %d, want 2", v.activePage)
+	}
+	if v.tabOverflowOpen {
+		t.Fatal("菜单项点击后仍保持打开")
 	}
 }

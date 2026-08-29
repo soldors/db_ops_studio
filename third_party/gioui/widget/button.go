@@ -29,6 +29,11 @@ type Clickable struct {
 type Click struct {
 	Modifiers key.Modifiers
 	NumClicks int
+	// Position and Time describe the pointer click that completed this event.
+	// They allow consumers with virtualized layouts to perform their own
+	// double-click matching when a widget changes hit areas between frames.
+	Position image.Point
+	Time     time.Duration
 }
 
 // Press represents a past pointer press.
@@ -67,6 +72,13 @@ func (b *Clickable) Hovered() bool {
 // Pressed reports whether a pointer is pressing the element.
 func (b *Clickable) Pressed() bool {
 	return b.click.Pressed()
+}
+
+// ResetClickCount clears the internal consecutive-click counter while keeping
+// the clickable's hover and focus state intact. Callers that implement their
+// own double-click matching can use it after consuming a click event.
+func (b *Clickable) ResetClickCount() {
+	b.click.ResetClickCount()
 }
 
 // History is the past pointer presses useful for drawing markers.
@@ -132,6 +144,8 @@ func (b *Clickable) update(t event.Tag, gtx layout.Context) (Click, bool) {
 			return Click{
 				Modifiers: e.Modifiers,
 				NumClicks: e.NumClicks,
+				Position:  e.Position,
+				Time:      e.Time,
 			}, true
 		case gesture.KindCancel:
 			for i := range b.history {

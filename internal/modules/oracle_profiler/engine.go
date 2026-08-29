@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"db_ops_studio/internal/config"
@@ -47,8 +48,40 @@ type Engine struct {
 	selfSID       int
 	selfSerial    int
 	selfMachine   string
+	visLimited    int32 // 原子标志：GV$SESSION 无可见会话而 GV$SQL 大量存在（目录权限缺失）
+	useV          int32 // 原子标志：无 GV$ 权限时自动降级使用 V$ 视图（单实例）
 	onRows        func([]SessionRow)
 	onErr         func(error)
+}
+
+// UseV 报告当前是否以 V$ 视图轮询（无 GV$ 权限时的自动降级）。
+func (e *Engine) UseV() bool { return atomic.LoadInt32(&e.useV) == 1 }
+
+func (e *Engine) setUseV(v bool) {
+	if v {
+		atomic.StoreInt32(&e.useV, 1)
+	} else {
+		atomic.StoreInt32(&e.useV, 0)
+	}
+}
+
+// ProbePrivileges 探测目录权限：分别试读 GV$SESSION 与 V$SESSION 各一行。
+// gvOK 表示拥有 GV$（RAC 全局）权限；vOK 表示至少拥有 V$（单实例）权限。
+func (e *Engine) ProbePrivileges(ctx context.Context) (gvOK, vOK bool) {
+	db, ok := e.acquireDB()
+	if !ok {
+		return false, false
+	}
+	defer e.releaseDB()
+	var one int
+	if err := db.QueryRowContext(ctx, "SELECT 1 FROM gv$session WHERE ROWNUM = 1").Scan(&one); err == nil {
+		gvOK = true
+	}
+	if err := db.QueryRowContext(ctx, "SELECT 1 FROM v$session WHERE ROWNUM = 1").Scan(&one); err == nil {
+		vOK = true
+	}
+	diagnostics.Oraclef("engine.probe_privileges gv=%t v=%t", gvOK, vOK)
+	return gvOK, vOK
 }
 
 func NewEngine(cfg EngineConfig) *Engine {
@@ -176,6 +209,30 @@ func (e *Engine) SetHandlers(onRows func([]SessionRow), onErr func(error)) {
 }
 func (e *Engine) db() *sql.DB { e.mu.RLock(); defer e.mu.RUnlock(); return e.conn }
 
+// sessionVisibilityLimited 判定「会话视图不可见」：主查询（GV$SESSION）
+// 一行未得而最近 SQL 缓存仍有可观行数。生产上几乎总是账号缺少
+// SYS.GV_$SESSION / V_$SESSION 的 SELECT 权限（GV$SQL 却单独授过）。
+func sessionVisibilityLimited(primaryRows, recentRows int) bool {
+	return primaryRows == 0 && recentRows > 20
+}
+
+// SessionVisibilityLimited 报告是否已判定会话视图不可见。
+// 此时机器名/程序名/SID 归因全部缺失，「本机」过滤退化为仅放行
+// 无机器名的 SQL 缓存行，无法区分本机与远端程序。
+func (e *Engine) SessionVisibilityLimited() bool {
+	return atomic.LoadInt32(&e.visLimited) == 1
+}
+
+// markVisibilityLimited 首次判定受限时置位并写一条带修复建议的诊断日志。
+func (e *Engine) markVisibilityLimited(recentRows int, host string) {
+	if !atomic.CompareAndSwapInt32(&e.visLimited, 0, 1) {
+		return
+	}
+	diagnostics.Oraclef("poll.session_visibility_limited gv_session_rows=0 recent_rows=%d host=%q hint=%q",
+		recentRows, host,
+		"请 DBA 执行 GRANT SELECT ON SYS.GV_$SESSION 与 SYS.V_$SESSION TO 本账号（或 GRANT SELECT_CATALOG_ROLE）；否则无法识别机器名/程序名/SID，本机跟踪不可用")
+}
+
 func (e *Engine) PollSessions(ctx context.Context, localOnly bool) ([]SessionRow, error) {
 	started := time.Now()
 	db, ok := e.acquireDB()
@@ -185,7 +242,7 @@ func (e *Engine) PollSessions(ctx context.Context, localOnly bool) ([]SessionRow
 	}
 	defer e.releaseDB()
 	host, _ := os.Hostname()
-	diagnostics.Oraclef("poll.begin local_only=%t host=%q", localOnly, host)
+	diagnostics.Oraclef("poll.begin local_only=%t host=%q use_v=%t", localOnly, host, e.UseV())
 	where := "1=1"
 	args := make([]any, 0, 1)
 	selfBind := fmt.Sprintf(":%d", len(args)+1)
@@ -200,26 +257,42 @@ func (e *Engine) PollSessions(ctx context.Context, localOnly bool) ([]SessionRow
 	where += " AND UPPER(NVL(s.module, '')) NOT LIKE UPPER(" + moduleBind + ") || '%'"
 	where += " AND UPPER(NVL(s.action, '')) NOT LIKE UPPER(" + actionBind + ") || '%'"
 	if e.selfSID > 0 {
-		instBind := fmt.Sprintf(":%d", len(args)+1)
-		sidBind := fmt.Sprintf(":%d", len(args)+2)
-		args = append(args, e.selfInstID, e.selfSID)
-		where += " AND NOT (s.inst_id = " + instBind + " AND s.sid = " + sidBind + ")"
+		sidBind := fmt.Sprintf(":%d", len(args)+1)
+		args = append(args, e.selfSID)
+		where += " AND s.sid <> " + sidBind
 	}
-	q := `SELECT s.inst_id, s.sid, s.serial#, s.status, s.username, s.machine,
+	// 方案 A 权限自动降级：无 GV$ 权限时自动改用 V$ 视图（单实例足够）。
+	buildQuery := func() string {
+		sessTable, sqlTable := "gv$session", "gv$sql"
+		instSel, joinInst := "s.inst_id", "q.inst_id = s.inst_id AND "
+		if e.UseV() {
+			sessTable, sqlTable = "v$session", "v$sql"
+			instSel, joinInst = "0 AS inst_id", ""
+		}
+		return `SELECT ` + instSel + `, s.sid, s.serial#, s.status, s.username, s.machine,
        s.program, s.module, s.action, s.service_name, s.event, s.wait_class,
        s.state, s.seconds_in_wait, s.blocking_instance, s.blocking_session,
        s.sql_id, s.sql_child_number, s.last_call_et, s.sql_exec_start,
        q.cpu_time, q.elapsed_time, q.buffer_gets, q.disk_reads,
        q.rows_processed, q.plan_hash_value, q.sql_fulltext
-  FROM gv$session s
-  LEFT JOIN gv$sql q ON q.inst_id = s.inst_id AND q.sql_id = s.sql_id
+  FROM ` + sessTable + ` s
+  LEFT JOIN ` + sqlTable + ` q ON ` + joinInst + `q.sql_id = s.sql_id
                      AND q.child_number = NVL(s.sql_child_number, 0)
  WHERE ` + where + ` AND s.type = 'USER'
- ORDER BY s.inst_id, s.sid`
-	rows, err := db.QueryContext(ctx, q, args...)
+ ORDER BY 1, 2`
+	}
+	rows, err := db.QueryContext(ctx, buildQuery(), args...)
 	if err != nil {
 		diagnostics.Oraclef("poll.primary_error local_only=%t elapsed_ms=%d error=%q", localOnly, time.Since(started).Milliseconds(), err.Error())
-		return e.pollSessionsFallback(ctx, localOnly, host)
+		if !e.UseV() {
+			// GV$ 不可读（通常 ORA-00942 目录权限缺失）：自动降级 V$ 重试一次。
+			e.setUseV(true)
+			diagnostics.Oraclef("poll.degrade_v$ retry=true")
+			rows, err = db.QueryContext(ctx, buildQuery(), args...)
+		}
+		if err != nil {
+			return e.pollSessionsFallback(ctx, localOnly, host)
+		}
 	}
 	defer rows.Close()
 	result, scanErr := scanSessions(rows)
@@ -227,6 +300,7 @@ func (e *Engine) PollSessions(ctx context.Context, localOnly bool) ([]SessionRow
 	if scanErr != nil {
 		return nil, scanErr
 	}
+	primaryRows := len(result)
 	result = e.removeSelfSessions(result)
 	// GV$SESSION only exposes the statement currently running. Fast SQL can
 	// finish between two 500 ms polls, so also read the recent SQL cache.
@@ -235,6 +309,9 @@ func (e *Engine) PollSessions(ctx context.Context, localOnly bool) ([]SessionRow
 		if recentErr != nil {
 			diagnostics.Oraclef("poll.recent_error error=%q", recentErr.Error())
 		} else {
+			if sessionVisibilityLimited(primaryRows, len(recent)) {
+				e.markVisibilityLimited(len(recent), host)
+			}
 			seen := make(map[string]struct{}, len(result))
 			for _, row := range result {
 				if row.SQLID != "" {
@@ -272,7 +349,13 @@ func (e *Engine) pollRecentSQL(ctx context.Context, localOnly bool, host string)
    AND (s.module IS NULL OR UPPER(s.module) NOT LIKE UPPER(:2) || '%')
    AND (s.action IS NULL OR UPPER(s.action) NOT LIKE UPPER(:3) || '%')`
 	args := []any{config.InternalOracleProgramName, config.InternalOracleProgramName, config.InternalOracleProgramName}
-	q := `SELECT q.inst_id,
+	sqlTable, sessTable := "gv$sql", "gv$session"
+	instSel, joinInst := "q.inst_id", "s.inst_id = q.inst_id AND "
+	if e.UseV() {
+		sqlTable, sessTable = "v$sql", "v$session"
+		instSel, joinInst = "0 AS inst_id", ""
+	}
+	q := `SELECT ` + instSel + `,
        NVL(s.sid, 0), NVL(s.serial#, 0), NVL(s.status, 'INACTIVE'),
        NVL(s.username, q.parsing_schema_name), NVL(s.machine, ''),
        NVL(s.program, ''), NVL(s.module, ''), NVL(s.action, ''),
@@ -282,11 +365,11 @@ func (e *Engine) pollRecentSQL(ctx context.Context, localOnly bool, host string)
        q.sql_id, q.child_number, q.last_active_time,
        q.cpu_time, q.elapsed_time, q.buffer_gets, q.disk_reads,
        q.rows_processed, q.plan_hash_value, q.sql_fulltext
-  FROM gv$sql q
-  LEFT JOIN gv$session s ON s.inst_id = q.inst_id
-                         AND (s.sql_id = q.sql_id OR s.prev_sql_id = q.sql_id)
+  FROM ` + sqlTable + ` q
+  LEFT JOIN ` + sessTable + ` s ON ` + joinInst + `
+                         (s.sql_id = q.sql_id OR s.prev_sql_id = q.sql_id)
  WHERE ` + where + `
-   ORDER BY q.last_active_time DESC`
+    ORDER BY q.last_active_time DESC`
 	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -465,8 +548,11 @@ func (e *Engine) isSelfRow(row SessionRow) bool {
 	sqlText := strings.ToUpper(row.SQLText)
 	// Last-resort defense for installations where V$SESSION.PROGRAM is
 	// rewritten by a proxy and the current SID cannot be resolved.
+	// V$ 降级模式下轮询语句引用的是 V$ 视图，同样需要拦截。
 	return strings.Contains(sqlText, "GV$SESSION") ||
 		strings.Contains(sqlText, "GV$SQL") ||
+		strings.Contains(sqlText, "V$SESSION") ||
+		strings.Contains(sqlText, "V$SQL") ||
 		strings.Contains(sqlText, "DBMS_APPLICATION_INFO.SET_MODULE")
 }
 

@@ -50,10 +50,17 @@ func branchMatches(n *SchemaNode, query string) bool {
 }
 
 func flattenExpandedSchema(root *SchemaNode) []schemaRow {
-	rows := make([]schemaRow, 0, 32)
 	if root == nil {
-		return rows
+		return nil
 	}
+	return flattenSchemaChildren(root, 0, "root")
+}
+
+// flattenSchemaChildren returns the visible rows below node. Keeping this
+// branch-local makes expand/collapse updates cheap when the object browser
+// contains thousands of tables or views.
+func flattenSchemaChildren(node *SchemaNode, depth int, path string) []schemaRow {
+	rows := make([]schemaRow, 0, len(node.Children))
 	var walk func(n *SchemaNode, depth int, path string)
 	walk = func(n *SchemaNode, depth int, path string) {
 		if n == nil {
@@ -67,6 +74,6 @@ func flattenExpandedSchema(root *SchemaNode) []schemaRow {
 			}
 		}
 	}
-	walk(root, 0, "root")
+	walk(node, depth, path)
 	return rows
 }
