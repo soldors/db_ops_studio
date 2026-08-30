@@ -261,7 +261,7 @@ func (s *Shell) layoutTitle(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		return components.IconText(
 			gtx, th,
 			icons.IconLogo, unit.Dp(16), theme.ColorPrimary,
-			"DB & Ops Studio 2026 - ["+moduleMetas[s.Active].title+"]", unit.Sp(12), theme.ColorOnSurface,
+			"DB & Ops Studio - ["+moduleMetas[s.Active].title+"]", unit.Sp(12), theme.ColorOnSurface,
 			unit.Dp(8),
 		)
 	})
@@ -346,7 +346,7 @@ func (s *Shell) layoutExitConfirm(gtx gio.Context, th *theme.Theme) gio.Dimensio
 				}),
 				gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					lbl := material.Body1(th.Theme, "确定要关闭 DB & Ops Studio 2026 吗？")
+					lbl := material.Body1(th.Theme, "确定要关闭 DB & Ops Studio 吗？")
 					lbl.Color = theme.ColorOnSurfaceVariant
 					lbl.TextSize = unit.Sp(12)
 					return lbl.Layout(gtx)

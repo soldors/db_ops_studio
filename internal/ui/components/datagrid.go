@@ -62,6 +62,7 @@ type DataGrid struct {
 	resizeStartX     float32
 	resizeStartW     unit.Dp
 	scrollEndPending bool
+	lastRowCount     int
 }
 
 // centeredCell keeps the full grid-cell bounds while laying out its content
@@ -102,6 +103,7 @@ func NewDataGrid(columns []Column, rows []Row) *DataGrid {
 func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// DataGrid 必须是垂直滚动列表；默认 gio.List.Axis 是 Horizontal。
 	g.list.Axis = gio.Vertical
+	g.syncRowPosition()
 
 	// 点击处理必须先于行布局，保证同帧内选中态一致。
 	if g.OnRowClick != nil {
@@ -207,6 +209,41 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		}
 	}
 	return dims
+}
+
+// syncRowPosition repairs the persistent list state when a filtered result
+// changes size. Gio's list keeps its Position between frames; after an empty
+// result it can retain a negative Offset, which puts newly returned rows
+// outside the viewport even though Rows is non-empty.
+func (g *DataGrid) syncRowPosition() {
+	rowCount := len(g.Rows)
+	if rowCount == 0 {
+		g.list.ScrollToEnd = false
+		g.scrollEndPending = false
+		g.list.ScrollTo(0)
+		g.lastRowCount = 0
+		return
+	}
+
+	if g.lastRowCount == 0 {
+		if g.list.ScrollToEnd {
+			// Re-enter the end-anchor from a clean position. The list will
+			// resolve the actual last visible row during its next Layout.
+			g.list.Position.First = 0
+			g.list.Position.Offset = 0
+			g.list.Position.BeforeEnd = false
+		} else {
+			g.list.ScrollTo(0)
+		}
+	} else if g.list.Position.First >= rowCount || g.list.Position.Offset < 0 {
+		if g.list.ScrollToEnd && !g.list.Position.BeforeEnd {
+			g.list.Position.First = 0
+			g.list.Position.Offset = 0
+		} else {
+			g.list.ScrollTo(0)
+		}
+	}
+	g.lastRowCount = rowCount
 }
 
 func (g *DataGrid) layoutHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -463,6 +500,12 @@ func (g *DataGrid) ScrollTo(index int) {
 // ScrollToEnd 将列表滚动到底部，适合新增行后让新行可见且保留上方行。
 func (g *DataGrid) ScrollToEnd() {
 	g.scrollEndPending = true
+}
+
+// ListPosition returns the current virtual-list viewport. It is useful to
+// coordinate an owner that rebuilds Rows while the grid keeps scroll state.
+func (g *DataGrid) ListPosition() gio.Position {
+	return g.list.Position
 }
 
 func (g *DataGrid) ensureRowClicks(n int) {

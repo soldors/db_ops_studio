@@ -9,8 +9,8 @@ func TestBuildXEventSessionDDL(t *testing.T) {
 	ddl := BuildXEventSessionDDL(XEventSessionConfig{Name: "Trace_Dev", RingMaxEvents: 128})
 	for _, want := range []string{
 		"CREATE EVENT SESSION [Trace_Dev] ON SERVER",
-		"sqlserver.sql_batch_completed",
-		"sqlserver.rpc_completed",
+		"sqlserver.sql_batch_completed(SET collect_batch_text = (1) ACTION",
+		"sqlserver.rpc_completed(SET collect_statement = (1) ACTION",
 		"sqlserver.error_reported",
 		"sqlserver.xml_deadlock_report",
 		"package0.ring_buffer",
@@ -58,6 +58,21 @@ func TestParseRingBuffer(t *testing.T) {
 	}
 	if ev.Status != "SLOW" || ev.App != "DapperApp.exe" || ev.Database != "Orders" {
 		t.Fatalf("decoded metadata mismatch: %+v", ev)
+	}
+}
+
+func TestParseRingBufferPrefersRenderedRPCStatement(t *testing.T) {
+	raw := `<RingBufferTarget><event name="rpc_completed" timestamp="2026-08-20T15:04:05.123Z">
+<data name="statement"><value>exec proc_timing_new_order @P1 = '123456', @P2 = '01'</value></data>
+<action name="sql_text"><value>(@P1 varchar(6),@P2 varchar(2))exec proc_timing_new_order @P1, @P2</value></action>
+</event></RingBufferTarget>`
+	events := ParseRingBuffer(raw)
+	if len(events) != 1 {
+		t.Fatalf("got %d events", len(events))
+	}
+	want := "exec proc_timing_new_order @P1 = '123456', @P2 = '01'"
+	if events[0].Statement != want {
+		t.Fatalf("RPC statement = %q, want %q", events[0].Statement, want)
 	}
 }
 

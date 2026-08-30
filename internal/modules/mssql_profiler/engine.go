@@ -240,6 +240,8 @@ func BuildXEventSessionDDL(cfg XEventSessionConfig) string {
 		actions += ", sqlserver.sql_text"
 	}
 	eventOptions := fmt.Sprintf("ACTION (%s)", actions)
+	batchEventOptions := "SET collect_batch_text = (1) " + eventOptions
+	rpcEventOptions := "SET collect_statement = (1) " + eventOptions
 	batch := fmt.Sprintf(`
 IF EXISTS (SELECT 1 FROM sys.server_event_sessions WHERE name = N'%s')
 BEGIN
@@ -257,7 +259,7 @@ WITH (MAX_MEMORY = %d KB, EVENT_RETENTION_MODE = ALLOW_SINGLE_EVENT_LOSS,
       MAX_DISPATCH_LATENCY = %d SECONDS, TRACK_CAUSALITY = ON, STARTUP_STATE = OFF);
 ALTER EVENT SESSION %s ON SERVER STATE = START;`,
 		cfg.Name, cfg.Name, name, name, name,
-		eventOptions, eventOptions,
+		batchEventOptions, rpcEventOptions,
 		"ACTION (sqlserver.client_app_name, sqlserver.client_hostname, sqlserver.database_name, sqlserver.session_id, sqlserver.username)",
 		cfg.RingMaxMemoryKB, cfg.RingMaxEvents, cfg.RingMaxMemoryKB,
 		int(cfg.DispatchLatency/time.Second), name)
@@ -485,7 +487,16 @@ func ParseRingBuffer(raw string) []TraceEvent {
 			}
 			fields[f.Name] = value
 		}
-		ev := TraceEvent{EventClass: item.Name, Status: "OK", Statement: first(fields, "sql_text", "batch_text", "statement"), Message: fields["message"], RawXML: item.Raw}
+		statement := first(fields, "sql_text", "batch_text", "statement")
+		switch item.Name {
+		case "rpc_completed":
+			// sql_text is often the parameter declaration/template for RPCs,
+			// while collect_statement contains the rendered call with values.
+			statement = first(fields, "statement", "batch_text", "sql_text")
+		case "sql_batch_completed":
+			statement = first(fields, "batch_text", "statement", "sql_text")
+		}
+		ev := TraceEvent{EventClass: item.Name, Status: "OK", Statement: statement, Message: fields["message"], RawXML: item.Raw}
 		if ts, err := time.Parse(time.RFC3339Nano, item.Timestamp); err == nil {
 			ev.Timestamp = ts
 		}

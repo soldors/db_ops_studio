@@ -1,6 +1,7 @@
 package components
 
 import (
+	"fmt"
 	"image"
 	"testing"
 
@@ -73,5 +74,36 @@ func TestCopySelectionTextUsesSpacesForWholeRows(t *testing.T) {
 	}
 	if got := copySelectionText(row, 2, false); got != "1" {
 		t.Fatalf("cell copy = %q, want %q", got, "1")
+	}
+}
+
+func TestDataGridPositionAfterRowsChange(t *testing.T) {
+	grid := NewDataGrid([]Column{{Title: "value", Flex: 1}}, nil)
+	th := theme.New()
+	var ops op.Ops
+	gtx := gio.Context{
+		Ops:         &ops,
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: gio.Exact(image.Pt(500, 300)),
+	}
+	makeRows := func(n int) []Row {
+		rows := make([]Row, n)
+		for i := range rows {
+			rows[i] = Row{Cells: []string{fmt.Sprintf("%d", i)}}
+		}
+		return rows
+	}
+	grid.Rows = makeRows(100)
+	grid.ScrollToEnd()
+	grid.Layout(gtx, th)
+	grid.Rows = makeRows(0)
+	grid.Layout(gtx, th)
+	grid.Rows = makeRows(1)
+	grid.Layout(gtx, th)
+	if grid.list.Position.Offset < 0 {
+		t.Fatalf("row offset remained negative after refill: %+v", grid.list.Position)
+	}
+	if grid.list.Position.First < 0 || grid.list.Position.First >= len(grid.Rows) {
+		t.Fatalf("refilled row is outside the list position: %+v", grid.list.Position)
 	}
 }

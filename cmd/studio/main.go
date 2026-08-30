@@ -86,7 +86,7 @@ func main() {
 		startupf("settings.theme=%s accent=%s scale=%.2f density=%s", prefs.EffectiveTheme(), prefs.EffectiveAccent(), prefs.EffectiveUIScale(), prefs.EffectiveDensity())
 		w := new(app.Window)
 		w.Option(
-			app.Title("DB & Ops Studio 2026 "+buildTag),
+			app.Title("DB & Ops Studio "+buildTag),
 			app.Size(unit.Dp(1180), unit.Dp(760)),
 			app.MinSize(unit.Dp(960), unit.Dp(600)),
 			app.Decorated(false), // 使用自绘 36px 标题栏与极简 Windows 三键

@@ -9,3 +9,47 @@ func TestDisplayDetailTextNormalizesSQLControlWhitespace(t *testing.T) {
 		t.Fatalf("display text = %q, want %q", got, want)
 	}
 }
+
+func TestSelectedEventUsesStableSequenceAfterWindowTrim(t *testing.T) {
+	v := NewView()
+	v.Events = []TraceEvent{
+		{Seq: 10, Statement: "old"},
+		{Seq: 11, Statement: "selected"},
+	}
+	v.selected = 1
+	v.selectedSeq = 11
+
+	// The bounded event window drops the first event while the selected event
+	// remains in the window at a new slice index.
+	v.Events = []TraceEvent{
+		{Seq: 11, Statement: "selected"},
+		{Seq: 12, Statement: "new"},
+	}
+	got := v.selectedEvent()
+	if got == nil || got.Seq != 11 || got.Statement != "selected" {
+		t.Fatalf("selected event = %#v, want sequence 11", got)
+	}
+	if v.selected != 0 {
+		t.Fatalf("selected index = %d, want 0 after re-indexing", v.selected)
+	}
+}
+
+func TestRefreshRowsMarksStableSelectedEvent(t *testing.T) {
+	v := NewView()
+	v.HostInput.Editor.SetText("")
+	v.Events = []TraceEvent{
+		{Seq: 20, Statement: "first"},
+		{Seq: 21, Statement: "selected"},
+	}
+	v.selectedSeq = 21
+	v.refreshRows()
+	if len(v.Grid.Rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(v.Grid.Rows))
+	}
+	if v.Grid.Rows[0].Selected {
+		t.Fatal("first row should not be selected")
+	}
+	if !v.Grid.Rows[1].Selected {
+		t.Fatal("selected event row should remain selected")
+	}
+}

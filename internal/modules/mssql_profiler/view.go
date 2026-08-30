@@ -22,6 +22,7 @@ import (
 	"gioui.org/widget/material"
 
 	"db_ops_studio/internal/config"
+	"db_ops_studio/internal/diagnostics"
 	"db_ops_studio/internal/ui/components"
 	"db_ops_studio/internal/ui/icons"
 	"db_ops_studio/internal/ui/theme"
@@ -72,20 +73,26 @@ type View struct {
 
 	Events []TraceEvent
 
-	mu          sync.Mutex
-	pending     []TraceEvent
-	engine      *Engine
-	invalidate  func()
-	paused      bool
-	selected    int
-	rowToEvent  []int
-	detailTab   int
-	detailClick [4]widget.Clickable
-	detailCopy  *components.Button
-	status      string
-	seq         int64
-	profileName string
-	filterKey   string
+	mu             sync.Mutex
+	pending        []TraceEvent
+	engine         *Engine
+	invalidate     func()
+	paused         bool
+	selected       int
+	selectedSeq    int64
+	rowToEvent     []int
+	detailTab      int
+	detailClick    [4]widget.Clickable
+	detailCopy     *components.Button
+	status         string
+	seq            int64
+	profileName    string
+	filterKey      string
+	logFilterKey   string
+	logEventRows   int
+	logVisibleRows int
+	logSelectedSeq int64
+	logGridKey     string
 }
 
 // StatusText 底部状态栏实时状态（捕获/暂停/停止与绑定资产）。
@@ -174,6 +181,7 @@ func NewView() *View {
 		v.Events = v.Events[:0]
 		v.pending = v.pending[:0]
 		v.selected = -1
+		v.selectedSeq = 0
 		v.mu.Unlock()
 		// A new capture after clearing starts from the first row again.
 		v.Grid.ScrollTo(0)
@@ -203,11 +211,20 @@ func NewView() *View {
 		if ev := v.selectedEvent(); ev != nil {
 			gtx.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(v.detailText(*ev)))})
 			v.status = "已复制当前详情"
+			diagnostics.MSSQLf("detail.copy seq=%d selected_index=%d tab=%d visible_rows=%d event_rows=%d", ev.Seq, v.selected, v.detailTab, len(v.Grid.Rows), len(v.Events))
+		} else {
+			diagnostics.MSSQLf("detail.copy ignored selected_seq=%d selected_index=%d visible_rows=%d event_rows=%d", v.selectedSeq, v.selected, len(v.Grid.Rows), len(v.Events))
 		}
 	}
 	v.Grid.OnRowClick = func(index int) {
 		if index >= 0 && index < len(v.rowToEvent) {
-			v.selected = v.rowToEvent[index]
+			eventIndex := v.rowToEvent[index]
+			v.selected = eventIndex
+			if eventIndex >= 0 && eventIndex < len(v.Events) {
+				v.selectedSeq = v.Events[eventIndex].Seq
+			} else {
+				v.selectedSeq = 0
+			}
 		}
 	}
 	return v
@@ -282,7 +299,7 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.syncProfiles()
 	v.drainPending()
 	v.refreshRows()
-	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+	dims := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutToolbar(gtx, th) }),
 		gio.Rigid(gio.Spacer{Height: unit.Dp(7)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutFilters(gtx, th) }),
@@ -294,6 +311,13 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutDetail(gtx, th) }),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutResultStatus(gtx, th) }),
 	)
+	position := v.Grid.ListPosition()
+	gridKey := fmt.Sprintf("rows=%d before_end=%t first=%d offset=%d count=%d length=%d", len(v.Grid.Rows), position.BeforeEnd, position.First, position.Offset, position.Count, position.Length)
+	if gridKey != v.logGridKey {
+		diagnostics.MSSQLf("ui.grid_position %s", gridKey)
+		v.logGridKey = gridKey
+	}
+	return dims
 }
 
 func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -605,6 +629,15 @@ func (v *View) detailText(ev TraceEvent) string {
 }
 
 func (v *View) selectedEvent() *TraceEvent {
+	if v.selectedSeq != 0 {
+		for i := range v.Events {
+			if v.Events[i].Seq == v.selectedSeq {
+				v.selected = i
+				return &v.Events[i]
+			}
+		}
+		return nil
+	}
 	if v.selected < 0 || v.selected >= len(v.Events) {
 		return nil
 	}
@@ -621,9 +654,14 @@ func (v *View) drainPending() {
 	v.mu.Unlock()
 	hadEvents := len(v.Events) > 0
 	for _, ev := range pending {
-		v.seq++
-		if ev.Seq == 0 {
+		// The engine sequence restarts when a capture session is recreated.
+		// Keep the view sequence monotonic so the selected event identity stays
+		// unique while the bounded event window is trimmed.
+		if ev.Seq <= v.seq {
+			v.seq++
 			ev.Seq = v.seq
+		} else {
+			v.seq = ev.Seq
 		}
 		v.Events = append(v.Events, ev)
 	}
@@ -665,10 +703,21 @@ func (v *View) refreshRows() {
 			badge = components.BadgeError
 		}
 		cells := []string{fmt.Sprintf("%d", ev.Seq), ev.Timestamp.Format("15:04:05"), ev.EventClass, status, fmt.Sprintf("%.1f", ev.DurationMS), fmt.Sprintf("%d", ev.Reads), fmt.Sprintf("%d", ev.SPID), ev.Database, ev.App, eventText(ev)}
-		rows = append(rows, components.Row{Cells: cells, BadgeKind: []components.BadgeKind{0, 0, 0, badge}, Selected: i == v.selected})
+		selected := i == v.selected
+		if v.selectedSeq != 0 {
+			selected = ev.Seq == v.selectedSeq
+		}
+		rows = append(rows, components.Row{Cells: cells, BadgeKind: []components.BadgeKind{0, 0, 0, badge}, Selected: selected})
 		v.rowToEvent = append(v.rowToEvent, i)
 	}
 	v.Grid.Rows = rows
+	if v.logFilterKey != key || v.logEventRows != len(v.Events) || v.logVisibleRows != len(rows) || v.logSelectedSeq != v.selectedSeq {
+		diagnostics.MSSQLf("ui.rows_refresh events=%d visible=%d filter=%q selected_seq=%d selected_index=%d", len(v.Events), len(rows), key, v.selectedSeq, v.selected)
+		v.logFilterKey = key
+		v.logEventRows = len(v.Events)
+		v.logVisibleRows = len(rows)
+		v.logSelectedSeq = v.selectedSeq
+	}
 }
 
 func (v *View) startCapture() {
