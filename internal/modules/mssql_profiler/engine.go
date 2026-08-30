@@ -489,7 +489,7 @@ func ParseRingBuffer(raw string) []TraceEvent {
 		if ts, err := time.Parse(time.RFC3339Nano, item.Timestamp); err == nil {
 			ev.Timestamp = ts
 		}
-		ev.Hostname = fields["client_hostname"]
+		ev.Hostname = cleanHostname(fields["client_hostname"])
 		ev.App = fields["client_app_name"]
 		ev.Database = fields["database_name"]
 		ev.Username = fields["username"]

@@ -61,6 +61,18 @@ func TestParseRingBuffer(t *testing.T) {
 	}
 }
 
+func TestParseRingBufferCleansChineseHostname(t *testing.T) {
+	raw := `<RingBufferTarget><event name="sql_batch_completed" timestamp="2026-08-20T15:04:05.123Z">
+<action name="client_hostname"><value>信息科远程171​ </value></action></event></RingBufferTarget>`
+	events := ParseRingBuffer(raw)
+	if len(events) != 1 {
+		t.Fatalf("got %d events", len(events))
+	}
+	if events[0].Hostname != "信息科远程171" {
+		t.Fatalf("hostname = %q, want %q", events[0].Hostname, "信息科远程171")
+	}
+}
+
 func TestFilterState(t *testing.T) {
 	ev := TraceEvent{EventClass: "error_reported", ErrorNo: 208, Severity: 16, Hostname: "DEV-01", App: "DapperApp.exe", Database: "Orders", Message: "Invalid object name", Statement: "SELECT * FROM Missing_Table"}
 	if !(FilterState{Hostname: "dev-01", Application: "Dapper", OnlyErrors: true}).Match(ev) {
@@ -68,5 +80,18 @@ func TestFilterState(t *testing.T) {
 	}
 	if (FilterState{SlowQueries: true}).Match(ev) {
 		t.Fatal("error event should not match slow query filter")
+	}
+}
+
+func TestFilterStateMatchesChineseHostnameWithXEventPadding(t *testing.T) {
+	ev := TraceEvent{EventClass: "sql_batch_completed", Hostname: "信\x00息\x00科\x00远\x00程\x001\x007\x001\u200b"}
+	if !(FilterState{Hostname: "信息科远程171"}).Match(ev) {
+		t.Fatal("Chinese hostname should match after removing XEvent padding")
+	}
+	if !(FilterState{Hostname: "信息科远程１７１"}).Match(TraceEvent{Hostname: "信息科远程171"}) {
+		t.Fatal("full-width digits in the filter should match the server hostname")
+	}
+	if (FilterState{Hostname: "信息科远程172"}).Match(ev) {
+		t.Fatal("different Chinese hostname must not match")
 	}
 }

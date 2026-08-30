@@ -4,6 +4,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // FilterState mirrors the three quick-filter groups in SQL跟踪.html.
@@ -44,12 +47,13 @@ var hardcodedLiteral = regexp.MustCompile(`(?i)\b(?:where|values|set)\b[^;\r\n]*
 // within one semantic category the event must satisfy the selected chip.
 func (f FilterState) Match(ev TraceEvent) bool {
 	f = f.withDefaults()
-	host := strings.TrimSpace(strings.ToLower(f.Hostname))
-	if host != "" && !strings.Contains(strings.ToLower(ev.Hostname), host) {
+	eventHost := normalizeHostnameForMatch(ev.Hostname)
+	host := normalizeHostnameForMatch(f.Hostname)
+	if host != "" && !strings.Contains(eventHost, host) {
 		return false
 	}
-	remote := strings.TrimSpace(strings.ToLower(f.RemoteHost))
-	if remote != "" && !strings.Contains(strings.ToLower(ev.Hostname), remote) {
+	remote := normalizeHostnameForMatch(f.RemoteHost)
+	if remote != "" && !strings.Contains(eventHost, remote) {
 		return false
 	}
 	app := strings.TrimSpace(strings.ToLower(f.Application))
@@ -102,6 +106,30 @@ func (f FilterState) Match(ev TraceEvent) bool {
 		return false
 	}
 	return true
+}
+
+// cleanHostname removes characters that can be introduced while SQL Server
+// serializes client_hostname into the XEvents XML payload. Some drivers and
+// server versions expose NUL padding (or other Unicode format characters) in
+// an otherwise valid hostname; those bytes make an apparently identical
+// Chinese hostname fail a direct substring comparison.
+func cleanHostname(value string) string {
+	value = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, value)
+	return strings.TrimSpace(value)
+}
+
+// normalizeHostnameForMatch applies Unicode compatibility normalization to
+// make full-width digits/letters and equivalent formatting compare naturally.
+// Hostnames are not case-sensitive, so matching remains case-insensitive for
+// the Latin portion while preserving Chinese characters unchanged.
+func normalizeHostnameForMatch(value string) string {
+	value = norm.NFKC.String(cleanHostname(value))
+	return strings.ToLower(value)
 }
 
 func containsAny(text string, values ...string) bool {
