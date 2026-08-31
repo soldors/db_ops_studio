@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	mysqlDriver "github.com/go-sql-driver/mysql"
 	_ "github.com/microsoft/go-mssqldb"
 	_ "github.com/sijms/go-ora/v2"
 	"github.com/xuri/excelize/v2"
@@ -385,7 +386,7 @@ func (v *View) profileForPage(page *QueryPage) *config.ConnectionProfile {
 }
 
 func (v *View) profileByName(name string) *config.ConnectionProfile {
-	profiles := config.ProfilesByTypes(config.ProfileMSSQL, config.ProfileOracle)
+	profiles := config.ProfilesByTypes(config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL)
 	for i := range profiles {
 		if profiles[i].Name == name {
 			return &profiles[i]
@@ -429,9 +430,33 @@ func (v *View) buildDSN(p *config.ConnectionProfile) (string, string, error) {
 		}
 		u.RawQuery = q.Encode()
 		return "oracle", u.String(), nil
+	case config.ProfileMySQL:
+		return "mysql", mysqlDSN(p), nil
 	default:
 		return "", "", fmt.Errorf("不支持的数据库类型 %q", p.Type)
 	}
+}
+
+func mysqlDSN(p *config.ConnectionProfile) string {
+	if p == nil {
+		return ""
+	}
+	port := p.Port
+	if port == 0 {
+		port = 3306
+	}
+	cfg := mysqlDriver.Config{
+		User:                 p.User,
+		Passwd:               p.Password,
+		Net:                  "tcp",
+		Addr:                 net.JoinHostPort(p.Host, strconv.Itoa(port)),
+		DBName:               p.Database,
+		AllowNativePasswords: true,
+		ParseTime:            true,
+		Loc:                  time.Local,
+		Params:               map[string]string{"charset": "utf8mb4"},
+	}
+	return cfg.FormatDSN()
 }
 
 func (v *View) startRefresh() {
@@ -500,6 +525,8 @@ func (v *View) applyDatabaseContext(sqlText string) string {
 		return "USE [" + strings.ReplaceAll(dbName, "]", "]]") + "];\n" + sqlText
 	case config.ProfileOracle:
 		return "ALTER SESSION SET CURRENT_SCHEMA = \"" + strings.ReplaceAll(dbName, "\"", "\"\"") + "\";\n" + sqlText
+	case config.ProfileMySQL:
+		return mysqlUseDatabaseSQL(dbName) + "\n" + sqlText
 	}
 	return sqlText
 }
@@ -528,6 +555,12 @@ func (v *View) runQuery() {
 			databaseName = p.Database
 		}
 		queryProfile.Database = ""
+	}
+	if p.Type == config.ProfileMySQL {
+		if databaseName == "" {
+			databaseName = p.Database
+		}
+		queryProfile.Database = databaseName
 	}
 	if p.Type == config.ProfileOracle && isOracleNonSchemaTarget(databaseName, p) {
 		// 服务名/SID 不是可切换的 Schema：置空以跳过 ALTER SESSION，
@@ -608,6 +641,11 @@ func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p 
 			return ResultSet{}, 0, err
 		}
 	}
+	if p.Type == config.ProfileMySQL && databaseName != "" {
+		if _, err := conn.ExecContext(ctx, mysqlUseDatabaseSQL(databaseName)); err != nil {
+			return ResultSet{}, 0, err
+		}
+	}
 
 	statements := splitSQLStatements(sqlText)
 	if len(statements) == 0 {
@@ -632,6 +670,10 @@ func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p 
 
 func mssqlUseDatabaseSQL(databaseName string) string {
 	return "USE [" + strings.ReplaceAll(databaseName, "]", "]]") + "];"
+}
+
+func mysqlUseDatabaseSQL(databaseName string) string {
+	return "USE " + quoteMySQLIdentifier(databaseName) + ";"
 }
 
 // isOracleNonSchemaTarget 报告给定“库名”实为服务名/SID 而非可切换的
@@ -707,7 +749,7 @@ func (v *View) loadSchema() {
 
 func (v *View) newConnectionSchemaRoot() *SchemaNode {
 	root := NewSchemaTree()
-	for _, profile := range config.ProfilesByTypes(config.ProfileMSSQL, config.ProfileOracle) {
+	for _, profile := range config.ProfilesByTypes(config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL) {
 		root.Children = append(root.Children, v.connectionNode(&profile))
 	}
 	root.Count = len(root.Children)
@@ -806,6 +848,32 @@ func loadOracleSchemaList(ctx context.Context, db *sql.DB, root *SchemaNode) err
 		root.Children = append(root.Children, &SchemaNode{
 			Name: name, Kind: SchemaFolder, Loaded: false, NodeType: "schema", Payload: name,
 			Schema: name,
+		})
+	}
+	root.Count = len(root.Children)
+	return rows.Err()
+}
+
+// loadMySQLDatabaseList loads catalogs visible to the current MySQL user.
+// MySQL treats a database as the schema/catalog scope, so no extra schema
+// level is inserted below these nodes.
+func loadMySQLDatabaseList(ctx context.Context, db *sql.DB, root *SchemaNode) error {
+	rows, err := db.QueryContext(ctx, `SELECT SCHEMA_NAME
+FROM information_schema.SCHEMATA
+WHERE SCHEMA_NAME NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
+ORDER BY SCHEMA_NAME`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		root.Children = append(root.Children, &SchemaNode{
+			Name: name, Kind: SchemaFolder, Loaded: false, NodeType: "database",
+			Payload: name, Database: name,
 		})
 	}
 	root.Count = len(root.Children)
@@ -1047,6 +1115,11 @@ WHERE o.type IN ('U', 'V')
 ORDER BY s.name, o.name, c.column_id`)
 	case config.ProfileOracle:
 		rows, err = db.QueryContext(ctx, `SELECT TABLE_NAME, COLUMN_NAME FROM ALL_TAB_COLUMNS WHERE OWNER = :1 ORDER BY TABLE_NAME, COLUMN_ID`, database)
+	case config.ProfileMySQL:
+		rows, err = db.QueryContext(ctx, `SELECT TABLE_NAME, COLUMN_NAME
+FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = ?
+ORDER BY TABLE_NAME, ORDINAL_POSITION`, database)
 	default:
 		return nil, fmt.Errorf("unsupported database type")
 	}
@@ -1129,6 +1202,24 @@ func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfil
 			children, err = loadOracleFunctions(ctx, db, node)
 		case "procedures":
 			children, err = loadOracleProcedures(ctx, db, node)
+		}
+	case config.ProfileMySQL:
+		switch node.NodeType {
+		case "connection":
+			loaded := *node
+			loaded.Children = nil
+			err = loadMySQLDatabaseList(ctx, db, &loaded)
+			children = loaded.Children
+		case "database":
+			children = categoryNodes(node)
+		case "tables":
+			children, err = loadMySQLTables(ctx, db, node)
+		case "views":
+			children, err = loadMySQLViews(ctx, db, node)
+		case "functions":
+			children, err = loadMySQLFunctions(ctx, db, node)
+		case "procedures":
+			children, err = loadMySQLProcedures(ctx, db, node)
 		}
 	}
 	if err != nil {
@@ -1461,6 +1552,97 @@ func loadOracleProcedures(ctx context.Context, db *sql.DB, node *SchemaNode) ([]
 	return children, rows.Err()
 }
 
+func mysqlObjectDatabase(node *SchemaNode) string {
+	if node == nil {
+		return ""
+	}
+	return firstNonEmptyString(node.Database, node.Payload)
+}
+
+func loadMySQLTables(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
+	database := mysqlObjectDatabase(node)
+	rows, err := db.QueryContext(ctx, `SELECT TABLE_NAME
+FROM information_schema.TABLES
+WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'
+ORDER BY TABLE_NAME`, database)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	children := make([]*SchemaNode, 0, 64)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaTable, Database: database, Payload: database, NodeType: "table"})
+	}
+	return children, rows.Err()
+}
+
+func loadMySQLViews(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
+	database := mysqlObjectDatabase(node)
+	rows, err := db.QueryContext(ctx, `SELECT TABLE_NAME
+FROM information_schema.TABLES
+WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'VIEW'
+ORDER BY TABLE_NAME`, database)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	children := make([]*SchemaNode, 0, 64)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaView, Database: database, Payload: database, NodeType: "view"})
+	}
+	return children, rows.Err()
+}
+
+func loadMySQLFunctions(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
+	database := mysqlObjectDatabase(node)
+	rows, err := db.QueryContext(ctx, `SELECT ROUTINE_NAME
+FROM information_schema.ROUTINES
+WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'FUNCTION'
+ORDER BY ROUTINE_NAME`, database)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	children := make([]*SchemaNode, 0, 64)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaFunction, Database: database, Payload: database, NodeType: "function"})
+	}
+	return children, rows.Err()
+}
+
+func loadMySQLProcedures(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
+	database := mysqlObjectDatabase(node)
+	rows, err := db.QueryContext(ctx, `SELECT ROUTINE_NAME
+FROM information_schema.ROUTINES
+WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'PROCEDURE'
+ORDER BY ROUTINE_NAME`, database)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	children := make([]*SchemaNode, 0, 64)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		children = append(children, &SchemaNode{Name: name, Kind: SchemaProcedure, Database: database, Payload: database, NodeType: "procedure"})
+	}
+	return children, rows.Err()
+}
+
 func (v *View) currentPage() *QueryPage {
 	if v.activePage < 0 || v.activePage >= len(v.pages) {
 		if len(v.pages) == 0 {
@@ -1528,7 +1710,13 @@ func (v *View) addPage() {
 		if v.activeScope.Schema != "" && !strings.Contains(name, ".") {
 			name = v.activeScope.Schema + "." + name
 		}
-		sqlText = "SELECT TOP 100 * FROM " + v.quoteObjectName(name)
+		profile := v.profileByName(v.activeScope.Connection)
+		quotedName := v.quoteObjectNameForProfile(name, profile)
+		if profile != nil && profile.Type == config.ProfileMSSQL {
+			sqlText = "SELECT TOP 100 * FROM " + quotedName
+		} else {
+			sqlText = "SELECT * FROM " + quotedName
+		}
 	}
 	page := v.newPage(title, sqlText)
 	scopeApplied := false
@@ -1859,10 +2047,10 @@ func (v *View) syncDatabaseOptions() {
 		opts = append(opts, page.Database)
 	}
 	if len(opts) == 0 && page != nil {
-		// 仅 MSSQL 可用 profile.Database 兜底——Oracle 的该字段存的是
+		// MSSQL/MySQL 可用 profile.Database 兜底；Oracle 的该字段存的是
 		// 服务名而非 Schema，注入会让 ALTER SESSION / 对象过滤全部失效。
 		if profile := v.profileForPage(page); profile != nil && profile.Database != "" &&
-			profile.Type == config.ProfileMSSQL {
+			(profile.Type == config.ProfileMSSQL || profile.Type == config.ProfileMySQL) {
 			opts = append(opts, profile.Database)
 			page.Database = profile.Database
 		}
@@ -1915,7 +2103,7 @@ func containsString(list []string, s string) bool {
 }
 
 func (v *View) syncProfiles() {
-	profiles := config.ProfilesByTypes(config.ProfileMSSQL, config.ProfileOracle)
+	profiles := config.ProfilesByTypes(config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL)
 	reals := make([]string, len(profiles))
 	displays := make([]string, len(profiles))
 	for i, p := range profiles {
@@ -1957,6 +2145,8 @@ func profileDisplayLabel(p config.ConnectionProfile) string {
 	switch p.Type {
 	case config.ProfileOracle:
 		return p.Name + " · Oracle"
+	case config.ProfileMySQL:
+		return p.Name + " · MySQL"
 	default:
 		return p.Name + " · MSSQL"
 	}
@@ -3283,15 +3473,22 @@ func (v *View) schemaNodeObjectName(node *SchemaNode, p *config.ConnectionProfil
 	if node.Schema != "" && !strings.Contains(name, ".") {
 		name = node.Schema + "." + name
 	}
+	if p != nil && p.Type == config.ProfileMySQL && node.Database != "" && !strings.Contains(name, ".") {
+		name = node.Database + "." + name
+	}
 	return v.quoteObjectNameForProfile(name, p)
 }
 
 func (v *View) schemaMenuSQL(action string, node *SchemaNode, name string, p *config.ConnectionProfile) string {
 	oracle := p != nil && p.Type == config.ProfileOracle
+	mysql := p != nil && p.Type == config.ProfileMySQL
 	switch action {
 	case "execute_procedure":
 		if oracle {
 			return "BEGIN " + name + "; END;"
+		}
+		if mysql {
+			return "CALL " + name + ";"
 		}
 		return "EXEC " + name + ";"
 	case "source", "edit_view":
@@ -3301,6 +3498,11 @@ func (v *View) schemaMenuSQL(action string, node *SchemaNode, name string, p *co
 				schema = node.Payload
 			}
 			return "SELECT DBMS_METADATA.GET_DDL('" + schemaObjectKeyword(node.Kind) + "', '" + strings.ToUpper(object) + "', '" + strings.ToUpper(schema) + "') FROM DUAL;"
+		}
+		if mysql {
+			database := firstNonEmptyString(node.Database, node.Payload)
+			_, object := schemaObjectParts(node)
+			return mysqlShowCreateSQL(node.Kind, database, object) + ";"
 		}
 		schema, object := schemaObjectParts(node)
 		qualified := object
@@ -3462,6 +3664,8 @@ func (v *View) quoteObjectNameForProfile(name string, p *config.ConnectionProfil
 		parts[i] = strings.TrimSpace(parts[i])
 		if p != nil && p.Type == config.ProfileOracle {
 			parts[i] = `"` + strings.ReplaceAll(parts[i], `"`, `""`) + `"`
+		} else if p != nil && p.Type == config.ProfileMySQL {
+			parts[i] = quoteMySQLIdentifier(parts[i])
 		} else {
 			parts[i] = "[" + strings.ReplaceAll(parts[i], "]", "]]") + "]"
 		}

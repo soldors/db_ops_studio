@@ -131,6 +131,14 @@ db_ops_studio/
 - **Schema 树**：异步延迟加载（Lazy Loading）表/视图/存储过程，双击直接插入光标处。
 - **DataGrid**：基于 Gio `layout.List` 仅渲染可见区域；结果集设为只读模式；大字段（CLOB/JSON）点击滑出独立文本查看抽屉。
 
+### 4.3.1 MySQL / MariaDB 查询支持
+
+- 设置中心使用 `github.com/go-sql-driver/mysql`，默认端口为 `3306`，连接参数启用 `utf8mb4` 与时间解析。
+- SQL 查询页支持 MySQL/MariaDB 连接、异步多语句执行、`USE` 数据库切换和反引号标识符转义。
+- 对象资源浏览器通过 `information_schema` 懒加载数据库、表、视图、函数和存储过程；MySQL 数据库直接作为对象作用域，不额外显示 `dbo`/Schema 层。
+- 表/视图重命名使用 `RENAME TABLE`；存储过程执行使用 `CALL`；表、视图、函数和存储过程源码使用 `SHOW CREATE` 获取完整定义；表结构导出直接生成 `CREATE TABLE` 语句。
+- MySQL 存储过程和函数没有安全的通用直接重命名语句，当前重命名操作明确提示不支持，避免自动重建造成数据或权限风险。
+
 ### 4.4 REST API 调试工具
 
 - **底层栈**：基于 Go 标准库 `net/http` 与 `net/http/httptrace`，默认开启 `InsecureSkipVerify: true` 适配内网自签名证书。
@@ -150,7 +158,7 @@ db_ops_studio/
 - **存储路径**：`filepath.Join(os.UserConfigDir(), "DBOpsStudio2026")`（即 `%APPDATA%\DBOpsStudio2026\`）。
 - **凭据加密**：所有密码使用 AES-256-GCM 加密后存入 `app_config.enc`。
 - **历史与收藏**：使用纯 Go SQLite (`modernc.org/sqlite`) 驱动管理 `history.db`。
-- **设置中心已实现**：数据库 / SSH / API 三类资产的新建、编辑、删除、列表选择；保存时加密写入 `app_config.enc`；支持 MSSQL / Oracle / SSH / HTTP 测试连接（4 秒超时）。首次运行自动写入一组示例资产。
+- **设置中心已实现**：数据库 / SSH / API 三类资产的新建、编辑、删除、列表选择；保存时加密写入 `app_config.enc`；支持 MSSQL / Oracle / MySQL（兼容 MariaDB）/ SSH / HTTP 测试连接（4 秒超时）。首次运行不自动写入示例资产。
 
 ---
 
@@ -165,6 +173,7 @@ require (
     gioui.org v0.6.0                           // GUI 渲染引擎 (Win7 兼容：Go 1.20 工具链)
     github.com/microsoft/go-mssqldb v1.7.2     // 纯 Go MSSQL 驱动 (TDS)
     github.com/sijms/go-ora/v2 v2.8.19         // 纯 Go Oracle 驱动
+    github.com/go-sql-driver/mysql v1.8.1      // 纯 Go MySQL/MariaDB 驱动
     golang.org/x/crypto v0.26.0                // 纯 Go SSH 协议栈
     github.com/pkg/sftp v1.13.6                // 纯 Go SFTP 协议栈
     modernc.org/sqlite v1.31.1                 // 纯 Go SQLite (零 CGO)

@@ -13,6 +13,7 @@ require (
 )
 
 require (
+	github.com/go-sql-driver/mysql v1.8.1
 	github.com/microsoft/go-mssqldb v1.7.2
 	github.com/pkg/sftp v1.13.6
 	github.com/sijms/go-ora/v2 v2.8.19
@@ -24,6 +25,7 @@ require (
 )
 
 require (
+	filippo.io/edwards25519 v1.1.0 // indirect
 	gioui.org/cpu v0.0.0-20210817075930-8d6a761490d2 // indirect
 	gioui.org/shader v1.0.8 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect

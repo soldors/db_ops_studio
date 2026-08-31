@@ -21,7 +21,7 @@ import (
 
 // buildTag 是交付构建的可见版本标记：显示在窗口标题末尾，
 // 用于确认运行的是最新产物（每次交付手动递增）。
-const buildTag = "20260829a"
+const buildTag = "20260831a"
 
 func init() {
 	// 让诊断日志（schema/oracle/editor）头部带上构建标记，

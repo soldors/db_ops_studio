@@ -310,6 +310,7 @@ func (v *View) loadSchemaSource(ctx context.Context, node *SchemaNode, p *config
 	}
 
 	var row *sql.Row
+	var source string
 	switch p.Type {
 	case config.ProfileMSSQL:
 		qualified := object
@@ -327,14 +328,26 @@ func (v *View) loadSchemaSource(ctx context.Context, node *SchemaNode, p *config
 			return "", fmt.Errorf("Oracle 对象缺少 Owner")
 		}
 		row = conn.QueryRowContext(ctx, `SELECT DBMS_METADATA.GET_DDL(:1, :2, :3) FROM DUAL`, schemaObjectKeyword(node.Kind), strings.ToUpper(object), strings.ToUpper(schema))
+	case config.ProfileMySQL:
+		database := firstNonEmptyString(databaseName, node.DatabaseOrPayload())
+		if database == "" {
+			return "", fmt.Errorf("MySQL 对象缺少数据库名称")
+		}
+		source, err = loadMySQLCreateDefinition(ctx, conn, mysqlShowCreateSQL(node.Kind, database, object))
+		if err != nil {
+			return "", err
+		}
 	default:
 		return "", fmt.Errorf("不支持的数据库类型 %q", p.Type)
 	}
-	var value any
-	if err := row.Scan(&value); err != nil {
-		return "", err
+	if p.Type != config.ProfileMySQL {
+		var value any
+		if err := row.Scan(&value); err != nil {
+			return "", err
+		}
+		source = databaseTextValue(value)
 	}
-	source := strings.TrimSpace(databaseTextValue(value))
+	source = strings.TrimSpace(source)
 	if source == "" {
 		return "", fmt.Errorf("数据库未返回 %s.%s 的完整源码", schema, object)
 	}
@@ -365,6 +378,10 @@ func (v *View) schemaActionTarget(node *SchemaNode) (*config.ConnectionProfile, 
 		// Login against the profile's default database, then switch to the
 		// database selected in the object browser on the same connection.
 		profile.Database = ""
+	} else if profile.Type == config.ProfileMySQL && databaseName != "" {
+		// MySQL selects the catalog during login; bind actions to the
+		// database represented by the clicked object tree node.
+		profile.Database = databaseName
 	} else if profile.Type == config.ProfileOracle && isOracleNonSchemaTarget(databaseName, &profile) {
 		databaseName = ""
 	}
@@ -559,6 +576,11 @@ func prepareSchemaActionTarget(ctx context.Context, conn *sql.Conn, p *config.Co
 			_, err := conn.ExecContext(ctx, `ALTER SESSION SET CURRENT_SCHEMA = "`+schema+`"`)
 			return err
 		}
+	case config.ProfileMySQL:
+		if databaseName != "" {
+			_, err := conn.ExecContext(ctx, mysqlUseDatabaseSQL(databaseName))
+			return err
+		}
 	}
 	return nil
 }
@@ -589,6 +611,14 @@ func schemaRenameSQL(node *SchemaNode, newName string, p *config.ConnectionProfi
 		default:
 			return "", fmt.Errorf("Oracle 存储过程或函数需要通过源码重建后重命名")
 		}
+	case config.ProfileMySQL:
+		if node.Kind != SchemaTable && node.Kind != SchemaView {
+			return "", fmt.Errorf("MySQL 存储过程或函数不支持直接重命名")
+		}
+		database := node.DatabaseOrPayload()
+		oldQualified := mysqlQualifiedName(database, oldName)
+		newQualified := mysqlQualifiedName(database, newName)
+		return "RENAME TABLE " + oldQualified + " TO " + newQualified + ";", nil
 	default:
 		return "", fmt.Errorf("不支持的数据库类型 %q", p.Type)
 	}
@@ -667,6 +697,18 @@ func quoteOracleIdentifier(value string) string {
 	return `"` + escapeOracleIdentifier(value) + `"`
 }
 
+func quoteMySQLIdentifier(value string) string {
+	return "`" + strings.ReplaceAll(value, "`", "``") + "`"
+}
+
+func mysqlQualifiedName(database, object string) string {
+	qualified := quoteMySQLIdentifier(object)
+	if strings.TrimSpace(database) != "" {
+		qualified = quoteMySQLIdentifier(database) + "." + qualified
+	}
+	return qualified
+}
+
 type mssqlColumnDefinition struct {
 	name       string
 	typeName   string
@@ -716,6 +758,12 @@ func (v *View) generateTableDDL(ctx context.Context, node *SchemaNode, p *config
 		return generateMSSQLTableDDL(ctx, conn, schema, object)
 	case config.ProfileOracle:
 		return generateOracleTableDDL(ctx, conn, object, schema)
+	case config.ProfileMySQL:
+		database := firstNonEmptyString(databaseName, node.DatabaseOrPayload())
+		if database == "" {
+			return "", fmt.Errorf("MySQL 表缺少数据库名称")
+		}
+		return loadMySQLCreateDefinition(ctx, conn, mysqlShowCreateSQL(SchemaTable, database, object))
 	default:
 		return "", fmt.Errorf("不支持的数据库类型 %q", p.Type)
 	}
@@ -853,6 +901,57 @@ func databaseTextValue(value any) string {
 	default:
 		return fmt.Sprint(value)
 	}
+}
+
+func mysqlShowCreateSQL(kind SchemaKind, database, object string) string {
+	objectType := "TABLE"
+	switch kind {
+	case SchemaView:
+		objectType = "VIEW"
+	case SchemaFunction:
+		objectType = "FUNCTION"
+	case SchemaProcedure:
+		objectType = "PROCEDURE"
+	}
+	return "SHOW CREATE " + objectType + " " + mysqlQualifiedName(database, object)
+}
+
+// loadMySQLCreateDefinition handles the different SHOW CREATE result shapes:
+// tables/views return the DDL in column 2, while routines return it in the
+// column whose name starts with Create.
+func loadMySQLCreateDefinition(ctx context.Context, conn *sql.Conn, statement string) (string, error) {
+	rows, err := conn.QueryContext(ctx, statement)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		return "", err
+	}
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("MySQL 未返回对象源码")
+	}
+	values := make([]any, len(columns))
+	scanArgs := make([]any, len(values))
+	for i := range values {
+		scanArgs[i] = &values[i]
+	}
+	if err := rows.Scan(scanArgs...); err != nil {
+		return "", err
+	}
+	for i, column := range columns {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(column)), "create ") {
+			return databaseTextValue(values[i]), rows.Err()
+		}
+	}
+	if len(values) > 1 {
+		return databaseTextValue(values[1]), rows.Err()
+	}
+	return "", fmt.Errorf("MySQL 未返回对象源码列")
 }
 
 func quoteMSSQLIdentifier(value string) string {

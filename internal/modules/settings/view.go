@@ -13,8 +13,9 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/microsoft/go-mssqldb" // 纯 Go MSSQL 驱动
-	_ "github.com/sijms/go-ora/v2"      // 纯 Go Oracle 驱动
+	mysqlDriver "github.com/go-sql-driver/mysql" // 纯 Go MySQL 驱动
+	_ "github.com/microsoft/go-mssqldb"          // 纯 Go MSSQL 驱动
+	_ "github.com/sijms/go-ora/v2"               // 纯 Go Oracle 驱动
 	"golang.org/x/crypto/ssh"
 
 	"gioui.org/font"
@@ -127,6 +128,7 @@ func NewView() *View {
 		Engine: components.NewSelectBox([]string{
 			"Microsoft SQL Server (TDS / go-mssqldb)",
 			"Oracle Database (Pure Go / go-ora)",
+			"MySQL / MariaDB (go-sql-driver/mysql)",
 		}, ""),
 
 		Alias:    components.TextField{Placeholder: "例如：生产-ERP主库"},
@@ -139,6 +141,11 @@ func NewView() *View {
 		Token:    components.TextField{Placeholder: "Bearer Token / 环境令牌"},
 	}
 
+	v.Engine.OnChange = func(index int) {
+		if index == 2 && strings.TrimSpace(v.Port.Editor.Text()) == "" {
+			v.Port.Editor.SetText("3306")
+		}
+	}
 	v.Password.Editor.Mask = '●'
 	v.Token.Editor.Mask = '●'
 	v.settings = config.LoadAppSettings().WithDefaults()
@@ -191,7 +198,7 @@ func (v *View) StatusText() string {
 	db, ssh, api := 0, 0, 0
 	for _, p := range v.profiles {
 		switch p.Type {
-		case config.ProfileMSSQL, config.ProfileOracle:
+		case config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL:
 			db++
 		case config.ProfileSSH:
 			ssh++
@@ -723,7 +730,7 @@ func (v *View) updateTabLabels() {
 	db, ssh, api := 0, 0, 0
 	for _, p := range v.profiles {
 		switch p.Type {
-		case config.ProfileMSSQL, config.ProfileOracle:
+		case config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL:
 			db++
 		case config.ProfileSSH:
 			ssh++
@@ -740,10 +747,10 @@ func (v *View) filtered() []config.ConnectionProfile {
 	typ := config.ProfileType("")
 	switch v.category {
 	case CategoryDB:
-		// 数据库分类包含 MSSQL 与 Oracle。
+		// 数据库分类包含 MSSQL、Oracle 与 MySQL。
 		var out []config.ConnectionProfile
 		for _, p := range v.profiles {
-			if p.Type == config.ProfileMSSQL || p.Type == config.ProfileOracle {
+			if p.Type == config.ProfileMSSQL || p.Type == config.ProfileOracle || p.Type == config.ProfileMySQL {
 				out = append(out, p)
 			}
 		}
@@ -814,9 +821,12 @@ func (v *View) fillForm(p config.ConnectionProfile) {
 	v.Database.Editor.SetText(dbText)
 	v.BaseURL.Editor.SetText(p.BaseURL)
 	v.Token.Editor.SetText(p.Token)
-	if p.Type == config.ProfileOracle {
+	switch p.Type {
+	case config.ProfileOracle:
 		v.Engine.Selected = 1
-	} else {
+	case config.ProfileMySQL:
+		v.Engine.Selected = 2
+	default:
 		v.Engine.Selected = 0
 	}
 }
@@ -935,9 +945,12 @@ func (v *View) collectForm() (config.ConnectionProfile, error) {
 	p := config.ConnectionProfile{ID: id}
 	switch v.category {
 	case CategoryDB:
-		if v.Engine.Selected == 1 {
+		switch v.Engine.Selected {
+		case 1:
 			p.Type = config.ProfileOracle
-		} else {
+		case 2:
+			p.Type = config.ProfileMySQL
+		default:
 			p.Type = config.ProfileMSSQL
 		}
 		p.Name = strings.TrimSpace(v.Alias.Editor.Text())
@@ -1017,6 +1030,8 @@ func testProfile(ctx context.Context, p config.ConnectionProfile) error {
 			return fmt.Errorf("Oracle Service Name/SID 不能为空")
 		}
 		return testDatabase(ctx, "oracle", oracleDSN(p))
+	case config.ProfileMySQL:
+		return testDatabase(ctx, "mysql", mysqlDSN(p))
 	case config.ProfileSSH:
 		return testSSH(ctx, p)
 	case config.ProfileAPI:
@@ -1116,6 +1131,25 @@ func oracleDSN(p config.ConnectionProfile) string {
 	q.Set("PROGRAM", config.InternalOracleProgramName)
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+func mysqlDSN(p config.ConnectionProfile) string {
+	port := p.Port
+	if port == 0 {
+		port = 3306
+	}
+	cfg := mysqlDriver.Config{
+		User:                 p.User,
+		Passwd:               p.Password,
+		Net:                  "tcp",
+		Addr:                 net.JoinHostPort(p.Host, strconv.Itoa(port)),
+		DBName:               p.Database,
+		AllowNativePasswords: true,
+		ParseTime:            true,
+		Loc:                  time.Local,
+		Params:               map[string]string{"charset": "utf8mb4"},
+	}
+	return cfg.FormatDSN()
 }
 
 func parsePort(s string) (int, error) {

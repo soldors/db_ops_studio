@@ -4,7 +4,7 @@
 > 更新日期：2026-08-31
 > 关联文档：`/doc/AGENT.md`（唯一权威开发规范）、`/doc/index.html`（UI 高保真原型）
 
-> 本文对应阶段版本 `20260829a`。核心模块和主要交互功能已完成，当前没有已知阻断性大问题；后续工作以真实环境测试、回归验证和小问题修复为主。
+> 本文对应阶段版本 `20260831a`。核心模块和主要交互功能已完成，当前没有已知阻断性大问题；后续工作以真实环境测试、回归验证和小问题修复为主。
 
 ---
 
@@ -184,7 +184,7 @@ db_ops_studio/
 
 **数据分类**
 
-- 数据库连接库：MSSQL / Oracle
+- 数据库连接库：MSSQL / Oracle / MySQL（兼容 MariaDB）
 - SSH 主机凭据
 - API 环境变量
 - 全局设置：应用级偏好（外观主题）
@@ -207,6 +207,7 @@ db_ops_studio/
 
 - MSSQL：`go-mssqldb` + `PingContext`
 - Oracle：`go-ora/v2` + `PingContext`
+- MySQL / MariaDB：`go-sql-driver/mysql` + `PingContext`，默认端口 `3306`，连接字符集 `utf8mb4`
 - SSH：`x/crypto/ssh`，3 秒超时
 - API：HTTP GET + Bearer Token + 自签名证书跳过
 - 超时：4 秒
@@ -234,9 +235,18 @@ db_ops_studio/
 |---|---|---|
 | SQL Server 跟踪 | ✅ 核心链路完成 | XEvent 配置与 RingBuffer、死锁解析、自身程序过滤、高级主机/程序/数据库过滤、自动滚屏、JSON/CSV/TRC 导出、详情复制；待真实 XEvent 会话完整联调 |
 | Oracle 跟踪 | ✅ 核心链路完成 | V$SESSION/V$SQL 轮询、最近 SQL 补采、内部会话排除、本机别名匹配、阻塞树、Kill Session、DBMS_MONITOR Trace、DBMS_XPLAN、导出与诊断日志；待远程环境完整验证 |
-| SQL 查询 | ✅ 核心链路完成 | 每 Tab 独占 `*sql.Conn`、异步执行/取消、Schema 树筛选与懒加载、MSSQL/Oracle 作用域、结果集横向滚动/列宽调整/复制、SQL 补全/格式化/JSON 美化/真彩语法高亮 |
+| SQL 查询 | ✅ 核心链路完成 | 每 Tab 独占 `*sql.Conn`、异步执行/取消、多语句执行、Schema 树筛选与懒加载、MSSQL/Oracle/MySQL 作用域、结果集横向滚动/列宽调整/复制、SQL 补全/格式化/JSON 美化/真彩语法高亮 |
 | API 调试 | ✅ 核心功能完成 | 多请求 Tab、API Profile 环境、Params/Headers、JSON/XML/Text/Form/Multipart Body、继承 Token/Bearer/Basic/API Key、变量替换、发送/停止、超时、重定向、响应 Pretty/Raw/Headers/Cookies/Timing/Request、复制、最近 50 条会话历史 |
 | SSH 终端 | ✅ 对标原型 | 真实 SSH 连接（密码认证）、VT/xterm 终端仿真、键盘翻译、划词复制/右键粘贴、宏命令栏、SFTP 抽屉实数据导航与上传下载；待真实主机联调 |
+
+### 6.3.1 SQL 查询的 MySQL / MariaDB 支持
+
+- 设置中心可创建、编辑、测试和保存 MySQL / MariaDB 数据库资产；SQL 查询页的数据源选择器会显示引擎类型。
+- 查询执行使用 `github.com/go-sql-driver/mysql`，支持默认端口 `3306`、`utf8mb4`、时间解析和当前数据库切换（`USE`）。
+- 对象资源浏览器通过 `information_schema` 懒加载数据库、表、视图、函数和存储过程。MySQL 数据库直接作为作用域，不增加 MSSQL/Oracle 风格的 `dbo` 或 Schema 层。
+- MySQL 标识符统一使用反引号并进行反引号转义，支持中文库名、表名等常见名称。
+- 表和视图重命名生成 `RENAME TABLE`；存储过程执行生成 `CALL`；表、视图、函数和存储过程查看源码使用 `SHOW CREATE` 读取数据库返回的完整定义；表结构导出直接生成完整 `CREATE TABLE` 语句。
+- MySQL 存储过程和函数重命名暂不自动重建，菜单会给出明确提示，避免无意丢失权限、注释或其他对象属性。
 
 ### 6.4 API 调试器核心实现
 
@@ -375,10 +385,10 @@ GOOS=windows GOARCH=386 CGO_ENABLED=0 go vet ./...
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 30,543,360 字节 | `604805F0C0F8F8A94B11D93D7F52086830898287E8ED0215CF293A4297FA0510` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,050,240 字节 | `43C522B27CCD5CF1AD72A1236CED086AF0A1C64AE761BE8D5E1A7086065559BF` |
+| `bin/DbOpsStudio.exe` | x64 | 30,811,136 字节 | `562DEF3B34A65038DF2AE631EA5F0DCF62F70ADF301485684DC400C00F28889E` |
+| `bin/DbOpsStudio-x86.exe` | x86 | 23,340,544 字节 | `5F41A1C4FCAC5353AE190080113F891251929D7772ADBBAEB6C6241ABAECD735` |
 
-> 窗口标题末尾带构建标记（当前 `20260829a`），用于确认运行的是最新产物。程序文件名统一为 `DbOpsStudio`，构建产物使用 Windows GUI 子系统，不会额外弹出 CMD 窗口。
+> 窗口标题末尾带构建标记（当前 `20260831a`），用于确认运行的是最新产物。程序文件名统一为 `DbOpsStudio`，构建产物使用 Windows GUI 子系统，不会额外弹出 CMD 窗口。
 
 ---
 
@@ -388,7 +398,7 @@ GOOS=windows GOARCH=386 CGO_ENABLED=0 go vet ./...
 
 - MSSQL XEvent 临时会话的真实创建 / 销毁。
 - Oracle V$SESSION 轮询与 10046 Trace 的真实数据库验证。
-- SQL 查询模块真实执行、Schema 树真实加载已实现；仍需在 MSSQL/Oracle 真实库验证权限、超大结果集和不同字符集。
+- SQL 查询模块真实执行、Schema 树真实加载已实现；仍需在 MSSQL/Oracle/MySQL/MariaDB 真实库验证权限、超大结果集、中文对象名、特殊字符标识符和不同字符集。
 - API 模块真实业务接口联调；核心 HTTP 请求链路已完成，仍需使用实际环境验证鉴权、代理、自签名证书和大响应接口。
 - SSH/SFTP 已完成引擎与仿真层并通过本地回显服务器端到端测试；待真实 Linux 主机联调（top/vim 全屏程序、CJK 输入、大文件传输）。
 - 设置中心 Profile 与各模块 `SelectBox` 已接入；仍需验证新增/删除/改名 Profile 后各模块在运行中的边界状态。
@@ -463,6 +473,7 @@ GOOS=windows GOARCH=386 CGO_ENABLED=0 go vet ./...
 | 08-31 | 整理 Windows 交付产物：x64/x86 文件名统一为 `DbOpsStudio.exe` / `DbOpsStudio-x86.exe`；PowerShell 与 Bash 构建脚本统一使用 Go 1.20.x、`CGO_ENABLED=0` 和 `-H windowsgui`，避免双击运行时弹出 CMD 窗口；清理旧 `studio*.exe` 产物说明 |
 | 08-30 | 修复 SQL Server 跟踪参数化 RPC 只显示参数模板的问题：XEvent `rpc_completed` 开启 `collect_statement`，解析优先显示带实际入参的完整调用；新增 RPC 解析回归测试 |
 | 08-30 | 修复 SQL Server 跟踪连续复制详情后主事件网格空白的问题：详情按单调事件序号稳定选中，实时窗口裁剪后重新映射索引；DataGrid 处理筛选空结果恢复和越界滚动状态；新增 `mssql-profiler.log` 记录复制、筛选行数和网格位置，并补充视图/DataGrid 回归测试 |
+| 08-31 | SQL 查询新增 MySQL/MariaDB 支持：设置中心接入 MySQL 驱动和默认端口 3306；查询执行支持数据库切换与多语句；对象资源浏览器通过 `information_schema` 懒加载数据库、表、视图、函数、存储过程；MySQL 使用反引号标识符、`RENAME TABLE`、`CALL` 和 `SHOW CREATE` 完整源码；新增 MySQL DSN、对象树作用域和右键 SQL 回归测试 |
 
 ---
 

@@ -13,6 +13,7 @@ type ProfileType string
 const (
 	ProfileMSSQL  ProfileType = "mssql"
 	ProfileOracle ProfileType = "oracle"
+	ProfileMySQL  ProfileType = "mysql"
 	ProfileAPI    ProfileType = "api"
 	ProfileSSH    ProfileType = "ssh"
 
