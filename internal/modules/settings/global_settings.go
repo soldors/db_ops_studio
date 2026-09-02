@@ -2,7 +2,9 @@ package settings
 
 import (
 	"fmt"
+	"image/color"
 	"strings"
+	"time"
 
 	"gioui.org/font"
 	gio "gioui.org/layout"
@@ -11,6 +13,7 @@ import (
 	"gioui.org/widget/material"
 
 	"db_ops_studio/internal/config"
+	"db_ops_studio/internal/diagnostics"
 	"db_ops_studio/internal/ui/components"
 	"db_ops_studio/internal/ui/icons"
 	"db_ops_studio/internal/ui/theme"
@@ -21,8 +24,14 @@ const (
 	settingsUIScaleMax        = float32(1.35)
 	settingsEditorSizeMin     = float32(10)
 	settingsEditorSizeMax     = float32(18)
+	settingsTerminalSizeMin   = float32(10)
+	settingsTerminalSizeMax   = float32(24)
 	settingsSectionWidthMin   = 220
 	settingsDetailSelectWidth = 220
+	// The 1180dp default window leaves roughly 788dp for the detail viewport.
+	// 760dp fits the widest settings row (the six accent choices) while still
+	// giving the detail list a predictable minimum width on smaller windows.
+	settingsDetailDesignWidth = 760
 )
 
 type settingsNodeID uint8
@@ -40,6 +49,11 @@ const (
 	nodeWordWrap
 	nodeGeneral
 	nodeExitConfirm
+	nodeSSH
+	nodeSSHDownloadPath
+	nodeSSHTerminalFont
+	nodeSSHTerminalFontSize
+	nodeSSHTerminalBackground
 )
 
 type settingsNodeState struct {
@@ -47,7 +61,8 @@ type settingsNodeState struct {
 	appearanceOpen bool
 	editorOpen     bool
 	generalOpen    bool
-	clicks         [12]widget.Clickable
+	sshOpen        bool
+	clicks         [17]widget.Clickable
 }
 
 type accentChoice struct {
@@ -63,6 +78,7 @@ func (s *settingsNodeState) init() {
 	s.appearanceOpen = true
 	s.editorOpen = true
 	s.generalOpen = true
+	s.sshOpen = true
 }
 
 func (s *settingsNodeState) click(id settingsNodeID) *widget.Clickable {
@@ -76,6 +92,8 @@ func (s *settingsNodeState) setSelected(id settingsNodeID) {
 		s.editorOpen = true
 	case nodeGeneral:
 		s.generalOpen = true
+	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground:
+		s.sshOpen = true
 	default:
 		s.appearanceOpen = true
 	}
@@ -87,6 +105,8 @@ func (s *settingsNodeState) groupOpen(id settingsNodeID) bool {
 		return s.editorOpen
 	case nodeGeneral:
 		return s.generalOpen
+	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground:
+		return s.sshOpen
 	default:
 		return s.appearanceOpen
 	}
@@ -98,6 +118,8 @@ func groupOfNode(id settingsNodeID) settingsNodeID {
 		return nodeEditor
 	case nodeGeneral, nodeExitConfirm:
 		return nodeGeneral
+	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground:
+		return nodeSSH
 	default:
 		return nodeAppearance
 	}
@@ -109,6 +131,8 @@ func selectedGroupTitle(id settingsNodeID) string {
 		return "编辑器"
 	case nodeGeneral:
 		return "通用"
+	case nodeSSH:
+		return "SSH"
 	default:
 		return "外观"
 	}
@@ -136,6 +160,16 @@ func selectedNodeTitle(id settingsNodeID) string {
 		return "通用"
 	case nodeExitConfirm:
 		return "退出确认"
+	case nodeSSH:
+		return "SSH"
+	case nodeSSHDownloadPath:
+		return "下载路径"
+	case nodeSSHTerminalFont:
+		return "终端字体"
+	case nodeSSHTerminalFontSize:
+		return "终端字号"
+	case nodeSSHTerminalBackground:
+		return "终端背景"
 	default:
 		return "外观"
 	}
@@ -161,6 +195,14 @@ func selectedNodeHint(id settingsNodeID) string {
 		return "多行编辑器自动折行显示长文本。"
 	case nodeExitConfirm:
 		return "关闭程序时显示确认弹窗。"
+	case nodeSSHDownloadPath:
+		return "设置 SFTP 下载文件和目录的本地保存位置，目录不存在时会自动创建。"
+	case nodeSSHTerminalFont:
+		return "设置 SSH 终端使用的等宽字体。"
+	case nodeSSHTerminalFontSize:
+		return "调整 SSH 终端文字大小。"
+	case nodeSSHTerminalBackground:
+		return "选择终端背景跟随界面主题，或固定为深色 / 浅色。"
 	default:
 		return ""
 	}
@@ -258,6 +300,14 @@ func newAccentOptions() []accentChoice {
 	}
 }
 
+func newSSHTerminalBackgroundOptions() []sshTerminalBackgroundOption {
+	return []sshTerminalBackgroundOption{
+		{value: config.SSHTerminalBackgroundFollow, label: "跟随主题", hint: "随界面主题"},
+		{value: config.SSHTerminalBackgroundDark, label: "深色", hint: "深色终端"},
+		{value: config.SSHTerminalBackgroundLight, label: "浅色", hint: "浅色终端"},
+	}
+}
+
 func (v *View) applyRuntimeSettings() {
 	v.settings = v.settings.WithDefaults()
 	mode := themeModeFromSetting(v.settings.Theme)
@@ -286,6 +336,21 @@ func (v *View) applyRuntimeSettings() {
 	if v.fontSelect != nil {
 		v.fontSelect.Selected = fontIndex(v.settings.EditorFont)
 	}
+	if !v.sshTerminalFontSize.Dragging() {
+		v.sshTerminalFontSize.Value = sliderValue(v.settings.EffectiveSSHTerminalFontSize(), settingsTerminalSizeMin, settingsTerminalSizeMax)
+	}
+	if v.sshTerminalFontSelect != nil {
+		v.sshTerminalFontSelect.Selected = fontIndex(v.settings.EffectiveSSHTerminalFont())
+	}
+	v.notifySSHTerminalSettings()
+}
+
+func (v *View) notifySSHTerminalSettings() {
+	if v.sshTerminalSettingsChanged == nil {
+		return
+	}
+	s := v.settings.WithDefaults()
+	v.sshTerminalSettingsChanged(s.EffectiveSSHTerminalFont(), s.EffectiveSSHTerminalFontSize(), s.EffectiveSSHTerminalBackground())
 }
 
 func (v *View) saveSettings() error {
@@ -304,11 +369,16 @@ func (v *View) persistSettings(okMsg, failPrefix string) {
 }
 
 func (v *View) selectSettingsNode(id settingsNodeID) {
+	previous := v.settingsNav.selected
 	if v.settingsNav.selected != id {
 		v.settingsDetailHList.ScrollTo(0)
 		v.settingsDetailList.ScrollTo(0)
 	}
 	v.settingsNav.setSelected(id)
+	if previous != id {
+		diagnostics.Pickerf("settings.tree.select previous=%d current=%d group=%d", previous, id, v.currentSettingsGroup())
+		v.logSettingsContext()
+	}
 }
 
 func (v *View) currentSettingsGroup() settingsNodeID {
@@ -387,6 +457,21 @@ func (v *View) layoutSettingsTree(gtx gio.Context, th *theme.Theme) gio.Dimensio
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeExitConfirm) }),
 					)
 				}),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					return v.layoutTreeGroup(gtx, th, nodeSSH, icons.IconNavSsh, "SSH", v.settingsNav.sshOpen)
+				}),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					if !v.settingsNav.sshOpen {
+						return gio.Dimensions{}
+					}
+					return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalFont) }),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalFontSize) }),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalBackground) }),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHDownloadPath) }),
+					)
+				}),
 			)
 		})
 	})
@@ -395,6 +480,7 @@ func (v *View) layoutSettingsTree(gtx gio.Context, th *theme.Theme) gio.Dimensio
 func (v *View) layoutTreeGroup(gtx gio.Context, th *theme.Theme, id settingsNodeID, icon, title string, open bool) gio.Dimensions {
 	click := v.settingsNav.click(id)
 	if click.Clicked(gtx) {
+		diagnostics.Pickerf("settings.tree.group.click node=%d title=%q open_before=%t", id, title, open)
 		switch id {
 		case nodeAppearance:
 			v.settingsNav.appearanceOpen = !v.settingsNav.appearanceOpen
@@ -410,6 +496,11 @@ func (v *View) layoutTreeGroup(gtx gio.Context, th *theme.Theme, id settingsNode
 			v.settingsNav.generalOpen = !v.settingsNav.generalOpen
 			if v.currentSettingsGroup() != nodeGeneral {
 				v.selectSettingsNode(nodeExitConfirm)
+			}
+		case nodeSSH:
+			v.settingsNav.sshOpen = !v.settingsNav.sshOpen
+			if v.currentSettingsGroup() != nodeSSH {
+				v.selectSettingsNode(nodeSSHTerminalFont)
 			}
 		}
 	}
@@ -458,6 +549,7 @@ func (v *View) layoutTreeGroup(gtx gio.Context, th *theme.Theme, id settingsNode
 func (v *View) layoutTreeLeaf(gtx gio.Context, th *theme.Theme, id settingsNodeID) gio.Dimensions {
 	click := v.settingsNav.click(id)
 	if click.Clicked(gtx) {
+		diagnostics.Pickerf("settings.tree.leaf.click node=%d title=%q selected_before=%d", id, selectedNodeTitle(id), v.settingsNav.selected)
 		v.selectSettingsNode(id)
 	}
 	selected := v.settingsNav.selected == id
@@ -488,14 +580,27 @@ func (v *View) layoutTreeLeaf(gtx gio.Context, th *theme.Theme, id settingsNodeI
 
 func (v *View) layoutSettingsDetail(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return components.Background(gtx, theme.ColorSurfaceContainer, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Left: unit.Dp(16), Right: unit.Dp(16), Top: unit.Dp(16), Bottom: unit.Dp(16)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		// Keep padding on the content's leading/top edges. The scroll lists
+		// themselves must reach the trailing/bottom edges so their overlay
+		// scrollbars are anchored to the detail panel boundary.
+		return gio.Inset{Left: unit.Dp(16), Top: unit.Dp(16)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			itemWidth := settingsDetailItemWidth(gtx)
+			if v.currentSettingsGroup() == nodeSSH && !v.settingsDiagViewport {
+				v.settingsDiagViewport = true
+				diagnostics.Pickerf("settings.detail.viewport constraints=%v item_width=%d", gtx.Constraints, itemWidth)
+			}
 			v.settingsDetailHList.Axis = gio.Horizontal
 			hScroll := material.List(th.Theme, &v.settingsDetailHList)
-			hScroll.AnchorStrategy = material.Occupy
+			hScroll.AnchorStrategy = material.Overlay
 			hScroll.Track.Color = theme.ColorSurfaceContainerHigh
 			hScroll.Indicator.Color = theme.ColorPrimary
 			hScroll.Indicator.HoverColor = theme.ColorOnPrimaryContainer
 			return hScroll.Layout(gtx, 1, func(gtx gio.Context, index int) gio.Dimensions {
+				// layout.List gives horizontal children an unbounded main-axis
+				// constraint (1e6px). Reapply the real unified detail width so
+				// Flexed controls do not expand into the synthetic constraint.
+				gtx.Constraints.Min.X = itemWidth
+				gtx.Constraints.Max.X = itemWidth
 				return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 						return v.layoutSettingsBreadcrumb(gtx, th)
@@ -513,22 +618,37 @@ func (v *View) layoutSettingsDetail(gtx gio.Context, th *theme.Theme) gio.Dimens
 func (v *View) layoutSettingsDetailScroll(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.settingsDetailList.Axis = gio.Vertical
 	listStyle := material.List(th.Theme, &v.settingsDetailList)
-	listStyle.AnchorStrategy = material.Occupy
+	listStyle.AnchorStrategy = material.Overlay
 	listStyle.Track.Color = theme.ColorSurfaceContainerHigh
 	listStyle.Indicator.Color = theme.ColorPrimary
 	listStyle.Indicator.HoverColor = theme.ColorOnPrimaryContainer
 	return listStyle.Layout(gtx, 1, func(gtx gio.Context, index int) gio.Dimensions {
-		return gio.Inset{Right: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			switch v.currentSettingsGroup() {
-			case nodeEditor:
-				return v.layoutEditorSettings(gtx, th)
-			case nodeGeneral:
-				return v.layoutGeneralSettings(gtx, th)
-			default:
-				return v.layoutAppearanceSettings(gtx, th)
-			}
-		})
+		switch v.currentSettingsGroup() {
+		case nodeEditor:
+			return v.layoutEditorSettings(gtx, th)
+		case nodeGeneral:
+			return v.layoutGeneralSettings(gtx, th)
+		case nodeSSH:
+			return v.layoutSSHSettings(gtx, th)
+		default:
+			return v.layoutAppearanceSettings(gtx, th)
+		}
 	})
+}
+
+// settingsDetailItemWidth returns the width used by every settings detail
+// page. A narrow viewport keeps the design width so the outer list can expose
+// a horizontal scrollbar instead of squeezing its controls.
+func settingsDetailItemWidth(gtx gio.Context) int {
+	designWidth := gtx.Dp(unit.Dp(settingsDetailDesignWidth))
+	if designWidth <= 0 {
+		designWidth = settingsDetailDesignWidth
+	}
+	viewportWidth := gtx.Constraints.Max.X
+	if viewportWidth <= 0 || viewportWidth < designWidth {
+		return designWidth
+	}
+	return viewportWidth
 }
 
 func (v *View) layoutSettingsBreadcrumb(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -637,6 +757,250 @@ func (v *View) layoutGeneralSettings(gtx gio.Context, th *theme.Theme) gio.Dimen
 		gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutConfirmOnExit(gtx, th) }),
 	)
+}
+
+func (v *View) layoutSSHSettings(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if !v.settingsDiagSSHBegin {
+		v.settingsDiagSSHBegin = true
+		diagnostics.Pickerf("settings.detail.ssh.begin constraints=%v", gtx.Constraints)
+	}
+	started := time.Now()
+	dims := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSectionHeader(gtx, th, "终端字体", "SSH 终端使用所选等宽字体。")
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSSHTerminalFont(gtx, th)
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSectionHeader(gtx, th, "终端字号", "调整 SSH 终端文字大小。")
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSSHTerminalFontSize(gtx, th)
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSectionHeader(gtx, th, "终端背景主题", "跟随当前界面主题，或固定使用深色 / 浅色终端。")
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSSHTerminalBackground(gtx, th)
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSectionHeader(gtx, th, "下载路径", "SFTP 下载文件和目录时使用的本地保存位置。")
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSSHDownloadPath(gtx, th)
+		}),
+	)
+	if !v.settingsDiagSSHDone {
+		v.settingsDiagSSHDone = true
+		diagnostics.Pickerf("settings.detail.ssh.end elapsed_ms=%d size=%v", time.Since(started).Milliseconds(), dims.Size)
+	}
+	return dims
+}
+
+func (v *View) layoutSSHTerminalFont(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if v.sshTerminalFontSelect == nil {
+		return gio.Dimensions{}
+	}
+	before := v.sshTerminalFontSelect.Selected
+	dims := v.sshTerminalFontSelect.Layout(gtx, th)
+	if before != v.sshTerminalFontSelect.Selected {
+		v.settings.SSHTerminalFont = fontValue(v.sshTerminalFontSelect.Selected)
+		v.applyRuntimeSettings()
+		v.persistSettings("SSH 终端字体已更新，偏好已保存", "SSH 终端字体已修改，但保存偏好失败: ")
+	}
+	return dims
+}
+
+func (v *View) layoutSSHTerminalFontSize(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if !v.sshTerminalFontSize.Dragging() {
+		v.sshTerminalFontSize.Value = sliderValue(v.settings.EffectiveSSHTerminalFontSize(), settingsTerminalSizeMin, settingsTerminalSizeMax)
+	}
+	current := sliderActual(v.sshTerminalFontSize.Value, settingsTerminalSizeMin, settingsTerminalSizeMax)
+	if current != v.settings.SSHTerminalFontSize {
+		v.settings.SSHTerminalFontSize = current
+		v.applyRuntimeSettings()
+		v.persistSettings("SSH 终端字号已更新，偏好已保存", "SSH 终端字号已修改，但保存偏好失败: ")
+	}
+	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			gtx.Constraints.Min.X = gtx.Dp(220)
+			s := material.Slider(th.Theme, &v.sshTerminalFontSize)
+			s.Color = theme.ColorPrimary
+			return s.Layout(gtx)
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(6)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Body1(th.Theme, fmt.Sprintf("%.1f sp", current))
+			lbl.Color = theme.ColorOnSurfaceVariant
+			lbl.TextSize = unit.Sp(10.5)
+			return lbl.Layout(gtx)
+		}),
+	)
+}
+
+func sshTerminalBackgroundColors(value string) (bg, fg color.NRGBA) {
+	switch value {
+	case config.SSHTerminalBackgroundDark:
+		p := theme.DarkPalette()
+		return p.TerminalSurface, p.OnSurface
+	case config.SSHTerminalBackgroundLight:
+		p := theme.LightPalette()
+		return p.TerminalSurface, p.OnSurface
+	default:
+		return theme.ColorTerminalSurface, theme.ColorOnSurface
+	}
+}
+
+func (v *View) layoutSSHTerminalBackground(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if len(v.sshTerminalBackgrounds) == 0 {
+		return gio.Dimensions{}
+	}
+	children := make([]gio.FlexChild, 0, len(v.sshTerminalBackgrounds)*2)
+	for i := range v.sshTerminalBackgrounds {
+		idx := i
+		children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSSHTerminalBackgroundCard(gtx, th, idx)
+		}))
+		if i != len(v.sshTerminalBackgrounds)-1 {
+			children = append(children, gio.Rigid(gio.Spacer{Width: unit.Dp(10)}.Layout))
+		}
+	}
+	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx, children...)
+}
+
+func (v *View) layoutSSHTerminalBackgroundCard(gtx gio.Context, th *theme.Theme, idx int) gio.Dimensions {
+	if idx < 0 || idx >= len(v.sshTerminalBackgrounds) {
+		return gio.Dimensions{}
+	}
+	opt := &v.sshTerminalBackgrounds[idx]
+	if opt.click.Clicked(gtx) {
+		v.settings.SSHTerminalBackground = opt.value
+		v.applyRuntimeSettings()
+		v.persistSettings("SSH 终端背景已更新，偏好已保存", "SSH 终端背景已修改，但保存偏好失败: ")
+	}
+	selected := v.settings.EffectiveSSHTerminalBackground() == opt.value
+	bg, fg := sshTerminalBackgroundColors(opt.value)
+	cardBg := theme.ColorSurfaceContainerLow
+	border := theme.ColorOutlineVariant
+	titleCol := theme.ColorOnSurface
+	hintCol := theme.ColorOnSurfaceVariant
+	if selected {
+		cardBg = theme.ColorSecondaryContainer
+		border = theme.ColorPrimary
+		titleCol = theme.ColorOnSecondaryContainer
+		hintCol = theme.ColorOnSecondaryContainer
+	}
+	return opt.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		cardW := gtx.Dp(150)
+		cardH := gtx.Dp(82)
+		if gtx.Constraints.Max.X > 0 && cardW > gtx.Constraints.Max.X {
+			cardW = gtx.Constraints.Max.X
+		}
+		gtx.Constraints.Min.X = cardW
+		gtx.Constraints.Max.X = cardW
+		gtx.Constraints.Min.Y = cardH
+		gtx.Constraints.Max.Y = cardH
+		return components.Card(gtx, cardBg, border, func(gtx gio.Context) gio.Dimensions {
+			return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(9), Bottom: unit.Dp(9)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						previewH := gtx.Dp(28)
+						gtx.Constraints.Min.X = gtx.Constraints.Max.X
+						gtx.Constraints.Min.Y = previewH
+						gtx.Constraints.Max.Y = previewH
+						return components.RoundedBackground(gtx, bg, gtx.Dp(6), func(gtx gio.Context) gio.Dimensions {
+							return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+								lbl := material.Body1(th.Theme, "Aa")
+								lbl.Color = fg
+								lbl.TextSize = unit.Sp(12)
+								lbl.Font.Weight = font.SemiBold
+								return lbl.Layout(gtx)
+							})
+						})
+					}),
+					gio.Rigid(gio.Spacer{Height: unit.Dp(5)}.Layout),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						lbl := material.Body1(th.Theme, opt.label)
+						lbl.Color = titleCol
+						lbl.TextSize = unit.Sp(11.5)
+						lbl.Font.Weight = font.SemiBold
+						lbl.MaxLines = 1
+						return lbl.Layout(gtx)
+					}),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						lbl := material.Body1(th.Theme, opt.hint)
+						lbl.Color = hintCol
+						lbl.TextSize = unit.Sp(9.5)
+						lbl.MaxLines = 1
+						return lbl.Layout(gtx)
+					}),
+				)
+			})
+		})
+	})
+}
+
+func (v *View) layoutSSHDownloadPath(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if !v.settingsDiagPathBegin {
+		v.settingsDiagPathBegin = true
+		diagnostics.Pickerf("settings.detail.ssh.path.begin constraints=%v path_len=%d", gtx.Constraints, len(v.sshDownloadPath.Editor.Text()))
+	}
+	if v.sshBrowseFolderBtn != nil {
+		v.sshBrowseFolderBtn.Disabled = v.sshFolderPickerOpen
+	}
+	current := strings.TrimSpace(v.sshDownloadPath.Editor.Text())
+	if current != v.sshDownloadPathLast {
+		v.sshDownloadPathLast = current
+		v.settings.SSHDownloadPath = current
+		diagnostics.Pickerf("settings.detail.ssh.path.persist.begin path_len=%d", len(current))
+		if err := v.saveSettings(); err != nil {
+			v.setStatus("SSH 下载路径已修改，但保存偏好失败: " + err.Error())
+			diagnostics.Pickerf("settings.detail.ssh.path.persist.error error=%v", err)
+		} else {
+			v.setStatus("SSH 下载路径已更新，偏好已保存")
+			diagnostics.Pickerf("settings.detail.ssh.path.persist.done")
+		}
+		if v.sshDownloadPathChanged != nil {
+			v.sshDownloadPathChanged(v.settings.EffectiveSSHDownloadPath())
+		}
+	}
+	// The SSH download path row is intentionally narrower than the detail
+	// page. Keep this constraint local so other settings retain their layout.
+	rowWidth := gtx.Constraints.Max.X
+	if rowWidth <= 0 {
+		rowWidth = gtx.Constraints.Min.X
+	}
+	if rowWidth > 1 {
+		rowWidth /= 2
+		gtx.Constraints.Min.X = rowWidth
+		gtx.Constraints.Max.X = rowWidth
+	}
+	started := time.Now()
+	dims := gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+			return v.sshDownloadPath.Layout(gtx, th)
+		}),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			if v.sshBrowseFolderBtn == nil {
+				return gio.Dimensions{}
+			}
+			return v.sshBrowseFolderBtn.Layout(gtx, th)
+		}),
+	)
+	if !v.settingsDiagPathDone {
+		v.settingsDiagPathDone = true
+		diagnostics.Pickerf("settings.detail.ssh.path.end elapsed_ms=%d size=%v", time.Since(started).Milliseconds(), dims.Size)
+	}
+	return dims
 }
 
 func (v *View) layoutSectionHeader(gtx gio.Context, th *theme.Theme, title, hint string) gio.Dimensions {

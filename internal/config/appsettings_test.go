@@ -14,10 +14,10 @@ func TestAppSettingsRoundTrip(t *testing.T) {
 		t.Fatalf("无配置文件时应返回零值, got theme=%q", s.Theme)
 	}
 
-	if err := SaveAppSettings(AppSettings{Theme: ThemeLight, Accent: AccentBlue, UIScale: 1.25, Density: DensityCompact, EditorFont: "JetBrains Mono", EditorFontSize: 13.5, EditorAutoIndent: BoolPtr(false), EditorWordWrap: true, ConfirmOnExit: true}); err != nil {
+	if err := SaveAppSettings(AppSettings{Theme: ThemeLight, Accent: AccentBlue, UIScale: 1.25, Density: DensityCompact, EditorFont: "JetBrains Mono", EditorFontSize: 13.5, EditorAutoIndent: BoolPtr(false), EditorWordWrap: true, ConfirmOnExit: true, SSHDownloadPath: `C:\Downloads\DBOpsStudio`, SSHTerminalFont: "JetBrains Mono", SSHTerminalFontSize: 16.5, SSHTerminalBackground: SSHTerminalBackgroundLight}); err != nil {
 		t.Fatalf("SaveAppSettings: %v", err)
 	}
-	if s := LoadAppSettings(); s.Theme != ThemeLight || s.Accent != AccentBlue || s.UIScale != 1.25 || s.Density != DensityCompact || s.EditorFont != "JetBrains Mono" || s.EditorFontSize != 13.5 || s.EditorAutoIndent == nil || *s.EditorAutoIndent || !s.EditorWordWrap || !s.ConfirmOnExit {
+	if s := LoadAppSettings(); s.Theme != ThemeLight || s.Accent != AccentBlue || s.UIScale != 1.25 || s.Density != DensityCompact || s.EditorFont != "JetBrains Mono" || s.EditorFontSize != 13.5 || s.EditorAutoIndent == nil || *s.EditorAutoIndent || !s.EditorWordWrap || !s.ConfirmOnExit || s.SSHDownloadPath != `C:\Downloads\DBOpsStudio` || s.SSHTerminalFont != "JetBrains Mono" || s.SSHTerminalFontSize != 16.5 || s.SSHTerminalBackground != SSHTerminalBackgroundLight {
 		t.Fatalf("round-trip settings = %+v, want all new fields preserved", s)
 	}
 
@@ -37,19 +37,23 @@ func TestAppSettingsConfirmOnExitDefaultsToFalse(t *testing.T) {
 
 func TestToggleFavoritePreservesGlobalSettings(t *testing.T) {
 	s := AppSettings{
-		Theme:         ThemeLight,
-		Accent:        AccentRose,
-		UIScale:       1.1,
-		Density:       DensitySpacious,
-		EditorFont:    "Consolas",
-		EditorFontSize: 12.5,
-		EditorAutoIndent: BoolPtr(false),
-		EditorWordWrap: true,
-		Favorites:     []string{"one"},
-		ConfirmOnExit: true,
+		Theme:                 ThemeLight,
+		Accent:                AccentRose,
+		UIScale:               1.1,
+		Density:               DensitySpacious,
+		EditorFont:            "Consolas",
+		EditorFontSize:        12.5,
+		EditorAutoIndent:      BoolPtr(false),
+		EditorWordWrap:        true,
+		Favorites:             []string{"one"},
+		ConfirmOnExit:         true,
+		SSHDownloadPath:       `C:\Downloads\DBOpsStudio`,
+		SSHTerminalFont:       "Cascadia Mono",
+		SSHTerminalFontSize:   15,
+		SSHTerminalBackground: SSHTerminalBackgroundDark,
 	}
 	out := s.ToggleFavorite("two")
-	if out.Theme != s.Theme || out.Accent != s.Accent || out.UIScale != s.UIScale || out.Density != s.Density || out.EditorFont != s.EditorFont || out.EditorFontSize != s.EditorFontSize || out.EditorAutoIndent == nil || *out.EditorAutoIndent != false || !out.EditorWordWrap || !out.ConfirmOnExit {
+	if out.Theme != s.Theme || out.Accent != s.Accent || out.UIScale != s.UIScale || out.Density != s.Density || out.EditorFont != s.EditorFont || out.EditorFontSize != s.EditorFontSize || out.EditorAutoIndent == nil || *out.EditorAutoIndent != false || !out.EditorWordWrap || !out.ConfirmOnExit || out.SSHDownloadPath != s.SSHDownloadPath || out.SSHTerminalFont != s.SSHTerminalFont || out.SSHTerminalFontSize != s.SSHTerminalFontSize || out.SSHTerminalBackground != s.SSHTerminalBackground {
 		t.Fatalf("ToggleFavorite lost global settings: got %+v", out)
 	}
 	if len(out.Favorites) != 2 || out.Favorites[0] != "one" || out.Favorites[1] != "two" {
@@ -59,8 +63,21 @@ func TestToggleFavoritePreservesGlobalSettings(t *testing.T) {
 
 func TestAppSettingsWithDefaults(t *testing.T) {
 	s := AppSettings{}.WithDefaults()
-	if s.Theme != ThemeDark || s.Accent != AccentPurple || s.UIScale != 1 || s.Density != DensityComfortable || s.EditorFont != EditorFontConsolas || s.EditorFontSize != DefaultEditorFontSize || s.EditorAutoIndent == nil || !*s.EditorAutoIndent {
+	if s.Theme != ThemeDark || s.Accent != AccentPurple || s.UIScale != 1 || s.Density != DensityComfortable || s.EditorFont != EditorFontConsolas || s.EditorFontSize != DefaultEditorFontSize || s.EditorAutoIndent == nil || !*s.EditorAutoIndent || s.EffectiveSSHDownloadPath() == "" || s.SSHTerminalFont != DefaultSSHTerminalFont || s.SSHTerminalFontSize != DefaultSSHTerminalFontSize || s.SSHTerminalBackground != SSHTerminalBackgroundFollow {
 		t.Fatalf("WithDefaults = %+v", s)
+	}
+}
+
+func TestSSHTerminalSettingsEffectiveValues(t *testing.T) {
+	s := AppSettings{SSHTerminalFont: "  JetBrains Mono ", SSHTerminalFontSize: 17, SSHTerminalBackground: "invalid"}
+	if got := s.EffectiveSSHTerminalFont(); got != "JetBrains Mono" {
+		t.Fatalf("terminal font=%q", got)
+	}
+	if got := s.EffectiveSSHTerminalFontSize(); got != 17 {
+		t.Fatalf("terminal font size=%v", got)
+	}
+	if got := s.EffectiveSSHTerminalBackground(); got != SSHTerminalBackgroundFollow {
+		t.Fatalf("terminal background=%q, want follow", got)
 	}
 }
 

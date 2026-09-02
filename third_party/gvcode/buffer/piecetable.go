@@ -401,6 +401,12 @@ func (pt *PieceTable) Erase(startOff, endOff int) bool {
 		})
 		bytesErased += startPiece.byteLength - leftByteLen
 		startPiece = startPiece.next
+		// The original start piece is already in oldPieces. Once the delete
+		// crosses that piece, the first following piece is part of the removed
+		// range as well and must be retained for Undo/Redo.
+		if startPiece != pt.pieces.tail {
+			oldPieces.Append(startPiece)
+		}
 	}
 
 	offset := startOff

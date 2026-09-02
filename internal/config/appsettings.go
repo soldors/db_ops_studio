@@ -3,6 +3,8 @@ package config
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
 // AppSettings 是非敏感的全局应用偏好（明文 JSON 存储）。
@@ -29,6 +31,14 @@ type AppSettings struct {
 	Favorites []string `json:"favorites,omitempty"`
 	// ConfirmOnExit 关闭程序前是否显示确认弹窗，默认关闭。
 	ConfirmOnExit bool `json:"confirm_on_exit"`
+	// SSHDownloadPath SFTP 下载使用的本地目录；为空时使用默认下载目录。
+	SSHDownloadPath string `json:"ssh_download_path,omitempty"`
+	// SSHTerminalFont SSH 终端使用的等宽字体族。
+	SSHTerminalFont string `json:"ssh_terminal_font,omitempty"`
+	// SSHTerminalFontSize SSH 终端字号（sp）。
+	SSHTerminalFontSize float32 `json:"ssh_terminal_font_size,omitempty"`
+	// SSHTerminalBackground SSH 终端背景模式：follow、dark 或 light。
+	SSHTerminalBackground string `json:"ssh_terminal_background,omitempty"`
 }
 
 // IsFavorite 返回资产是否已收藏。
@@ -84,6 +94,15 @@ func (s AppSettings) WithDefaults() AppSettings {
 	}
 	if s.EditorAutoIndent == nil {
 		s.EditorAutoIndent = BoolPtr(true)
+	}
+	if s.SSHTerminalFont == "" {
+		s.SSHTerminalFont = DefaultSSHTerminalFont
+	}
+	if s.SSHTerminalFontSize <= 0 {
+		s.SSHTerminalFontSize = DefaultSSHTerminalFontSize
+	}
+	if s.SSHTerminalBackground == "" {
+		s.SSHTerminalBackground = SSHTerminalBackgroundFollow
 	}
 	return s
 }
@@ -141,6 +160,49 @@ func (s AppSettings) EffectiveEditorAutoIndent() bool {
 	return s.EditorAutoIndent == nil || *s.EditorAutoIndent
 }
 
+// EffectiveSSHTerminalFont 返回当前应生效的 SSH 终端字体族。
+func (s AppSettings) EffectiveSSHTerminalFont() string {
+	if strings.TrimSpace(s.SSHTerminalFont) == "" {
+		return DefaultSSHTerminalFont
+	}
+	return strings.TrimSpace(s.SSHTerminalFont)
+}
+
+// EffectiveSSHTerminalFontSize 返回当前应生效的 SSH 终端字号。
+func (s AppSettings) EffectiveSSHTerminalFontSize() float32 {
+	if s.SSHTerminalFontSize <= 0 {
+		return DefaultSSHTerminalFontSize
+	}
+	return s.SSHTerminalFontSize
+}
+
+// EffectiveSSHTerminalBackground 返回当前应生效的 SSH 终端背景模式。
+func (s AppSettings) EffectiveSSHTerminalBackground() string {
+	switch s.SSHTerminalBackground {
+	case SSHTerminalBackgroundDark, SSHTerminalBackgroundLight:
+		return s.SSHTerminalBackground
+	default:
+		return SSHTerminalBackgroundFollow
+	}
+}
+
+// DefaultSSHDownloadPath 返回 SFTP 下载的默认目录。
+func DefaultSSHDownloadPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "."
+	}
+	return filepath.Join(home, "Downloads", "DBOpsStudio")
+}
+
+// EffectiveSSHDownloadPath 返回当前应使用的 SFTP 下载目录。
+func (s AppSettings) EffectiveSSHDownloadPath() string {
+	if path := filepath.Clean(strings.TrimSpace(s.SSHDownloadPath)); path != "." && path != "" {
+		return path
+	}
+	return DefaultSSHDownloadPath()
+}
+
 const AppSettingsFileName = "app_settings.json"
 
 // Theme 常量取值。
@@ -159,8 +221,15 @@ const (
 	DensityCompact     = "compact"
 	DensitySpacious    = "spacious"
 
-	EditorFontConsolas   = "Consolas"
+	EditorFontConsolas    = "Consolas"
 	DefaultEditorFontSize = 12.5
+
+	DefaultSSHTerminalFont     = EditorFontConsolas
+	DefaultSSHTerminalFontSize = 13
+
+	SSHTerminalBackgroundFollow = "follow"
+	SSHTerminalBackgroundDark   = "dark"
+	SSHTerminalBackgroundLight  = "light"
 )
 
 // LoadAppSettings 读取全局偏好；文件不存在或损坏时返回零值（深色默认）。

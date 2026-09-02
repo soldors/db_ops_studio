@@ -151,14 +151,18 @@ db_ops_studio/
 - **终端体验 (对标 Xshell)**：
   - 支持划词自动复制到剪贴板，右键单击直接粘贴。
   - 底部集成快速宏命令栏（`top`, `df -h`, `free -m`, `tail -f`）。
+  - 终端字体、字号和背景模式由“全局设置 → SSH”统一配置；字体默认 Consolas、字号默认 13sp，背景默认跟随主题，也可固定为 MD3 深色或浅色终端。
+  - 终端卡片背景和默认文字色按当前背景模式渲染；主题切换时同步 follow 模式下的已有默认文本，ANSI 明确设置的彩色输出保持不变；光标使用终端正文色，确保浅色背景下仍可见。
 - **SFTP 架构**：默认在终端右侧提供 320px 侧边抽屉；右上角提供 `[ ⤢ 展开大视图 ]` 按钮可一键铺满工作区进行大批量文件管理。
+- **SFTP 文件操作**：目录列表支持单击选中、双击进入目录；工具栏提供图标化的新建文件、新建文件夹、删除、重命名和下载选中操作，鼠标悬停显示名称；新建/重命名使用输入弹窗，删除使用确认弹窗，远端操作完成后刷新当前目录。
+- **SFTP 下载路径**：全局设置提供与外观、编辑器、通用同级的 `SSH -> 下载路径`，默认使用 `%USERPROFILE%\Downloads\DBOpsStudio`；“下载选中”始终使用全局设置同步的下载目录，不读取同时用于上传的本地路径输入框。下载目录不存在时自动创建，目标重名时追加编号，避免覆盖已有文件或正在运行的程序。Windows 原生目录选择器由独立的 `DbOpsStudio.exe --dbops-folder-picker` 子进程承载，并在子进程内使用 STA 线程与置前处理，不绑定 Gio HWND，避免系统模态消息循环影响主界面；选择链路和设置节点切换阶段日志写入 `%APPDATA%\DBOpsStudio2026\picker.log`，实际路径以 `startup.log` 的 `picker.log.path` 为准。
 
 ### 4.6 配置中心与用户目录安全存储
 
 - **存储路径**：`filepath.Join(os.UserConfigDir(), "DBOpsStudio2026")`（即 `%APPDATA%\DBOpsStudio2026\`）。
 - **凭据加密**：所有密码使用 AES-256-GCM 加密后存入 `app_config.enc`。
 - **历史与收藏**：使用纯 Go SQLite (`modernc.org/sqlite`) 驱动管理 `history.db`。
-- **设置中心已实现**：数据库 / SSH / API 三类资产的新建、编辑、删除、列表选择；保存时加密写入 `app_config.enc`；支持 MSSQL / Oracle / MySQL（兼容 MariaDB）/ SSH / HTTP 测试连接（4 秒超时）。首次运行不自动写入示例资产。
+- **设置中心已实现**：数据库 / SSH / API 三类资产的新建、编辑、删除、列表选择；保存时加密写入 `app_config.enc`；支持 MSSQL / Oracle / MySQL（兼容 MariaDB）/ SSH / HTTP 测试连接（4 秒超时）；全局设置保存外观、编辑器、SSH 终端字体/字号/背景和下载路径到 `app_settings.json`。首次运行不自动写入示例资产。
 
 ---
 

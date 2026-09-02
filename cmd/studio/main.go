@@ -15,18 +15,16 @@ import (
 
 	"db_ops_studio/internal/config"
 	"db_ops_studio/internal/diagnostics"
+	"db_ops_studio/internal/modules/ssh_terminal"
 	applayout "db_ops_studio/internal/ui/layout"
 	"db_ops_studio/internal/ui/theme"
+	"db_ops_studio/internal/version"
 )
-
-// buildTag 是交付构建的可见版本标记：显示在窗口标题末尾，
-// 用于确认运行的是最新产物（每次交付手动递增）。
-const buildTag = "20260831a"
 
 func init() {
 	// 让诊断日志（schema/oracle/editor）头部带上构建标记，
 	// 便于核对日志确实来自最新产物而非旧进程。
-	diagnostics.SetBuildTag(buildTag)
+	diagnostics.SetBuildTag(version.Current)
 }
 
 var startupLog *log.Logger
@@ -47,6 +45,7 @@ func initStartupLog() {
 		startupLog = log.New(f, "", log.LstdFlags|log.Lmicroseconds)
 		startupLog.Printf("--- startup session %s ---", time.Now().Format(time.RFC3339Nano))
 		startupLog.Printf("log.path=%s", path)
+		startupLog.Printf("picker.log.path=%s", diagnostics.PickerLogPath())
 		startupLog.Printf("go=%s os=%s arch=%s args=%q", runtime.Version(), runtime.GOOS, runtime.GOARCH, os.Args)
 		return
 	}
@@ -60,7 +59,14 @@ func startupf(format string, args ...any) {
 }
 
 func main() {
+	if ssh_terminal.IsLocalFolderPickerProcess(os.Args[1:]) {
+		diagnostics.Pickerf("process.begin role=folder_picker exe=%q args=%q", os.Args[0], os.Args[1:])
+		os.Exit(ssh_terminal.RunLocalFolderPickerProcess())
+	}
 	initStartupLog()
+	// Create picker.log at startup so a missing file also reveals that the
+	// running executable is older than the diagnostic build.
+	diagnostics.Pickerf("process.begin role=gui exe=%q args=%q", os.Args[0], os.Args[1:])
 	startupf("main.begin")
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -86,7 +92,7 @@ func main() {
 		startupf("settings.theme=%s accent=%s scale=%.2f density=%s", prefs.EffectiveTheme(), prefs.EffectiveAccent(), prefs.EffectiveUIScale(), prefs.EffectiveDensity())
 		w := new(app.Window)
 		w.Option(
-			app.Title("DB & Ops Studio "+buildTag),
+			app.Title("DB & Ops Studio "+version.Current),
 			app.Size(unit.Dp(1180), unit.Dp(760)),
 			app.MinSize(unit.Dp(960), unit.Dp(600)),
 			app.Decorated(false), // 使用自绘 36px 标题栏与极简 Windows 三键
@@ -95,7 +101,10 @@ func main() {
 		if err := run(w); err != nil {
 			startupf("run.error error=%q", err.Error())
 			log.Print(err)
-			return
+			// app.Main blocks on Windows. If the window loop exits with an
+			// error, terminate the process instead of leaving the GUI host
+			// goroutine behind indefinitely.
+			os.Exit(1)
 		}
 		startupf("run.done")
 		os.Exit(0)

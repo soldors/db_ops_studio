@@ -259,6 +259,16 @@ func translateKey(e key.Event, appCursor, hasSelection, inAlt bool) keyAction {
 // ---------- 鼠标：选区 / 右键粘贴 / 滚轮 ----------
 
 func (v *View) handlePointer(gtx gio.Context) {
+	// A pointer filter only matches tags declared in the operation list. Keep
+	// the hit area local to the terminal viewport so clicks can focus the PTY
+	// and selection coordinates remain relative to the terminal surface.
+	area := clip.Rect(image.Rectangle{Max: gtx.Constraints.Max}).Push(gtx.Ops)
+	event.Op(gtx.Ops, &v.selTag)
+	// FocusCmd requires the keyboard target to have an event.Op reference in
+	// the current frame, even though it does not receive pointer events.
+	event.Op(gtx.Ops, &v.inputTag)
+	area.Pop()
+
 	for {
 		ev, ok := gtx.Event(pointer.Filter{
 			Target: &v.selTag,
@@ -274,6 +284,7 @@ func (v *View) handlePointer(gtx gio.Context) {
 		switch e.Kind {
 		case pointer.Press:
 			v.focusWant = true
+			gtx.Execute(key.FocusCmd{Tag: &v.inputTag})
 			if e.Buttons.Contain(pointer.ButtonSecondary) {
 				// 右键：直接粘贴（Xshell 语义）。
 				gtx.Execute(clipboard.ReadCmd{Tag: &v.pasteTag})
@@ -471,7 +482,7 @@ func (v *View) paintSelectionRects(gtx gio.Context, rowsCount int) {
 	}
 }
 
-// drawCursor 在网格逻辑光标处绘制块状光标（跟随底部时可见）。
+// drawCursor 在网格逻辑光标处绘制细竖线光标（跟随底部时可见）。
 // 调用方必须已持有 v.outputMu。
 func (v *View) drawCursor(gtx gio.Context, linePitch int) gio.Dimensions {
 	show := v.phase == phaseConnected && v.grid.CursorVisible() && v.scrollOffset == 0
@@ -479,25 +490,39 @@ func (v *View) drawCursor(gtx gio.Context, linePitch int) gio.Dimensions {
 	if !show {
 		return gio.Dimensions{}
 	}
+	if !v.cursorBlinkOn(gtx) {
+		return gio.Dimensions{}
+	}
 	cw := maxInt(v.cellW, 1)
+	// 光标只占一个 dp 宽，避免把整个等宽字符单元格画成方块。
+	barWidth := maxInt(gtx.Dp(unit.Dp(1)), 1)
+	// 行间距包含字体上下留白；使用字号作为光标高度，并在行内居中，
+	// 让竖线与终端文字的可见高度一致。
+	barHeight := clampInt(gtx.Sp(v.effectiveTerminalFontSize()), 1, linePitch)
 	x := clampInt(cx, 0, v.termCols-1) * cw
-	y := clampInt(cy, 0, v.termRows-1) * linePitch
+	y := clampInt(cy, 0, v.termRows-1)*linePitch + maxInt((linePitch-barHeight)/2, 0)
 
 	macro := op.Record(gtx.Ops)
 	trans := op.Offset(image.Pt(x, y)).Push(gtx.Ops)
-	cur := color.NRGBA{R: theme.ColorPrimary.R, G: theme.ColorPrimary.G, B: theme.ColorPrimary.B, A: 0xA8}
-	fillRect(gtx, cur, cw, linePitch)
+	cur := v.terminalForegroundColor()
+	fillRect(gtx, cur, barWidth, barHeight)
 	trans.Pop()
 	macro.Stop().Add(gtx.Ops)
 	return gio.Dimensions{}
 }
 
-// drawTermRow 绘制单行样式 runs。
-func drawTermRow(gtx gio.Context, th *theme.Theme, runs []Run) gio.Dimensions {
-	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx, rowRunChildren(gtx, th, runs)...)
+// terminalCursorColor follows the theme foreground so the caret remains
+// visible on both dark and light terminal surfaces.
+func terminalCursorColor() color.NRGBA {
+	return theme.ColorOnSurface
 }
 
-func rowRunChildren(gtx gio.Context, th *theme.Theme, runs []Run) []gio.FlexChild {
+// drawTermRow 绘制单行样式 runs。
+func drawTermRow(gtx gio.Context, th *theme.Theme, runs []Run, typeface string, textSize unit.Sp) gio.Dimensions {
+	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx, rowRunChildren(gtx, th, runs, typeface, textSize)...)
+}
+
+func rowRunChildren(gtx gio.Context, th *theme.Theme, runs []Run, typeface string, textSize unit.Sp) []gio.FlexChild {
 	children := make([]gio.FlexChild, 0, len(runs))
 	for i := range runs {
 		run := runs[i]
@@ -506,8 +531,8 @@ func rowRunChildren(gtx gio.Context, th *theme.Theme, runs []Run) []gio.FlexChil
 		}
 		children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			lbl := material.Body1(th.Theme, run.Text)
-			lbl.Font = fontpkg.Font{Typeface: "Consolas"}
-			lbl.TextSize = termFontSize
+			lbl.Font = fontpkg.Font{Typeface: fontpkg.Typeface(typeface)}
+			lbl.TextSize = textSize
 			lbl.Color = run.Fg
 			return lbl.Layout(gtx)
 		}))

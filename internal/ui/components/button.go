@@ -15,6 +15,8 @@ type ButtonKind uint8
 const (
 	ButtonFilled ButtonKind = iota
 	ButtonTonal
+	// ButtonText is a transparent text-only action button.
+	ButtonText
 )
 
 // Button 是带可选 Lucide 前缀图标的 M3 按钮。
@@ -44,6 +46,16 @@ func (b *Button) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		} else if b.OnClick != nil {
 			b.OnClick()
 		}
+	}
+	if b.Kind == ButtonText {
+		return b.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return gio.Inset{Left: unit.Dp(4), Right: unit.Dp(4), Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				lbl := material.Body1(th.Theme, b.Label)
+				lbl.Color = theme.ColorPrimary
+				lbl.TextSize = unit.Sp(11.5)
+				return lbl.Layout(gtx)
+			})
+		})
 	}
 	return b.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 		gtx.Constraints.Min.Y = gtx.Dp(30)

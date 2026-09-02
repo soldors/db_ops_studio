@@ -5,8 +5,8 @@ import (
 	"strings"
 )
 
-// 终端默认配色：与 /doc/index.html 原型的终端卡片一致。
-// 终端内容区在浅色主题下也保持深色（终端惯例），周边框架随主题适配。
+// 终端网格的初始配色：与 /doc/index.html 原型的深色终端卡片一致。
+// View 在首帧和设置变化时会按 SSH 终端背景模式同步默认前景/背景色。
 var (
 	termDefaultFg = color.NRGBA{R: 0xCD, G: 0xD6, B: 0xF4, A: 0xFF} // #CDD6F4
 	termDefaultBg = color.NRGBA{R: 0x0A, G: 0x09, B: 0x0D, A: 0xFF} // #0A090D
@@ -64,7 +64,11 @@ type TerminalGrid struct {
 	bracketPaste  bool // DECSET 2004：粘贴包裹模式
 
 	fg, bg color.NRGBA
-	attr   uint8
+
+	// defaultFg/defaultBg 是终端主题的默认前景色与背景色；fg/bg 保存
+	// 当前 SGR 状态，可能被 ANSI 颜色临时覆盖。
+	defaultFg, defaultBg color.NRGBA
+	attr                 uint8
 
 	// OnRespond 主机查询应答出口（CPR 等），由 View 接线到 PTY stdin。
 	OnRespond func(string)
@@ -85,6 +89,8 @@ func NewTerminalGrid(cols, rows int) *TerminalGrid {
 		cursorVisible: true,
 		fg:            termDefaultFg,
 		bg:            termDefaultBg,
+		defaultFg:     termDefaultFg,
+		defaultBg:     termDefaultBg,
 	}
 	g.mainLines = g.allocLines()
 	g.altLines = g.allocLines()
@@ -225,7 +231,7 @@ func (g *TerminalGrid) RestoreCursor() {
 
 // FullReset 对应 ESC c（RIS）：清双屏、复位全部状态；保留回滚历史。
 func (g *TerminalGrid) FullReset() {
-	g.fg, g.bg, g.attr = termDefaultFg, termDefaultBg, 0
+	g.fg, g.bg, g.attr = g.defaultFg, g.defaultBg, 0
 	g.mainLines = g.allocLines()
 	g.altLines = g.allocLines()
 	g.inAlt = false
@@ -240,6 +246,42 @@ func (g *TerminalGrid) FullReset() {
 }
 
 func (g *TerminalGrid) SetTitle(string) {}
+
+// SetDefaultColors 更新终端主题的默认前景色和背景色。
+// 已经写入网格的默认色同步更新，明确由 ANSI 设置的颜色保持不变。
+func (g *TerminalGrid) SetDefaultColors(fg, bg color.NRGBA) {
+	if g.defaultFg == fg && g.defaultBg == bg {
+		return
+	}
+	oldFg, oldBg := g.defaultFg, g.defaultBg
+	replaceLine := func(line []Cell) {
+		for x := range line {
+			if line[x].Fg == oldFg {
+				line[x].Fg = fg
+			}
+			if line[x].Bg == oldBg {
+				line[x].Bg = bg
+			}
+		}
+	}
+	replace := func(lines [][]Cell) {
+		for y := range lines {
+			replaceLine(lines[y])
+		}
+	}
+	replace(g.mainLines)
+	replace(g.altLines)
+	for i := range g.scrollback {
+		replaceLine(g.scrollback[i])
+	}
+	if g.fg == oldFg {
+		g.fg = fg
+	}
+	if g.bg == oldBg {
+		g.bg = bg
+	}
+	g.defaultFg, g.defaultBg = fg, bg
+}
 
 // OnRespond 由视图注入：主机查询（CPR 等）的应答出口，写入 PTY stdin。
 // 为 nil 时应答静默丢弃。
@@ -540,7 +582,7 @@ func (g *TerminalGrid) applySGR(params []int) {
 		}
 		switch {
 		case v == 0:
-			g.fg, g.bg, g.attr = termDefaultFg, termDefaultBg, 0
+			g.fg, g.bg, g.attr = g.defaultFg, g.defaultBg, 0
 		case v == 1:
 			g.attr |= attrBold
 		case v == 4:
@@ -566,11 +608,11 @@ func (g *TerminalGrid) applySGR(params []int) {
 				}
 			}
 		case v == 39:
-			g.fg = termDefaultFg
+			g.fg = g.defaultFg
 		case v >= 40 && v <= 47:
 			g.bg = paletteColor(v - 40)
 		case v == 49:
-			g.bg = termDefaultBg
+			g.bg = g.defaultBg
 		case v >= 90 && v <= 97:
 			g.fg = paletteColor(v - 90 + 8)
 		case v >= 100 && v <= 107:
@@ -704,7 +746,11 @@ func buildRuns(line []Cell) []Run {
 	}
 	// 全空行也要产出空 run 以保持行结构（调用方按高度画行）。
 	if len(runs) == 0 {
-		runs = append(runs, Run{Text: "", Fg: termDefaultFg, Bg: termDefaultBg})
+		fg, bg := termDefaultFg, termDefaultBg
+		if len(line) > 0 {
+			fg, bg = line[0].Fg, line[0].Bg
+		}
+		runs = append(runs, Run{Text: "", Fg: fg, Bg: bg})
 	}
 	return runs
 }

@@ -38,7 +38,7 @@ var (
 	ColorInfoContainer      = DarkPalette().InfoContainer
 	ColorOnInfoContainer    = DarkPalette().OnInfoContainer
 
-	// ---- 派生交互色（遮罩 / 悬停 / 编辑器表面 / 选区）----
+	// ---- 派生交互色（遮罩 / 悬停 / 终端与编辑器表面 / 选区）----
 
 	ColorScrimDialog      = DarkPalette().ScrimDialog      // 模态弹窗遮罩
 	ColorScrimOverlay     = DarkPalette().ScrimOverlay     // 非模态浮层遮罩
@@ -46,6 +46,7 @@ var (
 	ColorPrimarySubtle    = DarkPalette().PrimarySubtle    // 对象树活动节点等弱主色背景
 	ColorPrimarySelected  = DarkPalette().PrimarySelected  // 结果集单元格选中
 	ColorHoverControl     = DarkPalette().HoverControl     // 标题栏窗口按钮悬停
+	ColorTerminalSurface  = DarkPalette().TerminalSurface  // SSH 终端表面
 	ColorEditorSurface    = DarkPalette().EditorSurface    // SQL/API 编辑器表面
 	ColorTextSelection    = DarkPalette().TextSelection    // 文本选区高亮
 )

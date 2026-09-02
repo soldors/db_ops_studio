@@ -44,3 +44,27 @@ func TestReadAt(t *testing.T) {
 		t.Fail()
 	}
 }
+
+func TestReadLineUsesOffsetBeforeTargetLine(t *testing.T) {
+	src := NewTextSource()
+	src.Insert(0, "first\n第二行\nthird")
+
+	cases := []struct {
+		line int
+		text string
+		off  int
+	}{
+		{line: 0, text: "first\n", off: 0},
+		{line: 1, text: "第二行\n", off: 6},
+		{line: 2, text: "third", off: 10},
+	}
+	for _, tc := range cases {
+		got, off, err := src.ReadLine(tc.line)
+		if err != nil {
+			t.Fatalf("ReadLine(%d) returned error: %v", tc.line, err)
+		}
+		if string(got) != tc.text || off != tc.off {
+			t.Errorf("ReadLine(%d) = (%q, %d), want (%q, %d)", tc.line, got, off, tc.text, tc.off)
+		}
+	}
+}

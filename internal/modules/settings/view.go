@@ -26,6 +26,8 @@ import (
 	"gioui.org/widget/material"
 
 	"db_ops_studio/internal/config"
+	"db_ops_studio/internal/diagnostics"
+	"db_ops_studio/internal/modules/ssh_terminal"
 	"db_ops_studio/internal/ui/components"
 	"db_ops_studio/internal/ui/icons"
 	"db_ops_studio/internal/ui/theme"
@@ -52,6 +54,15 @@ type themeOption struct {
 	label string
 	hint  string
 	icon  string
+	click widget.Clickable
+}
+
+// sshTerminalBackgroundOption 是 SSH 终端背景模式选择卡片。
+// 卡片使用主题容器色，内部色块预览终端实际背景，避免整张卡片被黑白色铺满。
+type sshTerminalBackgroundOption struct {
+	value string
+	label string
+	hint  string
 	click widget.Clickable
 }
 
@@ -91,20 +102,42 @@ type View struct {
 	BaseURL  components.TextField
 	Token    components.TextField
 
-	settings            config.AppSettings
-	settingsNav         settingsNodeState
-	settingsDetailList  widget.List
-	settingsDetailHList widget.List
-	uiScale             widget.Float
-	editorFontSize      widget.Float
-	densitySelect       *components.SelectBox
-	fontSelect          *components.SelectBox
-	accentOptions       []accentChoice
-	confirmOnExit       widget.Bool
-	editorAutoIndent    widget.Bool
-	editorWordWrap      widget.Bool
-	themeOptions        []themeOption
-	invalidate          func()
+	settings                   config.AppSettings
+	settingsNav                settingsNodeState
+	settingsDetailList         widget.List
+	settingsDetailHList        widget.List
+	uiScale                    widget.Float
+	editorFontSize             widget.Float
+	densitySelect              *components.SelectBox
+	fontSelect                 *components.SelectBox
+	sshTerminalFontSelect      *components.SelectBox
+	sshTerminalFontSize        widget.Float
+	accentOptions              []accentChoice
+	confirmOnExit              widget.Bool
+	editorAutoIndent           widget.Bool
+	editorWordWrap             widget.Bool
+	themeOptions               []themeOption
+	sshTerminalBackgrounds     []sshTerminalBackgroundOption
+	sshDownloadPath            components.TextField
+	sshDownloadPathLast        string
+	sshBrowseFolderBtn         *components.IconButton
+	sshFolderCh                chan sshFolderResult
+	sshFolderPickerOpen        bool
+	chooseSSHFolder            func() (string, error)
+	sshDownloadPathChanged     func(string)
+	sshTerminalSettingsChanged func(string, float32, string)
+	settingsDiagContext        string
+	settingsDiagSSHBegin       bool
+	settingsDiagSSHDone        bool
+	settingsDiagViewport       bool
+	settingsDiagPathBegin      bool
+	settingsDiagPathDone       bool
+	invalidate                 func()
+}
+
+type sshFolderResult struct {
+	path string
+	err  error
 }
 
 // NewView 创建设置中心视图，并从 %APPDATA%\DBOpsStudio2026\app_config.enc 加载数据。
@@ -155,6 +188,19 @@ func NewView() *View {
 	v.settingsDetailHList.Axis = gio.Horizontal
 	v.uiScale.Value = sliderValue(v.settings.UIScale, settingsUIScaleMin, settingsUIScaleMax)
 	v.editorFontSize.Value = sliderValue(v.settings.EditorFontSize, settingsEditorSizeMin, settingsEditorSizeMax)
+	v.sshTerminalFontSize.Value = sliderValue(v.settings.EffectiveSSHTerminalFontSize(), settingsTerminalSizeMin, settingsTerminalSizeMax)
+	v.sshFolderCh = make(chan sshFolderResult, 1)
+	v.chooseSSHFolder = ssh_terminal.ChooseLocalFolder
+	v.sshDownloadPath.Placeholder = `本地下载目录，如 C:\Users\admin\Downloads\DBOpsStudio`
+	v.sshDownloadPath.Editor.SingleLine = true
+	v.sshDownloadPathLast = v.settings.EffectiveSSHDownloadPath()
+	v.sshDownloadPath.Editor.SetText(v.sshDownloadPathLast)
+	v.sshBrowseFolderBtn = components.NewIconButton(icons.IconFolder, "选择 SSH 下载目录")
+	v.sshBrowseFolderBtn.Ghost = true
+	// 保持原有的图标按钮与悬停提示设计；点击事件在 Layout 前统一消费，
+	// 避免原生模态选择器阻塞 Gio 当前帧。
+	// 原生选择器不能从 IconButton.Layout 的调用栈启动，否则系统模态
+	// 消息循环可能与 Gio 当前帧重叠，表现为主窗口卡死。
 
 	v.initStore()
 
@@ -180,9 +226,13 @@ func NewView() *View {
 	v.densitySelect.Width = unit.Dp(settingsDetailSelectWidth)
 	v.fontSelect = components.NewSelectBox([]string{"Consolas", "JetBrains Mono", "Cascadia Mono", "Courier New"}, "")
 	v.fontSelect.Width = unit.Dp(settingsDetailSelectWidth)
+	v.sshTerminalFontSelect = components.NewSelectBox([]string{"Consolas", "JetBrains Mono", "Cascadia Mono", "Courier New"}, "")
+	v.sshTerminalFontSelect.Width = unit.Dp(settingsDetailSelectWidth)
 	v.densitySelect.Selected = densityIndex(v.settings.Density)
 	v.fontSelect.Selected = fontIndex(v.settings.EditorFont)
+	v.sshTerminalFontSelect.Selected = fontIndex(v.settings.EffectiveSSHTerminalFont())
 	v.accentOptions = newAccentOptions()
+	v.sshTerminalBackgrounds = newSSHTerminalBackgroundOptions()
 
 	v.applyRuntimeSettings()
 
@@ -192,6 +242,25 @@ func NewView() *View {
 
 // SetInvalidate 供 Shell 注入整窗重绘回调（主题切换后立即刷新）。
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
+
+// SetSSHDownloadPathChanged 在全局设置中的下载路径变化后通知 SSH 视图，
+// 让同一进程内已经打开的 SFTP 抽屉也能使用新目录。
+func (v *View) SetSSHDownloadPathChanged(fn func(string)) {
+	v.sshDownloadPathChanged = fn
+	if fn != nil {
+		fn(v.settings.EffectiveSSHDownloadPath())
+	}
+}
+
+// SetSSHTerminalSettingsChanged 在 SSH 终端设置变化后通知终端视图。
+// 注册回调时立即发送一次当前有效配置，确保终端首帧使用持久化偏好。
+func (v *View) SetSSHTerminalSettingsChanged(fn func(string, float32, string)) {
+	v.sshTerminalSettingsChanged = fn
+	if fn != nil {
+		s := v.settings.WithDefaults()
+		fn(s.EffectiveSSHTerminalFont(), s.EffectiveSSHTerminalFontSize(), s.EffectiveSSHTerminalBackground())
+	}
+}
 
 // StatusText 底部状态栏实时状态：各类资产计数。
 func (v *View) StatusText() string {
@@ -233,6 +302,8 @@ func (v *View) applyTheme(m theme.Mode) {
 }
 
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	v.logSettingsContext()
+	v.drainSSHFolderResults()
 	// 所有按钮点击必须先于布局处理，避免弹窗/删除等状态变化延迟到下一帧才显示。
 	v.processButtons(gtx)
 	// 主题选项卡片的点击同样提前处理，保证同帧即以新色板渲染。
@@ -259,7 +330,97 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	})
 }
 
+// logSettingsContext records only state transitions so diagnostics do not add
+// per-frame file I/O to the settings page. The stage flags let picker.log show
+// whether a freeze happened before or during the SSH detail layout.
+func (v *View) logSettingsContext() {
+	group := v.currentSettingsGroup()
+	context := fmt.Sprintf("category=%d node=%d group=%d", v.category, v.settingsNav.selected, group)
+	if context == v.settingsDiagContext {
+		return
+	}
+	v.settingsDiagContext = context
+	v.settingsDiagSSHBegin = false
+	v.settingsDiagSSHDone = false
+	v.settingsDiagViewport = false
+	v.settingsDiagPathBegin = false
+	v.settingsDiagPathDone = false
+	diagnostics.Pickerf("settings.context.change %s", context)
+}
+
+func (v *View) openSSHFolderPicker() {
+	if v.sshFolderPickerOpen {
+		diagnostics.Pickerf("settings.open.skip reason=already_open")
+		return
+	}
+	choose := v.chooseSSHFolder
+	usingDefault := choose == nil
+	if choose == nil {
+		choose = ssh_terminal.ChooseLocalFolder
+	}
+	v.sshFolderPickerOpen = true
+	diagnostics.Pickerf("settings.open.begin using_default=%t channel_ready=%t", usingDefault, v.sshFolderCh != nil)
+	v.setStatus("正在选择 SSH 下载目录…")
+	if v.invalidate != nil {
+		v.invalidate()
+	}
+	go func() {
+		workerStarted := time.Now()
+		diagnostics.Pickerf("settings.worker.begin")
+		path, err := choose()
+		diagnostics.Pickerf("settings.worker.done elapsed_ms=%d path_len=%d err=%v", time.Since(workerStarted).Milliseconds(), len(path), err)
+		if v.sshFolderCh != nil {
+			select {
+			case v.sshFolderCh <- sshFolderResult{path: path, err: err}:
+				diagnostics.Pickerf("settings.worker.result.queued path_len=%d err=%t", len(path), err != nil)
+			default:
+				diagnostics.Pickerf("settings.worker.result.dropped reason=channel_full")
+			}
+		} else {
+			diagnostics.Pickerf("settings.worker.result.dropped reason=channel_nil")
+		}
+		if v.invalidate != nil {
+			diagnostics.Pickerf("settings.worker.invalidate")
+			v.invalidate()
+		} else {
+			diagnostics.Pickerf("settings.worker.invalidate.skip reason=nil_callback")
+		}
+	}()
+}
+
+func (v *View) drainSSHFolderResults() {
+	if v.sshFolderCh == nil {
+		return
+	}
+	for {
+		select {
+		case res := <-v.sshFolderCh:
+			v.sshFolderPickerOpen = false
+			diagnostics.Pickerf("settings.result.received path_len=%d err=%v", len(res.path), res.err)
+			if res.err != nil {
+				v.setStatus("选择 SSH 下载目录失败: " + res.err.Error())
+				diagnostics.Pickerf("settings.result.failed")
+				continue
+			}
+			if res.path != "" {
+				v.sshDownloadPath.Editor.SetText(res.path)
+				diagnostics.Pickerf("settings.result.applied path_len=%d", len(res.path))
+			} else {
+				diagnostics.Pickerf("settings.result.cancelled")
+			}
+		default:
+			return
+		}
+	}
+}
+
 func (v *View) processButtons(gtx gio.Context) {
+	if v.category == CategoryGlobal && v.currentSettingsGroup() == nodeSSH &&
+		v.sshBrowseFolderBtn != nil && !v.sshFolderPickerOpen &&
+		v.sshBrowseFolderBtn.Clicked().Clicked(gtx) {
+		diagnostics.Pickerf("settings.button.click category=%d group=%d", v.category, v.currentSettingsGroup())
+		v.openSSHFolderPicker()
+	}
 	if v.NewItem.Clicked().Clicked(gtx) {
 		v.newProfile()
 	}
@@ -542,6 +703,17 @@ func (v *View) layoutGlobalSettings(gtx gio.Context, th *theme.Theme) gio.Dimens
 
 func (v *View) layoutConfirmOnExit(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	before := v.confirmOnExit.Value
+	// Keep the exit-confirmation row aligned with the SSH download-path row.
+	// The constraint stays local so other settings retain the full detail width.
+	rowWidth := gtx.Constraints.Max.X
+	if rowWidth <= 0 {
+		rowWidth = gtx.Constraints.Min.X
+	}
+	if rowWidth > 1 {
+		rowWidth /= 2
+		gtx.Constraints.Min.X = rowWidth
+		gtx.Constraints.Max.X = rowWidth
+	}
 	dims := gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,

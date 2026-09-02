@@ -2,6 +2,7 @@ package layout
 
 import (
 	"image"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"gioui.org/op"
 
 	"db_ops_studio/internal/ui/theme"
+	"db_ops_studio/internal/version"
 )
 
 // TestShellLayoutSmoke 使用离屏 layout.Context 渲染 6 个模块视图，
@@ -75,5 +77,16 @@ func TestLayoutBarRowKeepsRightInfoAtEdge(t *testing.T) {
 	}
 	if dims.Size.X < rowW {
 		t.Fatalf("row should report full width %d, got %d", rowW, dims.Size.X)
+	}
+}
+
+func TestRuntimeInfoShowsApplicationVersion(t *testing.T) {
+	s := &Shell{}
+	got := s.runtimeInfoText(time.Now())
+	if !strings.Contains(got, "版本 "+version.Current) {
+		t.Fatalf("运行信息=%q，未显示应用版本 %q", got, version.Current)
+	}
+	if strings.Contains(got, "Go ") {
+		t.Fatalf("运行信息仍显示 Go 版本：%q", got)
 	}
 }

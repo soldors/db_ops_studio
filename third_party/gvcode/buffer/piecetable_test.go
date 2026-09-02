@@ -219,3 +219,32 @@ func TestErase(t *testing.T) {
 		t.Fail()
 	}
 }
+
+func TestEraseAcrossPiecesAtEndCanUndoAndRedo(t *testing.T) {
+	pt := NewPieceTable([]byte("abcdef"))
+	pt.Insert(3, "XYZ")
+	if got := readTableContent(pt); got != "abcXYZdef" {
+		t.Fatalf("inserted content = %q, want abcXYZdef", got)
+	}
+
+	if !pt.Erase(1, pt.Len()) {
+		t.Fatal("Erase returned false")
+	}
+	if got := readTableContent(pt); got != "a" {
+		t.Fatalf("erased content = %q, want a", got)
+	}
+
+	if _, ok := pt.Undo(); !ok {
+		t.Fatal("Undo returned false after an erase spanning several pieces")
+	}
+	if got := readTableContent(pt); got != "abcXYZdef" {
+		t.Fatalf("after Undo = %q, want abcXYZdef", got)
+	}
+
+	if _, ok := pt.Redo(); !ok {
+		t.Fatal("Redo returned false after undoing the cross-piece erase")
+	}
+	if got := readTableContent(pt); got != "a" {
+		t.Fatalf("after Redo = %q, want a", got)
+	}
+}

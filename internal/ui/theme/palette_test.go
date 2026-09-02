@@ -1,6 +1,9 @@
 package theme
 
-import "testing"
+import (
+	"image/color"
+	"testing"
+)
 
 func TestSetModeSwitchesPalette(t *testing.T) {
 	orig := CurrentMode()
@@ -35,6 +38,23 @@ func TestSetModeSwitchesPalette(t *testing.T) {
 	}
 	if ColorEditorSurface != DarkPalette().EditorSurface {
 		t.Fatalf("切回深色后 EditorSurface 未还原")
+	}
+	if ColorTerminalSurface != DarkPalette().TerminalSurface {
+		t.Fatalf("切回深色后 TerminalSurface 未还原")
+	}
+}
+
+func TestTerminalSurfaceUsesThemeContainerTones(t *testing.T) {
+	dark := DarkPalette()
+	light := LightPalette()
+	if dark.TerminalSurface != dark.SurfaceContainer {
+		t.Fatalf("深色 TerminalSurface=%v，期望使用 SurfaceContainer=%v", dark.TerminalSurface, dark.SurfaceContainer)
+	}
+	if light.TerminalSurface != light.SurfaceContainer {
+		t.Fatalf("浅色 TerminalSurface=%v，期望使用 SurfaceContainer=%v", light.TerminalSurface, light.SurfaceContainer)
+	}
+	if dark.TerminalSurface == (color.NRGBA{A: 0xFF}) || light.TerminalSurface == (color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}) {
+		t.Fatalf("终端表面不应退化为纯黑或纯白")
 	}
 }
 

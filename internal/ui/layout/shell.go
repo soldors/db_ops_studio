@@ -28,6 +28,7 @@ import (
 	"db_ops_studio/internal/ui/components"
 	"db_ops_studio/internal/ui/icons"
 	"db_ops_studio/internal/ui/theme"
+	"db_ops_studio/internal/version"
 )
 
 // ModuleID 是 8 大核心模块的路由 ID。
@@ -95,6 +96,10 @@ type Shell struct {
 func NewShell() *Shell {
 	queryView := sql_query.NewView()
 	homeView := home.NewView()
+	sshView := ssh_terminal.NewView()
+	settingsView := settings.NewView()
+	settingsView.SetSSHDownloadPathChanged(sshView.SetDownloadPath)
+	settingsView.SetSSHTerminalSettingsChanged(sshView.SetSSHTerminalSettings)
 	s := &Shell{
 		Active:            ModuleHome,
 		queryView:         queryView,
@@ -106,9 +111,9 @@ func NewShell() *Shell {
 			oracle_profiler.NewView(),
 			queryView,
 			api_client.NewView(),
-			ssh_terminal.NewView(),
+			sshView,
 			format.NewView(),
-			settings.NewView(),
+			settingsView,
 		},
 	}
 	// 工作台跨模块导航回调。
@@ -537,14 +542,14 @@ func (s *Shell) activeStatusText() string {
 	return moduleMetas[s.Active].status
 }
 
-// runtimeInfoText 右侧运行信息：Go 版本 / 平台 / 实测内存。
+// runtimeInfoText 右侧运行信息：应用版本 / 平台 / 实测内存。
 // 2 秒节流刷新，避免每帧 ReadMemStats 触发 STW。
 func (s *Shell) runtimeInfoText(now time.Time) string {
 	if s.runtimeInfo == "" || now.Sub(s.runtimeAt) >= 2*time.Second {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
-		s.runtimeInfo = fmt.Sprintf("Go %s | %s/%s | 内存 %.1f MB",
-			strings.TrimPrefix(runtime.Version(), "go"),
+		s.runtimeInfo = fmt.Sprintf("版本 %s | %s/%s | 内存 %.1f MB",
+			version.Current,
 			runtime.GOOS, runtime.GOARCH,
 			float64(m.HeapAlloc)/(1024*1024))
 		s.runtimeAt = now

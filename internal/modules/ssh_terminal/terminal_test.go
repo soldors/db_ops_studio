@@ -80,6 +80,37 @@ func TestSGRColorsAndReset(t *testing.T) {
 	}
 }
 
+func TestSetDefaultColorsUpdatesExistingDefaultsAndReset(t *testing.T) {
+	g, p := newTestGrid(20, 3)
+	p.Feed([]byte("A"))
+
+	fg := color.NRGBA{R: 0x12, G: 0x34, B: 0x56, A: 0xFF}
+	bg := color.NRGBA{R: 0x65, G: 0x43, B: 0x21, A: 0xFF}
+	g.SetDefaultColors(fg, bg)
+
+	if got := g.mainLines[0][0].Fg; got != fg {
+		t.Fatalf("existing default foreground=%v, want %v", got, fg)
+	}
+	if got := g.mainLines[0][0].Bg; got != bg {
+		t.Fatalf("existing default background=%v, want %v", got, bg)
+	}
+	if got := g.fg; got != fg {
+		t.Fatalf("active default foreground=%v, want %v", got, fg)
+	}
+	if got := g.bg; got != bg {
+		t.Fatalf("active default background=%v, want %v", got, bg)
+	}
+
+	p.Feed([]byte("\x1b[31mR\x1b[0mD"))
+	line := g.mainLines[0]
+	if line[1].Fg != paletteColor(1) {
+		t.Fatalf("explicit ANSI foreground=%v, want red", line[1].Fg)
+	}
+	if line[2].Fg != fg || line[2].Bg != bg {
+		t.Fatalf("SGR reset colors=(%v,%v), want (%v,%v)", line[2].Fg, line[2].Bg, fg, bg)
+	}
+}
+
 func TestSGR256Color(t *testing.T) {
 	g, p := newTestGrid(20, 3)
 	p.Feed([]byte("\x1b[38;5;196mX")) // 索引色

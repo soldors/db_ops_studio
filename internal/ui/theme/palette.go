@@ -59,6 +59,9 @@ type Palette struct {
 	PrimarySelected color.NRGBA
 	// HoverControl 标题栏窗口按钮悬停底色。
 	HoverControl color.NRGBA
+	// TerminalSurface SSH 终端及其设置页预览使用的表面色。
+	// 与编辑器表面分开，避免终端固定深浅模式退化为纯黑/纯白。
+	TerminalSurface color.NRGBA
 	// EditorSurface SQL/API 多行编辑器内容区表面色。
 	EditorSurface color.NRGBA
 	// TextSelection 文本选区高亮色。
@@ -106,6 +109,7 @@ func DarkPalette() Palette {
 		PrimarySubtle:    color.NRGBA{R: 0xD0, G: 0xBC, B: 0xFF, A: 0x1F},
 		PrimarySelected:  color.NRGBA{R: 0xD0, G: 0xBC, B: 0xFF, A: 0x38},
 		HoverControl:     color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0x14}, // rgba(255,255,255,0.08)
+		TerminalSurface:  color.NRGBA{R: 0x21, G: 0x1F, B: 0x26, A: 0xFF}, // #211F26
 		EditorSurface:    color.NRGBA{R: 0x0D, G: 0x0C, B: 0x11, A: 0xFF}, // #0D0C11
 		TextSelection:    color.NRGBA{R: 0x89, G: 0xB4, B: 0xFA, A: 0x66},
 	}
@@ -152,6 +156,7 @@ func LightPalette() Palette {
 		PrimarySubtle:    color.NRGBA{R: 0x67, G: 0x50, B: 0xA4, A: 0x1F},
 		PrimarySelected:  color.NRGBA{R: 0x67, G: 0x50, B: 0xA4, A: 0x38},
 		HoverControl:     color.NRGBA{R: 0x00, G: 0x00, B: 0x00, A: 0x14}, // rgba(0,0,0,0.08)
+		TerminalSurface:  color.NRGBA{R: 0xF3, G: 0xED, B: 0xF7, A: 0xFF}, // #F3EDF7
 		EditorSurface:    color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}, // #FFFFFF
 		TextSelection:    color.NRGBA{R: 0x67, G: 0x50, B: 0xA4, A: 0x44},
 	}
@@ -229,6 +234,7 @@ func applyPalette(p Palette) {
 	ColorPrimarySubtle = p.PrimarySubtle
 	ColorPrimarySelected = p.PrimarySelected
 	ColorHoverControl = p.HoverControl
+	ColorTerminalSurface = p.TerminalSurface
 	ColorEditorSurface = p.EditorSurface
 	ColorTextSelection = p.TextSelection
 }

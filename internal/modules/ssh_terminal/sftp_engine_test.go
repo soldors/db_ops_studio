@@ -1,0 +1,328 @@
+package ssh_terminal
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"db_ops_studio/internal/config"
+)
+
+func TestRemoteRelativePath(t *testing.T) {
+	cases := []struct {
+		name    string
+		root    string
+		target  string
+		want    string
+		wantErr bool
+	}{
+		{name: "absolute child", root: "/home/demo", target: "/home/demo/logs/app.log", want: "logs/app.log"},
+		{name: "root", root: "/", target: "/", want: "."},
+		{name: "root child", root: "/", target: "/etc/hosts", want: "etc/hosts"},
+		{name: "relative child", root: ".", target: "pkg/data", want: "pkg/data"},
+		{name: "outside absolute", root: "/home/demo", target: "/home/other/file", wantErr: true},
+		{name: "absolute from relative root", root: ".", target: "/etc/hosts", wantErr: true},
+		{name: "outside relative", root: ".", target: "../file", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := remoteRelativePath(tc.root, tc.target)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("remoteRelativePath(%q, %q) returned %q without an error", tc.root, tc.target, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("remoteRelativePath(%q, %q) returned error: %v", tc.root, tc.target, err)
+			}
+			if got != tc.want {
+				t.Fatalf("remoteRelativePath(%q, %q) = %q, want %q", tc.root, tc.target, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLocalEntryNameRejectsPathTraversal(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "../secret", `..\secret`, "/etc/passwd"} {
+		if got, err := localEntryName(name); err == nil || got != "" {
+			t.Fatalf("localEntryName(%q) = %q, %v; want rejection", name, got, err)
+		}
+	}
+	for _, name := range []string{"app.log", "中文.sql", "report 2026.txt"} {
+		got, err := localEntryName(name)
+		if err != nil || got != name {
+			t.Fatalf("localEntryName(%q) = %q, %v; want unchanged name", name, got, err)
+		}
+	}
+}
+
+func TestRemoteChildPathRejectsNestedNames(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "../secret", `..\secret`, "/etc/passwd", "a\x00b"} {
+		if got, err := remoteChildPath("/home/tester", name); err == nil || got != "" {
+			t.Fatalf("remoteChildPath(%q) = %q, %v; want rejection", name, got, err)
+		}
+	}
+	for _, name := range []string{"notes.txt", "新目录", "report 2026.log"} {
+		got, err := remoteChildPath("/home/tester", name)
+		if err != nil || got != "/home/tester/"+name {
+			t.Fatalf("remoteChildPath(%q) = %q, %v; want child path", name, got, err)
+		}
+	}
+}
+
+func TestSFTPActionDialogPrefillsRenameName(t *testing.T) {
+	v := NewView()
+	v.sftpClient = &SFTPEngine{}
+	v.hasSFTPSelection = true
+	v.selectedSFTP = sftpEntryUI{
+		entry: FileEntry{Name: "old-name.txt"},
+		path:  "/home/tester/old-name.txt",
+	}
+
+	v.openSFTPActionDialog(sftpActionRename)
+	if !v.sftpActionModal.Visible {
+		t.Fatal("重命名弹窗未打开")
+	}
+	if got := v.sftpActionName.Editor.Text(); got != "old-name.txt" {
+		t.Fatalf("重命名默认名称=%q, want old-name.txt", got)
+	}
+	line, col := v.sftpActionName.Editor.CaretPos()
+	if line != 0 || col != len([]rune("old-name.txt")) {
+		t.Fatalf("重命名光标位置=(%d,%d), want (0,text end)", line, col)
+	}
+}
+
+func TestSFTPDeleteDialogRequiresSelection(t *testing.T) {
+	v := NewView()
+	v.sftpClient = &SFTPEngine{}
+	v.openSFTPActionDialog(sftpActionDelete)
+	if v.sftpActionModal.Visible {
+		t.Fatal("未选中项目时不应打开删除确认弹窗")
+	}
+	if got := v.transientMsg; got != "请先单击选中一个文件或文件夹" {
+		t.Fatalf("未选中删除提示=%q", got)
+	}
+}
+
+func TestSFTPActionResultQueueKeepsNewest(t *testing.T) {
+	v := &View{sftpActionCh: make(chan sftpActionResult, 1)}
+	v.enqueueSFTPActionResult(sftpActionResult{id: 1, name: "old"})
+	v.enqueueSFTPActionResult(sftpActionResult{id: 2, name: "new"})
+	got := <-v.sftpActionCh
+	if got.id != 2 || got.name != "new" {
+		t.Fatalf("queued action result=%#v, want newest result", got)
+	}
+}
+
+func TestSFTPActionLabels(t *testing.T) {
+	cases := []struct {
+		kind  sftpActionKind
+		title string
+		verb  string
+		label string
+	}{
+		{sftpActionCreateFile, "新建文件", "新建文件", "创建"},
+		{sftpActionCreateFolder, "新建文件夹", "新建文件夹", "创建"},
+		{sftpActionDelete, "确认删除", "删除", "删除"},
+		{sftpActionRename, "重命名", "重命名", "重命名"},
+	}
+	for _, tc := range cases {
+		if got := sftpActionTitle(tc.kind); got != tc.title {
+			t.Errorf("sftpActionTitle(%d)=%q, want %q", tc.kind, got, tc.title)
+		}
+		if got := sftpActionVerb(tc.kind); got != tc.verb {
+			t.Errorf("sftpActionVerb(%d)=%q, want %q", tc.kind, got, tc.verb)
+		}
+		if got := sftpActionConfirmLabel(tc.kind); got != tc.label {
+			t.Errorf("sftpActionConfirmLabel(%d)=%q, want %q", tc.kind, got, tc.label)
+		}
+	}
+}
+
+func TestConfiguredDownloadRootIgnoresSharedUploadPath(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	configured := filepath.Join(t.TempDir(), "downloads")
+	v := NewView()
+	v.configuredDownloadPath = configured
+	v.localPath.Editor.SetText(filepath.Join(t.TempDir(), "upload.tar.gz"))
+
+	if got := v.configuredDownloadRoot(); got != configured {
+		t.Fatalf("configuredDownloadRoot() = %q, want %q", got, configured)
+	}
+}
+
+func TestConfiguredDownloadRootFallsBackToGlobalDefault(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	v := NewView()
+	v.configuredDownloadPath = ""
+
+	want := downloadDirPath()
+	if got := v.configuredDownloadRoot(); got != want {
+		t.Fatalf("configuredDownloadRoot() = %q, want %q", got, want)
+	}
+}
+
+func TestNewViewUsesConfiguredSSHDownloadPath(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	configured := filepath.Join(t.TempDir(), "incoming")
+	if err := config.SaveAppSettings(config.AppSettings{SSHDownloadPath: configured}); err != nil {
+		t.Fatalf("SaveAppSettings: %v", err)
+	}
+
+	v := NewView()
+	if got := v.localPath.Editor.Text(); got != configured {
+		t.Fatalf("SFTP 本地路径=%q, want configured path %q", got, configured)
+	}
+}
+
+func TestResolveDownloadDestinationCreatesMissingDirectory(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "deleted", "downloads")
+	got, renamed, err := resolveDownloadDestination(root, "report.txt")
+	if err != nil {
+		t.Fatalf("resolveDownloadDestination: %v", err)
+	}
+	if renamed {
+		t.Fatal("new target should not be renamed")
+	}
+	if want := filepath.Join(root, "report.txt"); got != want {
+		t.Fatalf("destination = %q, want %q", got, want)
+	}
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		t.Fatalf("download directory was not created: info=%v err=%v", info, err)
+	}
+}
+
+func TestResolveDownloadDestinationAvoidsExistingFile(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"DbOpsStudio.exe", "DbOpsStudio (1).exe"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("occupied"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, renamed, err := resolveDownloadDestination(root, "DbOpsStudio.exe")
+	if err != nil {
+		t.Fatalf("resolveDownloadDestination: %v", err)
+	}
+	if !renamed {
+		t.Fatal("existing target should be renamed")
+	}
+	if want := filepath.Join(root, "DbOpsStudio (2).exe"); got != want {
+		t.Fatalf("destination = %q, want %q", got, want)
+	}
+}
+
+func TestResolveDownloadDestinationAvoidsExistingDirectory(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	got, renamed, err := resolveDownloadDestination(root, "logs")
+	if err != nil {
+		t.Fatalf("resolveDownloadDestination: %v", err)
+	}
+	if !renamed {
+		t.Fatal("existing directory should be renamed")
+	}
+	if want := filepath.Join(root, "logs (1)"); got != want {
+		t.Fatalf("destination = %q, want %q", got, want)
+	}
+}
+
+func TestDownloadNameWithSuffixKeepsExtension(t *testing.T) {
+	if got := downloadNameWithSuffix("archive.tar.gz", 2); got != "archive.tar (2).gz" {
+		t.Fatalf("downloadNameWithSuffix = %q", got)
+	}
+	if got := downloadNameWithSuffix(".bashrc", 1); got != ".bashrc (1)" {
+		t.Fatalf("downloadNameWithSuffix hidden file = %q", got)
+	}
+}
+
+func TestCopyAwareHonorsCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	reader := strings.NewReader("should not be read")
+	var dst strings.Builder
+	err := copyAware(ctx, &dst, reader)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("copyAware returned %v, want context.Canceled", err)
+	}
+	if dst.Len() != 0 {
+		t.Fatalf("copyAware wrote %d bytes after cancellation", dst.Len())
+	}
+}
+
+func TestProgressWriterReportsPartialAndFinalBytes(t *testing.T) {
+	var dst strings.Builder
+	var progress []string
+	pw := &progressWriter{
+		w:     &dst,
+		total: 5,
+		fn:    func(done, total int64) { progress = append(progress, formatProgress(done, total)) },
+	}
+	if _, err := io.WriteString(pw, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if dst.String() != "hello" {
+		t.Fatalf("writer output = %q, want hello", dst.String())
+	}
+	if len(progress) != 1 || progress[0] != "5/5" {
+		t.Fatalf("progress = %v, want [5/5]", progress)
+	}
+}
+
+func TestSFTPResultQueueKeepsNewestResult(t *testing.T) {
+	v := &View{listCh: make(chan sftpListResult, 1)}
+	v.enqueueSFTPResult(sftpListResult{seq: 1, dir: "/old"})
+	v.enqueueSFTPResult(sftpListResult{seq: 2, dir: "/new"})
+
+	got := <-v.listCh
+	if got.seq != 2 || got.dir != "/new" {
+		t.Fatalf("queued result = %#v, want newest result", got)
+	}
+}
+
+func TestSFTPResultQueueDoesNotLetOldResultReplaceNewer(t *testing.T) {
+	v := &View{listCh: make(chan sftpListResult, 1)}
+	v.enqueueSFTPResult(sftpListResult{seq: 10, dir: "/new"})
+	v.enqueueSFTPResult(sftpListResult{seq: 3, dir: "/old"})
+
+	got := <-v.listCh
+	if got.seq != 10 || got.dir != "/new" {
+		t.Fatalf("queued result = %#v, want newer result to remain", got)
+	}
+}
+
+func TestXferQueuePreservesFinalMessage(t *testing.T) {
+	v := &View{xferCh: make(chan xferTickMsg, 1)}
+	v.enqueueXferTick(xferTickMsg{id: 7, done: 1, total: 10})
+	v.enqueueXferTick(xferTickMsg{id: 7, done: 9, total: 10})
+	v.enqueueXferTick(xferTickMsg{id: 7, final: true})
+
+	got := <-v.xferCh
+	if got.id != 7 || !got.final {
+		t.Fatalf("queued transfer message = %#v, want final message", got)
+	}
+}
+
+func TestXferQueueIgnoresLateOlderTransfer(t *testing.T) {
+	v := &View{xferCh: make(chan xferTickMsg, 1)}
+	v.enqueueXferTick(xferTickMsg{id: 8, final: true})
+	v.enqueueXferTick(xferTickMsg{id: 7, done: 10, total: 10})
+
+	got := <-v.xferCh
+	if got.id != 8 || !got.final {
+		t.Fatalf("queued transfer message = %#v, want newer final message", got)
+	}
+}
+
+func formatProgress(done, total int64) string {
+	return fmt.Sprintf("%d/%d", done, total)
+}
