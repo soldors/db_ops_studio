@@ -1,6 +1,7 @@
 package ssh_terminal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -86,9 +87,7 @@ type Engine struct {
 	rows    int
 	started bool
 
-	stopCh    chan struct{}
-	doneCh    chan struct{}
-	closeOnce sync.Once
+	active *engineRun
 
 	// OnOutput 输出回调（PTY 原始字节，含转义序列）。
 	OnOutput func([]byte)
@@ -96,13 +95,17 @@ type Engine struct {
 	OnState func(state ConnState, detail string)
 }
 
+type engineRun struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
 // NewEngine 创建引擎。Start 之前处于 Idle。
 func NewEngine(cfg EngineConfig) *Engine {
 	return &Engine{
-		cfg:    cfg,
-		state:  StateIdle,
-		stopCh: make(chan struct{}),
-		doneCh: make(chan struct{}),
+		cfg:   cfg,
+		state: StateIdle,
 	}
 }
 
@@ -127,9 +130,13 @@ func (e *Engine) Client() *ssh.Client {
 // cols/rows 是初始终端尺寸；连接成功后进入 Connected。
 func (e *Engine) Start(cols, rows int) error {
 	e.mu.Lock()
-	if e.started {
-		e.mu.Unlock()
-		return errors.New("SSH 会话已在进行中")
+	if e.active != nil {
+		select {
+		case <-e.active.done:
+		default:
+			e.mu.Unlock()
+			return errors.New("SSH 会话已在进行中")
+		}
 	}
 	if e.cfg.Host == "" || e.cfg.User == "" {
 		e.mu.Unlock()
@@ -143,22 +150,36 @@ func (e *Engine) Start(cols, rows int) error {
 	}
 	e.started = true
 	e.cols, e.rows = cols, rows
-	e.stopCh = make(chan struct{})
-	e.doneCh = make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &engineRun{ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	e.active = r
 	e.setStateLocked(StateConnecting, "正在连接 "+e.cfg.Addr())
 	e.mu.Unlock()
 
-	go e.run()
+	go e.run(r, cols, rows)
 	return nil
 }
 
 // run 是连接主流程（独立 goroutine），失败统一走 markClosed。
-func (e *Engine) run() {
-	defer close(e.doneCh)
+func (e *Engine) run(r *engineRun, cols, rows int) {
+	defer close(r.done)
+	defer r.cancel()
 
 	addr := e.cfg.Addr()
-	conn, err := net.DialTimeout("tcp", addr, dialTimeout)
+	conn, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(r.ctx, "tcp", addr)
 	if err == nil {
+		defer conn.Close()
+		// Cancellation must also interrupt SSH handshake and PTY requests.
+		cancelDone := make(chan struct{})
+		go func() {
+			select {
+			case <-r.ctx.Done():
+				_ = conn.Close()
+			case <-cancelDone:
+			}
+		}()
+		defer close(cancelDone)
+		_ = conn.SetDeadline(time.Now().Add(dialTimeout))
 		cConf := &ssh.ClientConfig{
 			User:            e.cfg.User,
 			Auth:            []ssh.AuthMethod{ssh.Password(e.cfg.Password)},
@@ -183,7 +204,7 @@ func (e *Engine) run() {
 			if err2 != nil {
 				err = fmt.Errorf("打开会话失败: %w", err2)
 				client.Close()
-			} else if err3 := sess.RequestPty("xterm-256color", e.rows, e.cols, ssh.TerminalModes{ssh.ECHO: 1}); err3 != nil {
+			} else if err3 := sess.RequestPty("xterm-256color", rows, cols, ssh.TerminalModes{ssh.ECHO: 1}); err3 != nil {
 				err = fmt.Errorf("申请 PTY 失败: %w", err3)
 				sess.Close()
 				client.Close()
@@ -193,24 +214,36 @@ func (e *Engine) run() {
 				client.Close()
 			} else {
 				e.mu.Lock()
+				if e.active != r || r.ctx.Err() != nil {
+					e.mu.Unlock()
+					_ = sess.Close()
+					_ = client.Close()
+					return
+				}
 				e.client = client
 				e.session = sess
 				e.stdin = stdin
 				e.state = StateConnected
 				detail := "已连接 " + e.cfg.DisplayTarget()
 				onState := e.OnState
-				stopCh := e.stopCh
 				e.mu.Unlock()
+				_ = conn.SetDeadline(time.Time{})
 
 				if onState != nil {
 					onState(StateConnected, detail)
 				}
 
-				go e.readLoop(stdout, "stdout")
-				go e.readLoop(stderr, "stderr")
-				go e.keepaliveLoop(stopCh)
-				go e.awaitClose(stopCh, client, sess, stdin)
-
+				var workers sync.WaitGroup
+				workers.Add(3)
+				go func() { defer workers.Done(); e.readLoop(r, stdout, "stdout") }()
+				go func() { defer workers.Done(); e.readLoop(r, stderr, "stderr") }()
+				go func() { defer workers.Done(); e.keepaliveLoop(r, client) }()
+				<-r.ctx.Done()
+				_ = stdin.Close()
+				_ = sess.Close()
+				_ = client.Close()
+				_ = conn.Close()
+				workers.Wait()
 				return
 			}
 		} else {
@@ -218,11 +251,13 @@ func (e *Engine) run() {
 			err = fmt.Errorf("SSH 握手失败: %w", err)
 		}
 	}
-	e.markClosed(err.Error())
+	if err != nil {
+		e.markClosed(r, err.Error())
+	}
 }
 
 // readLoop 把一路输出泵给 OnOutput；EOF/错误时结束连接。
-func (e *Engine) readLoop(r io.Reader, tag string) {
+func (e *Engine) readLoop(run *engineRun, r io.Reader, tag string) {
 	buf := make([]byte, readBufSize)
 	for {
 		n, err := r.Read(buf)
@@ -233,15 +268,15 @@ func (e *Engine) readLoop(r io.Reader, tag string) {
 			onOutput := e.OnOutput
 			state := e.state
 			e.mu.Unlock()
-			if onOutput != nil && state == StateConnected {
+			if onOutput != nil && state == StateConnected && run.ctx.Err() == nil {
 				onOutput(out)
 			}
 		}
 		if err != nil {
 			if err != io.EOF && e.State() == StateConnected {
-				e.markClosed(tag + " 读取中断: " + err.Error())
+				e.markClosed(run, tag+" 读取中断: "+err.Error())
 			} else if e.State() == StateConnected {
-				e.markClosed("远程主机关闭了会话")
+				e.markClosed(run, "远程主机关闭了会话")
 			}
 			return
 		}
@@ -249,38 +284,20 @@ func (e *Engine) readLoop(r io.Reader, tag string) {
 }
 
 // keepaliveLoop 周期探测链路存活。
-func (e *Engine) keepaliveLoop(stopCh chan struct{}) {
+func (e *Engine) keepaliveLoop(run *engineRun, client *ssh.Client) {
 	ticker := time.NewTicker(keepalivePeriod)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-stopCh:
+		case <-run.ctx.Done():
 			return
 		case <-ticker.C:
-			client := e.Client()
-			if client == nil {
-				return
-			}
 			_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
 			if err != nil && e.State() == StateConnected {
-				e.markClosed("连接超时: " + err.Error())
+				e.markClosed(run, "连接超时: "+err.Error())
 				return
 			}
 		}
-	}
-}
-
-// awaitClose 阻塞等待主动停止信号并清理资源。
-func (e *Engine) awaitClose(stopCh chan struct{}, client *ssh.Client, sess *ssh.Session, stdin io.WriteCloser) {
-	<-stopCh
-	if stdin != nil {
-		_ = stdin.Close()
-	}
-	if sess != nil {
-		_ = sess.Close()
-	}
-	if client != nil {
-		_ = client.Close()
 	}
 }
 
@@ -313,10 +330,8 @@ func (e *Engine) Resize(cols, rows int) error {
 
 // Stop 用户主动断开。幂等。
 func (e *Engine) Stop() {
-	e.closeOnce.Do(func() {
-		close(e.stopCh)
-	})
 	e.mu.Lock()
+	run := e.active
 	wasStarted := e.started
 	e.started = false
 	e.client = nil
@@ -324,19 +339,26 @@ func (e *Engine) Stop() {
 	e.stdin = nil
 	e.state = StateIdle
 	e.mu.Unlock()
-	if wasStarted {
+	if run != nil {
+		run.cancel()
 		// 等待 run 结束避免资源竞争泄漏。
 		select {
-		case <-e.doneCh:
+		case <-run.done:
 		case <-time.After(2 * time.Second):
 		}
-		e.notifyState(StateIdle, "已断开 "+e.cfg.DisplayTarget())
+		if wasStarted {
+			e.notifyState(StateIdle, "已断开 "+e.cfg.DisplayTarget())
+		}
 	}
 }
 
 // markClosed 连接异常终止的统一出口。
-func (e *Engine) markClosed(reason string) {
+func (e *Engine) markClosed(run *engineRun, reason string) {
 	e.mu.Lock()
+	if e.active != run || run.ctx.Err() != nil {
+		e.mu.Unlock()
+		return
+	}
 	notify := e.state == StateConnected || e.state == StateConnecting
 	e.state = StateClosed
 	e.started = false
@@ -344,7 +366,7 @@ func (e *Engine) markClosed(reason string) {
 	e.session = nil
 	e.stdin = nil
 	e.mu.Unlock()
-	e.closeOnce.Do(func() { close(e.stopCh) })
+	run.cancel()
 	if notify {
 		e.notifyState(StateClosed, reason)
 	}

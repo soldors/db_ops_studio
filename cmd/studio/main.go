@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/app"
@@ -28,6 +31,26 @@ func init() {
 }
 
 var startupLog *log.Logger
+
+type redrawCoalescer struct {
+	pending atomic.Bool
+	wake    func()
+}
+
+func (c *redrawCoalescer) Request() {
+	if c == nil || c.wake == nil {
+		return
+	}
+	if c.pending.CompareAndSwap(false, true) {
+		c.wake()
+	}
+}
+
+func (c *redrawCoalescer) Consume() {
+	if c != nil {
+		c.pending.Store(false)
+	}
+}
 
 func initStartupLog() {
 	paths := []string{filepath.Join(os.TempDir(), "DBOpsStudio2026", "startup.log")}
@@ -73,12 +96,11 @@ func main() {
 			startupf("main.panic value=%v", recovered)
 		}
 	}()
-	// Gio 窗口必须在 app.Main 事件循环内创建。
-	// Windows 上 Gio 自动启用 Direct3D 11 硬件加速管线。
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				startupf("window.goroutine.panic value=%v", recovered)
+				startupf("window.goroutine.panic value=%v stack=%s", recovered, debug.Stack())
+				os.Exit(1)
 			}
 		}()
 		startupf("window.goroutine.begin")
@@ -101,12 +123,10 @@ func main() {
 		if err := run(w); err != nil {
 			startupf("run.error error=%q", err.Error())
 			log.Print(err)
-			// app.Main blocks on Windows. If the window loop exits with an
-			// error, terminate the process instead of leaving the GUI host
-			// goroutine behind indefinitely.
 			os.Exit(1)
 		}
 		startupf("run.done")
+		// Gio's Windows osMain blocks forever. Cleanup runs inside run before exit.
 		os.Exit(0)
 	}()
 	startupf("app.main.enter")
@@ -117,8 +137,16 @@ func main() {
 func run(w *app.Window) error {
 	startupf("run.begin")
 	shell := applayout.NewShell()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shell.Shutdown(ctx); err != nil {
+			startupf("shutdown.error error=%q", err.Error())
+		}
+	}()
 	startupf("shell.ready")
-	shell.SetInvalidate(w.Invalidate)
+	redraw := &redrawCoalescer{wake: w.Invalidate}
+	shell.SetInvalidate(redraw.Request)
 	shell.OnWindowAction = func(kind string) {
 		switch kind {
 		case "min":
@@ -140,6 +168,9 @@ func run(w *app.Window) error {
 	for {
 		switch e := w.Event().(type) {
 		case app.FrameEvent:
+			// Clear before draining state so a concurrent post always wakes a
+			// subsequent frame; clearing after submission could lose that wakeup.
+			redraw.Consume()
 			// Gio requires system font discovery after the window/app backend has
 			// been initialized. Creating the shaper before the first window event
 			// produces fallback glyphs with advance but no drawable outlines.
@@ -161,7 +192,7 @@ func run(w *app.Window) error {
 			startupf("frame.submit.done elapsed_ms=%d total_ms=%d", time.Since(frameSubmitStarted).Milliseconds(), time.Since(frameStarted).Milliseconds())
 		case app.ConfigEvent:
 			shell.SetMaximized(e.Config.Mode == app.Maximized)
-			w.Invalidate()
+			redraw.Request()
 		case app.DestroyEvent:
 			startupf("destroy error=%v", e.Err)
 			return e.Err

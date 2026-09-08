@@ -22,6 +22,7 @@ import (
 	"gioui.org/widget/material"
 
 	"db_ops_studio/internal/config"
+	"db_ops_studio/internal/diagnostics"
 	"db_ops_studio/internal/ui/components"
 	"db_ops_studio/internal/ui/icons"
 	"db_ops_studio/internal/ui/theme"
@@ -145,6 +146,7 @@ type View struct {
 
 	// ---- SSH 引擎与状态 ----
 	engine      *Engine
+	engineMu    sync.RWMutex
 	phase       connPhaseView
 	stateDetail string
 	stateCh     chan engineMsg
@@ -202,9 +204,16 @@ type View struct {
 	listQueueMu      sync.Mutex
 	listSeq          int
 	sftpList         widget.List
-	rowClicks        []widget.Clickable
+	rowClicks        map[string]*widget.Clickable
 	selectedSFTP     sftpEntryUI
 	hasSFTPSelection bool
+
+	// sftpTogglePending records the next large-view transition for the
+	// dedicated SSH diagnostic log. It is intentionally one-shot so normal
+	// frames do not write to disk.
+	sftpToggleSeq     uint64
+	sftpToggleAt      time.Time
+	sftpTogglePending bool
 
 	sftpUpBtn              *components.IconButton
 	sftpRefreshBtn         *components.IconButton
@@ -268,6 +277,7 @@ func NewView() *View {
 		terminalFont:       settings.EffectiveSSHTerminalFont(),
 		terminalFontSize:   unit.Sp(settings.EffectiveSSHTerminalFontSize()),
 		terminalBackground: settings.EffectiveSSHTerminalBackground(),
+		rowClicks:          make(map[string]*widget.Clickable),
 		nowFn:              time.Now,
 	}
 	v.Host.Width = unit.Dp(240)
@@ -304,7 +314,7 @@ func NewView() *View {
 		{label: "内存快照", cmd: "top -b -n 1 | head -24"},
 	}
 
-	v.SFTP.OnClick = func() { v.sftpOpen = !v.sftpOpen }
+	v.SFTP.OnClick = func() { v.toggleSFTPOpen() }
 	v.Scripts.OnClick = func() { v.showScripts = !v.showScripts }
 	v.NodeChip.OnClose = func() { v.disconnect("已主动断开") }
 
@@ -325,7 +335,7 @@ func NewView() *View {
 	v.sftpRefreshBtn.OnClick = func() { v.requestList(v.sftpDir) }
 	v.sftpExpandBtn = components.NewIconButton(icons.IconExpand, "展开大视图")
 	v.sftpExpandBtn.Ghost = true
-	v.sftpExpandBtn.OnClick = func() { v.sftpMax = !v.sftpMax }
+	v.sftpExpandBtn.OnClick = v.toggleSFTPMax
 	v.sftpBrowseFileBtn = components.NewIconButton(icons.IconFile, "选择本地文件")
 	v.sftpBrowseFileBtn.Ghost = true
 	v.sftpBrowseFileBtn.OnClick = func() { v.openLocalPathPicker(localPickerFile) }
@@ -364,6 +374,60 @@ func NewView() *View {
 
 // SetInvalidate 注入整窗重绘回调。
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
+
+func (v *View) Shutdown(ctx context.Context) error {
+	v.engineMu.Lock()
+	e := v.engine
+	v.engine = nil
+	v.engineMu.Unlock()
+	if v.transfer.cancel != nil {
+		v.transfer.cancel()
+	}
+	if v.sftpClient != nil {
+		_ = v.sftpClient.Close()
+		v.sftpClient = nil
+	}
+	if e != nil {
+		e.Stop()
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return nil
+	}
+}
+
+// toggleSFTPOpen only changes the view state. Directory contents are kept
+// intact so opening the drawer never waits for a remote request.
+func (v *View) toggleSFTPOpen() {
+	v.sftpOpen = !v.sftpOpen
+	v.invalidateFrame()
+}
+
+// toggleSFTPMax switches between the side drawer and the full-workspace view.
+// The transition is deliberately O(1): no SFTP request, sorting, or terminal
+// operation is allowed in the click callback.
+func (v *View) toggleSFTPMax() {
+	if !v.sftpOpen {
+		return
+	}
+	from := v.sftpMax
+	v.sftpMax = !from
+	v.sftpToggleSeq++
+	v.sftpToggleAt = time.Now()
+	v.sftpTogglePending = true
+	diagnostics.SSHf("sftp.view.toggle.begin seq=%d from_max=%t to_max=%t entries=%d", v.sftpToggleSeq, from, v.sftpMax, len(v.sftpEntries))
+	v.invalidateFrame()
+}
+
+func (v *View) finishSFTPToggleTrace() {
+	if !v.sftpTogglePending {
+		return
+	}
+	v.sftpTogglePending = false
+	diagnostics.SSHf("sftp.view.toggle.done seq=%d max=%t elapsed_us=%d entries=%d list_first=%d list_offset=%d list_count=%d terminal=%dx%d", v.sftpToggleSeq, v.sftpMax, time.Since(v.sftpToggleAt).Microseconds(), len(v.sftpEntries), v.sftpList.Position.First, v.sftpList.Position.Offset, v.sftpList.Position.Count, v.termCols, v.termRows)
+}
 
 // SetDownloadPath 应用全局 SSH 设置中的下载目录。
 // 已经手动填写了共享路径输入框时保留用户输入，避免设置页的保存动作
@@ -532,19 +596,36 @@ func (v *View) connectCurrent(force bool) {
 		User:     prof.User,
 		Password: prof.Password,
 	})
-	e.OnOutput = v.onEngineOutput
+	e.OnOutput = func(b []byte) {
+		v.engineMu.RLock()
+		current := v.engine == e
+		v.engineMu.RUnlock()
+		if current {
+			v.onEngineOutput(b)
+		}
+	}
 	e.OnState = func(s ConnState, detail string) {
+		v.engineMu.RLock()
+		current := v.engine == e
+		v.engineMu.RUnlock()
+		if !current {
+			return
+		}
 		select {
 		case v.stateCh <- engineMsg{state: s, detail: detail}:
 		default:
 		}
 	}
+	v.engineMu.Lock()
 	v.engine = e
+	v.engineMu.Unlock()
 	if err := e.Start(v.termCols, v.termRows); err != nil {
 		v.phase = phaseIdle
 		v.stateDetail = err.Error()
 		v.setTransient(err.Error())
+		v.engineMu.Lock()
 		v.engine = nil
+		v.engineMu.Unlock()
 		v.invalidateFrame()
 		return
 	}
@@ -585,9 +666,12 @@ func (v *View) teardownEngine() {
 	v.rowClicks = nil
 	v.sftpList.Position = gio.Position{}
 	v.sftpList.ScrollToEnd = false
-	if v.engine != nil {
-		v.engine.Stop()
-		v.engine = nil
+	v.engineMu.Lock()
+	e := v.engine
+	v.engine = nil
+	v.engineMu.Unlock()
+	if e != nil {
+		e.Stop()
 	}
 	v.selActive = false
 	v.selDragging = false
@@ -613,9 +697,9 @@ func (v *View) onEngineOutput(b []byte) {
 
 // respondToRemote 转发 CPR 等查询应答到 PTY stdin。
 func (v *View) respondToRemote(s string) {
-	v.outputMu.Lock()
+	v.engineMu.RLock()
 	e := v.engine
-	v.outputMu.Unlock()
+	v.engineMu.RUnlock()
 	if e != nil && e.State() == StateConnected {
 		_ = e.Write([]byte(s))
 	}
@@ -674,6 +758,7 @@ func (v *View) sendLine(cmd string) {
 // ---------- Layout 主流程 ----------
 
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	defer v.finishSFTPToggleTrace()
 	v.syncProfiles()
 	v.drainEngineState()
 	v.drainSFTPResults()
@@ -1033,13 +1118,14 @@ func (v *View) maxScrollOffset() int {
 // renderScreen 绘制可见屏幕、选区高亮与光标。调用方无需持锁。
 func (v *View) renderScreen(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.outputMu.Lock()
-	defer v.outputMu.Unlock()
-
 	offset := clampInt(v.scrollOffset, 0, v.maxScrollOffset())
 	v.scrollOffset = offset
 	linePitch := maxInt(v.lineH, 6)
 	count := gtx.Constraints.Max.Y / linePitch
 	rows := v.grid.VisibleRows(offset, count)
+	cursorVisible := v.phase == phaseConnected && v.grid.CursorVisible() && offset == 0
+	cursorX, cursorY := v.grid.CursorX(), v.grid.CursorY()
+	v.outputMu.Unlock()
 
 	if v.selActive {
 		v.paintSelectionRects(gtx, count)
@@ -1049,7 +1135,7 @@ func (v *View) renderScreen(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// Draw the cursor after the rows while the operation origin is still the
 	// terminal viewport origin. It must not be a synthetic Flex child because
 	// that child would start at the bottom of the row list.
-	v.drawCursor(gtx, linePitch)
+	v.drawCursor(gtx, linePitch, cursorVisible, cursorX, cursorY)
 	return dims
 }
 
@@ -1112,6 +1198,9 @@ func (v *View) requestList(dir string) {
 		ctx, cancel := context.WithTimeout(context.Background(), listTimeout)
 		defer cancel()
 		ents, err := se.List(ctx, dir)
+		if err == nil {
+			sortSFTPEntries(ents)
+		}
 		res := sftpListResult{seq: seq, dir: dir, ents: ents}
 		if err != nil {
 			res.err = err.Error()
@@ -1165,18 +1254,24 @@ func (v *View) drainSFTPResults() {
 			for _, en := range res.ents {
 				ents = append(ents, sftpEntryUI{entry: en, path: joinRemote(res.dir, en.Name)})
 			}
-			sort.SliceStable(ents, func(i, j int) bool {
-				a, b := ents[i].entry, ents[j].entry
-				if a.IsDir != b.IsDir {
-					return a.IsDir
-				}
-				return strings.ToLower(a.Name) < strings.ToLower(b.Name)
-			})
 			v.sftpEntries = ents
 		default:
 			return
 		}
 	}
+}
+
+// sortSFTPEntries keeps directory sorting off the Gio frame loop. Large
+// remote directories should not make the first visible frame wait for
+// O(n log n) work.
+func sortSFTPEntries(ents []FileEntry) {
+	sort.SliceStable(ents, func(i, j int) bool {
+		a, b := ents[i], ents[j]
+		if a.IsDir != b.IsDir {
+			return a.IsDir
+		}
+		return strings.ToLower(a.Name) < strings.ToLower(b.Name)
+	})
 }
 
 func (v *View) openSFTPActionDialog(kind sftpActionKind) {
@@ -1851,9 +1946,6 @@ func (v *View) sftpFileList(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		})
 	}
 	n := len(v.sftpEntries) + 1 // 首行为 ..
-	for len(v.rowClicks) < n {
-		v.rowClicks = append(v.rowClicks, widget.Clickable{})
-	}
 	listStyle := material.List(th.Theme, &v.sftpList)
 	listStyle.AnchorStrategy = material.Overlay
 	listStyle.Track.Color = theme.ColorSurfaceContainerHigh
@@ -1868,7 +1960,7 @@ func (v *View) sftpFileList(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			ui = v.sftpEntries[i-1]
 		}
 
-		click := &v.rowClicks[i]
+		click := v.sftpRowClickable(ui.path)
 		for {
 			event, ok := click.Update(gtx)
 			if !ok {
@@ -1940,6 +2032,21 @@ func (v *View) sftpFileList(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			})
 		})
 	})
+}
+
+// sftpRowClickable lazily allocates interaction state for rows that have
+// actually entered the viewport. A directory with thousands of entries now
+// creates only the visible row states instead of one Clickable per entry.
+func (v *View) sftpRowClickable(path string) *widget.Clickable {
+	if v.rowClicks == nil {
+		v.rowClicks = make(map[string]*widget.Clickable)
+	}
+	if click := v.rowClicks[path]; click != nil {
+		return click
+	}
+	click := &widget.Clickable{}
+	v.rowClicks[path] = click
+	return click
 }
 
 func (v *View) sftpTransferStrip(gtx gio.Context, th *theme.Theme) gio.Dimensions {

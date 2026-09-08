@@ -300,6 +300,73 @@ func TestSFTPResultQueueDoesNotLetOldResultReplaceNewer(t *testing.T) {
 	}
 }
 
+func TestSFTPMaxToggleInvalidatesWithoutRefreshing(t *testing.T) {
+	v := NewView()
+	v.sftpOpen = true
+	v.sftpEntries = []sftpEntryUI{{entry: FileEntry{Name: "report.txt"}, path: "/report.txt"}}
+	v.listSeq = 7
+	invalidations := 0
+	v.SetInvalidate(func() { invalidations++ })
+
+	v.toggleSFTPMax()
+
+	if !v.sftpMax {
+		t.Fatal("large view was not enabled")
+	}
+	if v.listSeq != 7 {
+		t.Fatalf("large-view toggle changed list sequence to %d", v.listSeq)
+	}
+	if invalidations != 1 {
+		t.Fatalf("invalidations=%d, want 1", invalidations)
+	}
+
+	v.toggleSFTPMax()
+	if v.sftpMax {
+		t.Fatal("large view was not disabled")
+	}
+	if v.listSeq != 7 {
+		t.Fatalf("second large-view toggle changed list sequence to %d", v.listSeq)
+	}
+	if invalidations != 2 {
+		t.Fatalf("invalidations after second toggle=%d, want 2", invalidations)
+	}
+}
+
+func TestSFTPRowClickableIsLazilyAllocatedByPath(t *testing.T) {
+	v := NewView()
+	if got := len(v.rowClicks); got != 0 {
+		t.Fatalf("initial row click states=%d, want 0", got)
+	}
+
+	first := v.sftpRowClickable("/first")
+	second := v.sftpRowClickable("/second")
+	if first == second {
+		t.Fatal("different SFTP paths share one clickable state")
+	}
+	if got := len(v.rowClicks); got != 2 {
+		t.Fatalf("row click states=%d, want 2", got)
+	}
+	if got := v.sftpRowClickable("/first"); got != first {
+		t.Fatal("row clickable state was not reused for the same path")
+	}
+}
+
+func TestSortSFTPEntriesDirectoriesFirst(t *testing.T) {
+	entries := []FileEntry{
+		{Name: "z.txt"},
+		{Name: "beta", IsDir: true},
+		{Name: "Alpha", IsDir: true},
+		{Name: "a.txt"},
+	}
+	sortSFTPEntries(entries)
+	want := []string{"Alpha", "beta", "a.txt", "z.txt"}
+	for i, name := range want {
+		if entries[i].Name != name {
+			t.Fatalf("sorted entry %d=%q, want %q", i, entries[i].Name, name)
+		}
+	}
+}
+
 func TestXferQueuePreservesFinalMessage(t *testing.T) {
 	v := &View{xferCh: make(chan xferTickMsg, 1)}
 	v.enqueueXferTick(xferTickMsg{id: 7, done: 1, total: 10})

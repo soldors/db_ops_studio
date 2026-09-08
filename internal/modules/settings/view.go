@@ -243,6 +243,17 @@ func NewView() *View {
 // SetInvalidate 供 Shell 注入整窗重绘回调（主题切换后立即刷新）。
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
 
+func (v *View) ConfirmOnExit() bool { return v.confirmOnExit.Value }
+
+func (v *View) Shutdown(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return nil
+	}
+}
+
 // SetSSHDownloadPathChanged 在全局设置中的下载路径变化后通知 SSH 视图，
 // 让同一进程内已经打开的 SFTP 抽屉也能使用新目录。
 func (v *View) SetSSHDownloadPathChanged(fn func(string)) {

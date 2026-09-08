@@ -184,7 +184,7 @@ func (v *View) startSchemaRenameJob(node *SchemaNode, newName string, profile *c
 	oldPath := v.schemaRenamePath
 	oldNodeName := node.Name
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(v.lifecycleContext(), 20*time.Second)
 		defer cancel()
 		err := action(ctx)
 		v.enqueueLoadResult(func() {
@@ -225,7 +225,7 @@ func (v *View) startSchemaDDLExport(node *SchemaNode) {
 	v.schemaDDLRunning = true
 	v.setStatus("正在生成 " + node.Name + " 建表语句...")
 	go func(node *SchemaNode, profile *config.ConnectionProfile, databaseName, driver, dsn string) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(v.lifecycleContext(), 20*time.Second)
 		defer cancel()
 		ddl, err := v.generateTableDDL(ctx, node, profile, databaseName, driver, dsn)
 		v.enqueueLoadResult(func() {
@@ -263,7 +263,7 @@ func (v *View) startSchemaSourceView(node *SchemaNode) {
 	v.schemaSourceRunning = true
 	v.setStatus("正在读取 " + node.Name + " 源码...")
 	go func(node *SchemaNode, profile *config.ConnectionProfile, databaseName, driver, dsn string) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(v.lifecycleContext(), 20*time.Second)
 		defer cancel()
 		source, err := v.loadSchemaSource(ctx, node, profile, databaseName, driver, dsn)
 		v.enqueueLoadResult(func() {

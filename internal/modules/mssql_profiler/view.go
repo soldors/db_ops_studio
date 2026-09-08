@@ -93,6 +93,7 @@ type View struct {
 	logVisibleRows int
 	logSelectedSeq int64
 	logGridKey     string
+	rowsDirty      bool
 }
 
 // StatusText 底部状态栏实时状态（捕获/暂停/停止与绑定资产）。
@@ -127,6 +128,7 @@ func NewView() *View {
 		AdvancedCancel: components.NewButton("取消", "", components.ButtonTonal),
 		selected:       -1,
 		status:         "就绪 | XEvents 会话未启动",
+		rowsDirty:      true,
 	}
 	v.HostInput.Editor.SetText(host)
 	// Stream tracking starts with automatic follow enabled. Rows are always
@@ -186,6 +188,7 @@ func NewView() *View {
 		// A new capture after clearing starts from the first row again.
 		v.Grid.ScrollTo(0)
 		v.status = "已清空"
+		v.rowsDirty = true
 	}
 	v.HostInput.OnSuffixClick = func() {
 		h, _ := os.Hostname()
@@ -225,6 +228,7 @@ func NewView() *View {
 			} else {
 				v.selectedSeq = 0
 			}
+			v.rowsDirty = true
 		}
 	}
 	return v
@@ -252,6 +256,16 @@ func traceColumns() []components.Column {
 }
 
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
+
+func (v *View) Shutdown(ctx context.Context) error {
+	v.stopCaptureContext(ctx)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return nil
+	}
+}
 
 func (v *View) filter() FilterState {
 	host := strings.TrimSpace(v.advancedHostname)
@@ -298,7 +312,9 @@ func (v *View) syncProfiles() {
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.syncProfiles()
 	v.drainPending()
-	v.refreshRows()
+	if v.rowsDirty || v.filterKey != fmt.Sprintf("%+v", v.filter()) || v.logSelectedSeq != v.selectedSeq {
+		v.refreshRows()
+	}
 	dims := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutToolbar(gtx, th) }),
 		gio.Rigid(gio.Spacer{Height: unit.Dp(7)}.Layout),
@@ -668,6 +684,9 @@ func (v *View) drainPending() {
 	if len(v.Events) > maxVisibleEvents {
 		v.Events = append([]TraceEvent(nil), v.Events[len(v.Events)-maxVisibleEvents:]...)
 	}
+	if len(pending) > 0 {
+		v.rowsDirty = true
+	}
 	if len(pending) > 0 && hadEvents {
 		if v.AutoScroll.Value {
 			// Once the initial batch has been shown from the top, follow later
@@ -711,6 +730,7 @@ func (v *View) refreshRows() {
 		v.rowToEvent = append(v.rowToEvent, i)
 	}
 	v.Grid.Rows = rows
+	v.rowsDirty = false
 	if v.logFilterKey != key || v.logEventRows != len(v.Events) || v.logVisibleRows != len(rows) || v.logSelectedSeq != v.selectedSeq {
 		diagnostics.MSSQLf("ui.rows_refresh events=%d visible=%d filter=%q selected_seq=%d selected_index=%d", len(v.Events), len(rows), key, v.selectedSeq, v.selected)
 		v.logFilterKey = key
@@ -759,8 +779,12 @@ func (v *View) startCapture() {
 }
 
 func (v *View) stopCapture() {
+	v.stopCaptureContext(context.Background())
+}
+
+func (v *View) stopCaptureContext(ctx context.Context) {
 	if v.engine != nil {
-		_ = v.engine.StopXEventSession(context.Background())
+		_ = v.engine.StopXEventSession(ctx)
 		v.engine = nil
 	}
 	v.Start.Label, v.Start.Icon = "捕获", icons.IconPlay

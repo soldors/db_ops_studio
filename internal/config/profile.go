@@ -37,7 +37,7 @@ var profileCache struct {
 func LoadProfiles() []ConnectionProfile {
 	profileCache.mu.RLock()
 	if profileCache.loaded {
-		out := profileCache.profiles
+		out := cloneProfiles(profileCache.profiles)
 		profileCache.mu.RUnlock()
 		return out
 	}
@@ -63,8 +63,21 @@ func LoadProfiles() []ConnectionProfile {
 func SetProfiles(profiles []ConnectionProfile) {
 	profileCache.mu.Lock()
 	defer profileCache.mu.Unlock()
-	profileCache.profiles = append([]ConnectionProfile(nil), profiles...)
+	profileCache.profiles = cloneProfiles(profiles)
 	profileCache.loaded = true
+}
+
+func cloneProfiles(profiles []ConnectionProfile) []ConnectionProfile {
+	out := append([]ConnectionProfile(nil), profiles...)
+	for i := range out {
+		if profiles[i].Options != nil {
+			out[i].Options = make(map[string]string, len(profiles[i].Options))
+			for key, value := range profiles[i].Options {
+				out[i].Options[key] = value
+			}
+		}
+	}
+	return out
 }
 
 // ProfilesByType 返回指定类型的 Profile 列表。

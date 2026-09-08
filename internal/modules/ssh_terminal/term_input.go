@@ -483,10 +483,9 @@ func (v *View) paintSelectionRects(gtx gio.Context, rowsCount int) {
 }
 
 // drawCursor 在网格逻辑光标处绘制细竖线光标（跟随底部时可见）。
-// 调用方必须已持有 v.outputMu。
-func (v *View) drawCursor(gtx gio.Context, linePitch int) gio.Dimensions {
-	show := v.phase == phaseConnected && v.grid.CursorVisible() && v.scrollOffset == 0
-	cx, cy := v.grid.CursorX(), v.grid.CursorY()
+// 光标状态由 renderScreen 在锁内快照后传入，避免文字布局期间长期持有
+// v.outputMu，保证终端持续输出时大视图切换仍能及时响应。
+func (v *View) drawCursor(gtx gio.Context, linePitch int, show bool, cx, cy int) gio.Dimensions {
 	if !show {
 		return gio.Dimensions{}
 	}

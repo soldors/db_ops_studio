@@ -668,20 +668,51 @@ func (g *TerminalGrid) Resize(cols, rows int) {
 }
 
 func (g *TerminalGrid) resizeLines(lines [][]Cell, cols, rows int) [][]Cell {
-	out := make([][]Cell, rows)
-	blank := make([]Cell, cols)
-	for i := range blank {
-		blank[i] = Cell{Rune: ' ', Fg: g.fg, Bg: g.bg}
+	oldRows := len(lines)
+	var out [][]Cell
+	if cap(lines) >= rows {
+		out = lines[:rows]
+		// Drop references to rows removed by a shrink so a later frame does not
+		// retain the old terminal surface unnecessarily.
+		for i := rows; i < oldRows; i++ {
+			lines[i] = nil
+		}
+		for i := oldRows; i < rows; i++ {
+			out[i] = nil
+		}
+	} else {
+		out = make([][]Cell, rows)
+		copy(out, lines)
 	}
+
 	for y := 0; y < rows; y++ {
-		row := make([]Cell, cols)
-		copy(row, blank)
-		if y < len(lines) {
-			copy(row, lines[y][:minInt(len(lines[y]), cols)])
+		if y >= oldRows || out[y] == nil {
+			out[y] = g.blankLineForSize(cols)
+			continue
+		}
+		row := out[y]
+		oldLen := len(row)
+		if cap(row) < cols {
+			fresh := make([]Cell, cols)
+			copy(fresh, row)
+			row = fresh
+		} else {
+			row = row[:cols]
+		}
+		for x := oldLen; x < cols; x++ {
+			row[x] = g.blankCell()
 		}
 		out[y] = row
 	}
 	return out
+}
+
+func (g *TerminalGrid) blankLineForSize(cols int) []Cell {
+	line := make([]Cell, cols)
+	for i := range line {
+		line[i] = g.blankCell()
+	}
+	return line
 }
 
 // TotalRows 返回「回滚缓冲 + 当前屏」总行数（备用屏无回滚概念）。

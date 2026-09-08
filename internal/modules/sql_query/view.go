@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	mysqlDriver "github.com/go-sql-driver/mysql"
@@ -191,6 +192,9 @@ type View struct {
 	completionCatalogs      map[string]*completionCatalog
 	aliasRequests           chan aliasParseRequest
 	aliasResults            chan aliasParseResult
+	ctx                     context.Context
+	cancel                  context.CancelFunc
+	closed                  atomic.Bool
 
 	schemaDBMu             sync.Mutex
 	schemaDBs              map[string]*sql.DB
@@ -260,6 +264,7 @@ func NewView() *View {
 		ExportFormat: components.NewSelectBox([]string{"CSV", "XLS", "XLSX"}, ""),
 		TabOverflow:  components.NewIconButton(icons.IconChevronDown, "显示所有查询标签"),
 	}
+	v.ctx, v.cancel = context.WithCancel(context.Background())
 	v.Instance.Highlight = true
 	v.QueryTab.Selected = true
 	v.ResultTab.Selected = true
@@ -361,10 +366,41 @@ func (v *View) SetInvalidate(fn func()) {
 }
 
 func (v *View) enqueueLoadResult(fn func()) {
-	v.loadResults <- fn
-	if v.invalidate != nil {
-		v.invalidate()
+	select {
+	case v.loadResults <- fn:
+		if v.invalidate != nil {
+			v.invalidate()
+		}
+	case <-v.lifecycleContext().Done():
 	}
+}
+
+func (v *View) lifecycleContext() context.Context {
+	if v.ctx != nil {
+		return v.ctx
+	}
+	return context.Background()
+}
+
+func (v *View) Shutdown(ctx context.Context) error {
+	if !v.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	if v.cancel != nil {
+		v.cancel()
+	}
+	if v.queryCancel != nil {
+		v.queryCancel()
+	}
+	v.schemaDBMu.Lock()
+	for key, db := range v.schemaDBs {
+		if db != nil {
+			_ = db.Close()
+		}
+		delete(v.schemaDBs, key)
+	}
+	v.schemaDBMu.Unlock()
+	return nil
 }
 
 func (v *View) clearStatus() {
@@ -572,7 +608,7 @@ func (v *View) runQuery() {
 		v.setStatus("连接信息错误: " + err.Error())
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(v.lifecycleContext())
 	v.queryCancel = cancel
 	v.queryRunning = true
 	page.Status = "查询执行中..."
@@ -899,7 +935,7 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 
 	go func() {
 		workerStarted := time.Now()
-		children, ok := v.loadNodeChildrenData(node, &profile)
+		children, ok := v.loadNodeChildrenData(v.lifecycleContext(), node, &profile)
 		diagnostics.Schemaf("expand.worker.done path=%q type=%s ok=%t children=%d elapsed_ms=%d", path, node.NodeType, ok, len(children), time.Since(workerStarted).Milliseconds())
 		v.enqueueLoadResult(func() {
 			if ok {
@@ -970,7 +1006,7 @@ func (v *View) maybeStartGlobalSchemaSearch() {
 				(node.NodeType == "database" || node.NodeType == "schema" ||
 					node.NodeType == "tables" || node.NodeType == "views" ||
 					node.NodeType == "functions" || node.NodeType == "procedures") {
-				children, ok := v.loadNodeChildrenData(node, profile)
+				children, ok := v.loadNodeChildrenData(v.lifecycleContext(), node, profile)
 				if !ok {
 					return
 				}
@@ -1052,7 +1088,7 @@ func (v *View) startCompletionColumnLoad(profile *config.ConnectionProfile, data
 	catalog.loading = true
 	profileCopy := *profile
 	go func() {
-		columns, err := v.loadCompletionColumns(&profileCopy, database)
+		columns, err := v.loadCompletionColumns(v.lifecycleContext(), &profileCopy, database)
 		v.enqueueLoadResult(func() {
 			catalog.loading = false
 			if err != nil {
@@ -1073,7 +1109,7 @@ func (v *View) startCompletionColumnLoad(profile *config.ConnectionProfile, data
 	}()
 }
 
-func (v *View) loadCompletionColumns(profile *config.ConnectionProfile, database string) (map[string][]string, error) {
+func (v *View) loadCompletionColumns(parent context.Context, profile *config.ConnectionProfile, database string) (map[string][]string, error) {
 	started := time.Now()
 	if profile == nil {
 		diagnostics.Schemaf("completion_metadata.skip reason=missing_profile")
@@ -1090,7 +1126,7 @@ func (v *View) loadCompletionColumns(profile *config.ConnectionProfile, database
 		diagnostics.Schemaf("completion_metadata.pool_error connection=%q database=%q error=%q elapsed_ms=%d", profile.Name, database, err.Error(), time.Since(started).Milliseconds())
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 
 	columns := make(map[string][]string)
@@ -1140,7 +1176,7 @@ ORDER BY TABLE_NAME, ORDINAL_POSITION`, database)
 	return columns, err
 }
 
-func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfile) ([]*SchemaNode, bool) {
+func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p *config.ConnectionProfile) ([]*SchemaNode, bool) {
 	started := time.Now()
 	if node == nil || p == nil {
 		diagnostics.Schemaf("metadata.skip reason=missing_node_or_profile")
@@ -1160,7 +1196,7 @@ func (v *View) loadNodeChildrenData(node *SchemaNode, p *config.ConnectionProfil
 		diagnostics.Schemaf("metadata.pool_error connection=%q type=%s error=%q elapsed_ms=%d", p.Name, p.Type, err.Error(), time.Since(started).Milliseconds())
 		return nil, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 
 	var children []*SchemaNode
@@ -1252,11 +1288,25 @@ func (v *View) drainLoadResults() {
 }
 
 func (v *View) runAliasParser() {
-	for request := range v.aliasRequests {
-		v.aliasResults <- aliasParseResult{
-			page:    request.page,
-			version: request.version,
-			aliases: parseSQLAliases(request.text),
+	ctx := v.lifecycleContext()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case request := <-v.aliasRequests:
+			result := aliasParseResult{
+				page:    request.page,
+				version: request.version,
+				aliases: parseSQLAliases(request.text),
+			}
+			select {
+			case v.aliasResults <- result:
+				if v.invalidate != nil {
+					v.invalidate()
+				}
+			case <-ctx.Done():
+				return
+			}
 		}
 	}
 }
@@ -1908,7 +1958,13 @@ func (v *View) exportResult() {
 		default:
 			err = exportResultCSV(path, page)
 		}
-		v.exportResults <- exportCompletion{page: target, path: path, err: err}
+		select {
+		case v.exportResults <- exportCompletion{page: target, path: path, err: err}:
+			if v.invalidate != nil {
+				v.invalidate()
+			}
+		case <-v.lifecycleContext().Done():
+		}
 	}(exportPage, targetPage, format, path)
 }
 

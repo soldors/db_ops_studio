@@ -253,6 +253,23 @@ func TestResizePreservesContent(t *testing.T) {
 	}
 }
 
+func TestResizeClearsCellsAddedAfterShrink(t *testing.T) {
+	g, p := newTestGrid(4, 2)
+	p.Feed([]byte("ABCD"))
+	g.Resize(2, 1)
+	g.Resize(4, 2)
+
+	if got := strings.TrimRight(screenText(g)[0], " "); got != "AB" {
+		t.Fatalf("content after shrink and expand=%q, want AB", got)
+	}
+	if got := screenText(g)[1]; strings.Trim(got, " ") != "" {
+		t.Fatalf("new row contains stale content=%q", got)
+	}
+	if got := screenText(g)[0][2:]; strings.Trim(got, " ") != "" {
+		t.Fatalf("new columns contain stale content=%q", got)
+	}
+}
+
 func TestModesExposed(t *testing.T) {
 	g, p := newTestGrid(10, 3)
 	p.Feed([]byte("\x1b[?25l\x1b[?1h\x1b[?2004h"))

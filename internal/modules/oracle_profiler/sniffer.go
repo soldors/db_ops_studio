@@ -39,6 +39,7 @@ type SnifferConfig struct {
 type Sniffer struct {
 	cfg      SnifferConfig
 	mu       sync.Mutex
+	wg       sync.WaitGroup
 	sockets  []windows.Handle
 	parsers  map[tcpStreamKey]*tnsParser
 	closed   atomic.Bool
@@ -96,7 +97,11 @@ func StartSniffer(cfg SnifferConfig) (*Sniffer, error) {
 		s.mu.Lock()
 		s.sockets = append(s.sockets, h)
 		s.mu.Unlock()
-		go s.rxLoop(h)
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.rxLoop(h)
+		}()
 		started++
 	}
 	if started == 0 {
@@ -118,7 +123,7 @@ func openRcvallSocket(addr string) (windows.Handle, error) {
 		copy(sin.Addr[:], ip)
 	}
 	if err := windows.Bind(windows.Handle(h), &sin); err != nil {
-		windows.CloseHandle(windows.Handle(h))
+		windows.Closesocket(windows.Handle(h))
 		return 0, err
 	}
 	var in, out uint32
@@ -129,7 +134,7 @@ func openRcvallSocket(addr string) (windows.Handle, error) {
 		uintptr(unsafe.Pointer(&out)), 4,
 		uintptr(unsafe.Pointer(&in)), 0, 0)
 	if r1 != 0 {
-		windows.CloseHandle(windows.Handle(h))
+		windows.Closesocket(windows.Handle(h))
 		return 0, fmt.Errorf("WSAIoctl(SIO_RCVALL) 失败（需要管理员权限）")
 	}
 	return windows.Handle(h), nil
@@ -142,9 +147,12 @@ func (s *Sniffer) Stop() {
 	}
 	s.mu.Lock()
 	for _, h := range s.sockets {
-		windows.CloseHandle(h)
+		windows.Closesocket(h)
 	}
 	s.sockets = nil
+	s.mu.Unlock()
+	s.wg.Wait()
+	s.mu.Lock()
 	for _, p := range s.parsers {
 		if p.rawDump != nil {
 			p.rawDump.close()
@@ -171,6 +179,9 @@ func (s *Sniffer) rxLoop(h windows.Handle) {
 				return
 			}
 			diagnostics.Oraclef("sniffer.recv_error error=%q", err.Error())
+			return
+		}
+		if s.closed.Load() {
 			return
 		}
 		if n > 0 {
@@ -355,6 +366,9 @@ func (s *Sniffer) flowResponse(key tcpStreamKey) {
 
 // emitCaptured 将嗅探到的一条 SQL 转成事件上抛。
 func (s *Sniffer) emitCaptured(key tcpStreamKey, sql, parameters string, durationMS float64, now time.Time) {
+	if s.closed.Load() {
+		return
+	}
 	exe := processNameForPort(int(key.sport))
 	ev := TraceEvent{
 		Timestamp:  now,

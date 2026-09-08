@@ -237,17 +237,18 @@ func (pc *proxyConn) serve() {
 		pc.parser.target = target
 		diagnostics.Oraclef("tnsproxy.connected id=%d target=%s", pc.id, target)
 
-		done := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
 		go func() {
+			defer wg.Done()
 			pc.pumpServerToClient(server)
-			close(done)
 		}()
-		pc.pumpClientToServer(server)
-		server.Close()
-		select {
-		case <-done:
-		default:
-		}
+		go func() {
+			defer wg.Done()
+			pc.pumpClientToServer(server)
+		}()
+		wg.Wait()
+		pc.closeBoth()
 		pc.mu.Lock()
 		next := pc.redirect
 		pc.redirect = ""
@@ -255,9 +256,10 @@ func (pc *proxyConn) serve() {
 		if next == "" {
 			return
 		}
-		// 服务端要求重定向（共享服务器派生连接），改连新地址继续转发。
-		target = next
-		diagnostics.Oraclef("tnsproxy.redirect id=%d new_target=%s", pc.id, target)
+		// closeBoth terminates both directions and invalidates the client
+		// connection. Do not reuse it for a second attempt.
+		diagnostics.Oraclef("tnsproxy.redirect id=%d target=%s unsupported_after_close=true", pc.id, next)
+		return
 	}
 }
 

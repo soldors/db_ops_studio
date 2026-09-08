@@ -76,6 +76,7 @@ type View struct {
 	lastEventRows   int
 	lastMode        bool
 	lastFilterKey   string
+	rowsDirty       bool
 
 	// 本机别名缓存：localMachineAliases 涉及 DNS 解析与网卡枚举，
 	// 不能在每帧 filter() 里重复执行（网络异常时会拖住 UI 帧）。
@@ -151,8 +152,9 @@ func NewView() *View {
 		Port:     &components.TextField{Placeholder: "1521", Width: unit.Dp(84)},
 		evtCh:    make(chan TraceEvent, 256), rowsCh: make(chan []SessionRow, 2),
 		statusCh: make(chan string, 8), selected: -1,
-		status:   "就绪 | 代理未启动",
-		previous: make(map[SessionKey]SessionRow),
+		status:    "就绪 | 代理未启动",
+		previous:  make(map[SessionKey]SessionRow),
+		rowsDirty: true,
 	}
 	v.Mode.Options = []string{modeProxy, modePoll, modeSniff}
 	v.AutoScroll.Value = true
@@ -209,6 +211,7 @@ func NewView() *View {
 		v.previous = make(map[SessionKey]SessionRow)
 		v.Grid.ScrollTo(0)
 		v.status = "已清空"
+		v.rowsDirty = true
 	}
 	v.Export.OnClick = func() { v.exportOpen = !v.exportOpen }
 	v.detailCopy.OnClickContext = func(gtx gio.Context) {
@@ -233,6 +236,21 @@ func oracleColumns() []components.Column {
 }
 
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
+
+func (v *View) Shutdown(ctx context.Context) error {
+	if v.cancel != nil {
+		v.cancel()
+	}
+	v.stopCapture()
+	v.stopProxy()
+	v.stopSniff()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return nil
+	}
+}
 
 func (v *View) syncProfiles() {
 	profiles := config.ProfilesByType(config.ProfileOracle)
@@ -264,6 +282,9 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.drainEvents()
 	v.drainRows()
 	v.flushPending()
+	if v.rowsDirty {
+		v.refreshRows()
+	}
 	for {
 		select {
 		case status := <-v.statusCh:
@@ -542,6 +563,7 @@ func (v *View) refreshRows() {
 		v.rowToEvent = append(v.rowToEvent, i)
 	}
 	v.Grid.Rows = rows
+	v.rowsDirty = false
 	// 筛选结果必须从第一条开始显示，不能继承捕获时的底部滚动位置。
 	// 实时新增记录的自动滚屏逻辑仍由 flushPending 单独控制。
 	if filterChanged {
@@ -584,6 +606,9 @@ func (v *View) acceptSnapshot(rows []SessionRow) {
 		ev.Seq = v.seq
 		v.pending = append(v.pending, ev)
 	}
+	if len(events) > 0 {
+		v.rowsDirty = true
+	}
 }
 
 // flushPending 把缓冲事件落进列表（暂停时只累积不显示），并刷新行。
@@ -592,7 +617,6 @@ func (v *View) flushPending() {
 		v.pending = append([]TraceEvent(nil), v.pending[len(v.pending)-maxEvents:]...)
 	}
 	if v.paused || len(v.pending) == 0 {
-		v.refreshRows()
 		return
 	}
 	v.Events = append(v.Events, v.pending...)
@@ -604,7 +628,7 @@ func (v *View) flushPending() {
 		v.Grid.ScrollToEnd()
 	}
 	v.autoInitialized = true
-	v.refreshRows()
+	v.rowsDirty = true
 }
 
 // startCapture 方案 A：连接数据库并轮询 GV$/V$ 视图。

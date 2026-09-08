@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gioui.org/font"
@@ -111,6 +112,9 @@ type View struct {
 	AddHeader    *components.IconButton
 
 	requestSplitter float32
+	ctx             context.Context
+	cancel          context.CancelFunc
+	closeOnce       sync.Once
 }
 
 // StatusText 底部状态栏实时状态。
@@ -152,6 +156,7 @@ func NewView() *View {
 		tabChips:        make(map[string]*components.Chip),
 		requestSplitter: 0.48,
 	}
+	v.ctx, v.cancel = context.WithCancel(context.Background())
 	v.Env.Highlight = true
 	v.Method.Selected = 0
 	v.Env.OnOpen = func() {
@@ -380,6 +385,25 @@ func (v *View) setResponseSection(section int) {
 }
 
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
+
+func (v *View) Shutdown(ctx context.Context) error {
+	v.closeOnce.Do(func() {
+		if v.cancel != nil {
+			v.cancel()
+		}
+		for _, page := range v.requestTabs {
+			if page != nil && page.cancel != nil {
+				page.cancel()
+			}
+		}
+	})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return nil
+	}
+}
 
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.syncProfiles()
@@ -958,16 +982,19 @@ func (v *View) sendCurrent() {
 		baseURL, token = profile.BaseURL, profile.Token
 	}
 	spec := v.buildSpec(page)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(v.ctx)
 	page.cancel = cancel
 	page.running = true
 	v.status = "正在发送 " + spec.Method + " " + spec.URL
 	tabID := page.ID
 	go func() {
 		data, err := v.client.DoRequest(ctx, spec, profileVariables(baseURL, token))
-		v.results <- apiResult{tabID: tabID, data: data, err: err}
-		if v.invalidate != nil {
-			v.invalidate()
+		select {
+		case v.results <- apiResult{tabID: tabID, data: data, err: err}:
+			if v.invalidate != nil {
+				v.invalidate()
+			}
+		case <-v.ctx.Done():
 		}
 	}()
 }

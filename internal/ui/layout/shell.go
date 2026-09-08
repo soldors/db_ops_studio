@@ -1,11 +1,14 @@
 package layout
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"image/color"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/font"
@@ -15,7 +18,6 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
-	"db_ops_studio/internal/config"
 	"db_ops_studio/internal/modules/api_client"
 	"db_ops_studio/internal/modules/format"
 	"db_ops_studio/internal/modules/home"
@@ -74,8 +76,9 @@ type Shell struct {
 	OnWindowAction func(kind string)
 	invalidate     func()
 
-	maximized   bool
-	confirmExit bool
+	maximized          bool
+	confirmExit        bool
+	confirmExitEnabled func() bool
 
 	// deco 提供标题栏拖动 (ActionMove) 支持。
 	deco widget.Decorations
@@ -90,6 +93,10 @@ type Shell struct {
 	// 底部状态栏右侧运行信息缓存（2 秒节流）。
 	runtimeInfo string
 	runtimeAt   time.Time
+	runtimeCtx  context.Context
+	runtimeStop context.CancelFunc
+	runtimeMem  atomic.Uint64
+	runtimeWG   sync.WaitGroup
 }
 
 // NewShell 创建主窗口骨架，默认激活工作台模块。
@@ -116,6 +123,24 @@ func NewShell() *Shell {
 			settingsView,
 		},
 	}
+	s.confirmExitEnabled = settingsView.ConfirmOnExit
+	s.runtimeCtx, s.runtimeStop = context.WithCancel(context.Background())
+	s.runtimeWG.Add(1)
+	go func() {
+		defer s.runtimeWG.Done()
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			var stats runtime.MemStats
+			runtime.ReadMemStats(&stats)
+			s.runtimeMem.Store(stats.HeapAlloc)
+			select {
+			case <-s.runtimeCtx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 	// 工作台跨模块导航回调。
 	homeView.OnNewQuery = func() {
 		s.Active = ModuleQuery
@@ -163,6 +188,30 @@ func (s *Shell) SetInvalidate(fn func()) {
 // state, including maximize/restore gestures handled by Windows itself.
 func (s *Shell) SetMaximized(maximized bool) {
 	s.maximized = maximized
+}
+
+func (s *Shell) Shutdown(ctx context.Context) error {
+	if s.runtimeStop != nil {
+		s.runtimeStop()
+	}
+	done := make(chan struct{})
+	go func() {
+		s.runtimeWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	for _, view := range s.views {
+		if shutdown, ok := view.(ShutdownView); ok {
+			if err := shutdown.Shutdown(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Shell) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -302,7 +351,7 @@ func (s *Shell) layoutWindowButton(gtx gio.Context, th *theme.Theme, btn *widget
 				if s.confirmExit {
 					break
 				}
-				if config.LoadAppSettings().ConfirmOnExit {
+				if s.confirmExitEnabled != nil && s.confirmExitEnabled() {
 					s.confirmExit = true
 					if s.invalidate != nil {
 						s.invalidate()
@@ -546,12 +595,10 @@ func (s *Shell) activeStatusText() string {
 // 2 秒节流刷新，避免每帧 ReadMemStats 触发 STW。
 func (s *Shell) runtimeInfoText(now time.Time) string {
 	if s.runtimeInfo == "" || now.Sub(s.runtimeAt) >= 2*time.Second {
-		var m runtime.MemStats
-		runtime.ReadMemStats(&m)
 		s.runtimeInfo = fmt.Sprintf("版本 %s | %s/%s | 内存 %.1f MB",
 			version.Current,
 			runtime.GOOS, runtime.GOARCH,
-			float64(m.HeapAlloc)/(1024*1024))
+			float64(s.runtimeMem.Load())/(1024*1024))
 		s.runtimeAt = now
 	}
 	return s.runtimeInfo
