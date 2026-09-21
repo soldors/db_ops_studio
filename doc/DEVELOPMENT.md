@@ -433,7 +433,7 @@ db_ops_studio_ui/
 | SQL Server 跟踪 | ✅ 核心链路完成 | XEvent 配置与 RingBuffer、死锁解析、自身程序过滤、高级主机/程序/数据库过滤、自动滚屏、JSON/CSV/TRC 导出、详情复制；待真实 XEvent 会话完整联调 |
 | Oracle 跟踪 | ✅ 核心链路完成 | V$SESSION/V$SQL 轮询、最近 SQL 补采、内部会话排除、本机别名匹配、阻塞树、Kill Session、DBMS_MONITOR Trace、DBMS_XPLAN、导出与诊断日志；待远程环境完整验证 |
 | SQL 查询 | ✅ 核心链路完成 | 每 Tab 独占 `*sql.Conn`、异步执行/取消、多语句执行、Schema 树筛选与懒加载、MSSQL/Oracle/MySQL 作用域、结果集横向滚动/列宽调整/复制、SQL 补全/格式化/JSON 美化/真彩语法高亮 |
-| API 调试 | ✅ 核心功能完成 | 多请求 Tab、API Profile 环境、Params/Headers、JSON/XML/Text/Form/Multipart Body、继承 Token/Bearer/Basic/API Key、变量替换、发送/停止、超时、重定向、响应 Pretty/Raw/Headers/Cookies/Timing/Request、复制、最近 50 条会话历史 |
+| API 调试 | ✅ 核心功能完成 | 多请求 Tab、API Profile 环境、Params/Headers、JSON/XML/Text/Form/Multipart Body、继承 Token/Bearer/Basic/API Key、变量替换、发送/停止、超时、重定向、响应 Pretty/Raw/Headers/Cookies/Timing/Request、复制、最近 50 条会话历史、请求收藏 AES-GCM 加密持久化 |
 | SSH 终端 | ✅ 对标原型 | 真实 SSH 连接（密码认证）、VT/xterm 终端仿真、键盘翻译、划词复制/右键粘贴、宏命令栏、SFTP 抽屉实数据导航、选中下载、递归目录下载、文件上传；待真实主机联调 |
 
 ### 6.3.1 SQL 查询的 MySQL / MariaDB 支持
@@ -459,6 +459,12 @@ API 调试器当前定位为 DB & Ops Studio 内置的轻量 REST 调试器，�
 - 采集 DNS、TCP、TLS、TTFB、Download、Total 阶段耗时；响应体默认限制为 8 MB，超大内容截断并提示。
 - 响应支持 Pretty、Raw、Headers、Cookies、Timing、Request 视图，支持复制响应正文。
 - 最近请求仅保存在当前进程内，最多 50 条，可打开侧栏回填和清空；不持久化 Token、Cookie 或响应正文。
+- 请求收藏（星标）持久化到 `%APPDATA%\DBOpsStudio2026\api_favorites.enc`，与连接 Profile 同一条加密链路
+  （AES-256-GCM + `app_config.key`），因为收藏快照里带着 Bearer Token、Basic 口令与 API Key。
+  方法 + URL 相同视为同一条（原位覆盖，不追加），上限 200 条，超出淘汰最早的；抽屉里点条目回填、点垃圾桶删除。
+  收藏文件读不出来时（换机、密钥被换）只报状态、不再写回，避免用空列表覆盖旧数据。
+- 抽屉上半是收藏、下半是最近请求；宽窗口占左侧 210dp，窄窗口（<850dp）横到编辑器上方并限高 260dp——
+  两条 `Flexed` 列表不限高会把请求/响应面板挤成 0 高（离屏渲染才看得出来）。
 - API View 已接入窗口级 `SetInvalidate`，后台请求完成后可以及时刷新界面。
 - API Body 编辑器正文、提示色、选区色改为随主题切换，JSON/XML 多行粘贴和编辑区域命中范围已修复。
 
@@ -469,8 +475,11 @@ API 调试器当前定位为 DB & Ops Studio 内置的轻量 REST 调试器，�
 - `internal/modules/api_client/variables.go`：环境变量替换和敏感信息遮罩。
 - `internal/modules/api_client/client.go`：共享 HTTP 客户端、取消、超时、重定向、httptrace、响应大小限制。
 - `internal/modules/api_client/format.go`：JSON/XML/文本格式化、响应 Header/Cookie 展示。
-- `internal/modules/api_client/view.go`：多 Tab 请求编辑、响应面板、会话历史和 Gio 布局。
+- `internal/modules/api_client/view.go`：多 Tab 请求编辑、响应面板、会话历史、请求收藏抽屉和 Gio 布局。
+- `internal/modules/api_client/favorites.go`：收藏模型、同名覆盖/上限淘汰、加密读写与回填标签页。
+- `internal/config/secretstore.go`：`SaveEncryptedJSON` / `LoadEncryptedJSON`，模块级敏感数据的通用密文读写。
 - `internal/modules/api_client/client_test.go`：变量、JSON/XML 请求构建、真实 `httptest` 响应与耗时测试。
+- `internal/modules/api_client/favorites_test.go`：收藏去重/淘汰、密文落盘（磁盘上不得出现 Token）、重启回填整页状态。
 
 ---
 
@@ -667,8 +676,8 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 30,990,848 字节 | `89480A74FBD9C830DB9339AE733EB466BA0E7F47893FF4A4EF9C9432D21285C9` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,449,600 字节 | `9BC21B7598818BE4784C7B328059D559345C6F9E98AFC530BEA912762C011541` |
+| `bin/DbOpsStudio.exe` | x64 | 31,022,592 字节 | `6513D4662FFE5119D671D5DDC3D08297B2D9B5E6DCC83E7A9DFD4F1A21944F97` |
+| `bin/DbOpsStudio-x86.exe` | x86 | 23,479,808 字节 | `02A490A96757709182C18E95E11E3F75E378D6C5E14BA592630ACF01BB85C507` |
 
 > 窗口标题末尾带构建标记（副本为 `20260903a-ui`，冻结基线为 `20260903a`），用于确认运行的是哪一份产物。
 > 程序文件名统一为 `DbOpsStudio`，构建产物使用 Windows GUI 子系统，不会额外弹出 CMD 窗口。
@@ -691,7 +700,6 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 
 ### 10.2 UI 待完善
 
-- API 请求收藏的加密持久化暂未实现；当前仅保留本次会话最近 50 条请求。
 - API 脚本测试、OAuth 浏览器授权、WebSocket、GraphQL、gRPC、Postman Collection 暂未实现。
 - SelectBox 已支持点击展开的覆盖层下拉菜单，点击外部区域时自动关闭；展开期间接管键盘焦点（避免输入法把字写回上一个编辑器）。
   真实中文输入法下的组合/候选行为已于 2026-09-21 实机验收通过（含游离字符残留与下拉框吞字两类），A/B/C 三项修复关闭。
@@ -834,13 +842,14 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-21 | **【副本】** 切换到已有页签同样把键盘焦点交给该页编辑器（`switchPage` 复用 `pendingEditorFocus`）：此前只有「新建」会聚焦，点已有页签后 F5/Ctrl+Space/补全仍需再点一次编辑器。页签 Chip 与溢出菜单两条入口都覆盖。`TestNewPageHandsFocusToEditor` 增加切换断言（去掉该行为时该断言必失败，已验证） |
 | 09-21 | **【副本】** 清理残留：删除未跟踪的 `internal/modules/sql_query/view.go.backup`（107,600 字节，先归档到 `%TEMP%\view.go.backup.20260921-224901`）与零调用者的死代码 `collapseSchema()`（标题行「收起」按钮走的是整面板折叠 `toggleSchemaPanel`，与全树折叠无关） |
 | 09-21 | **【基线】** 按决策把四个交互缺陷回补发布基线 `db_ops_studio`（只挑缺陷相关改动，Phase 6 换肤文件一律不带）：输入法 A/B/C（vendored `app/os_windows.go` 与基线版本仅差 IME 逻辑，整文件对齐；`select_box.go` 只取接管焦点的三处，保留基线 30dp 行高；删除 Shift 兜底与 `hasNonASCII`）、回车重复触发（`releaseClickFocus` + `TextField` 归还焦点 + `pendingEditorFocus` 含新建/切换两条路径）、对象树展开被重置（`syncProfiles` 改按资产列表指纹）、`DataGrid` 命中区裁剪（基线不复现，属预防性修复）。闸门随之移植：`router_harness_test.go`/`select_box_focus_test.go`/`button_key_activation_test.go`/`shell_nav_test.go`（基线版改为实测标定导航命中点，不绑死几何）+ sql_query 两条；逐条还原修复验证过确实失败。基线 gofmt/test/vet(amd64+386) 全绿，产物重建为 x64 `30,956,544` / x86 `23,419,392` 字节。基线另有既有问题：`cmd/themecheck` 亮色 6 项断言在回补前即 FAIL（已记入基线 §10.3）；基线改动尚未提交，等另行授权 |
+| 09-21 | **【副本】** 实现 §10.2 中「确实没实现」的第一项——API 请求收藏的加密持久化（此前只有会话内最近 50 条）。新增 `internal/config/secretstore.go`（`SaveEncryptedJSON`/`LoadEncryptedJSON`，主密钥 + AES-256-GCM + 0600，与 `ProfileStore` 同一条链路；文件缺失返回 `(false, nil)`，以区分「没有数据」与「数据损坏」）与 `internal/modules/api_client/favorites.go`（`SavedRequest`、同名原位覆盖、200 条上限淘汰最早、回填/删除）。工具栏在 URL 与「发送」之间加星标（`components.IconButton` 新增 `Active` 字段承载开关态着色），抽屉改为上下两栏（上：加密收藏，下：会话历史），窄窗口下抽屉限高 260dp，以免两条 `Flexed` 列表把请求/响应面板挤成 0 高。收藏读取失败时冻结写入，避免用空列表覆盖旧数据。闸门：`secretstore_test.go` 4 条（往返、密文不含明文关键字、缺失不算错误、篡改必报错）+ `favorites_test.go` 5 条（同名覆盖与淘汰、下标回落、重启后从密文回填 Method/URL/环境/Params/Headers/Body/BodyMode/Auth、磁盘上不得出现 Token、空 URL 拒收且不建文件）；另用临时 headless 离屏截图核对宽/窄两种抽屉布局后删除夹具。gofmt、`go test ./internal/... ./cmd/studio`、vet(amd64+386)、`themecheck` 26 项全绿，产物重建 |
 
 ---
 
 ## 十二、下一步开发建议
 
 1. 在真实 MSSQL/Oracle 环境验证跟踪权限、过滤准确性、长时间滚屏和停止恢复。
-2. 使用真实接口联调 API 调试器，重点验证鉴权、代理、自签名证书、重定向和大响应；按需增加请求收藏的 AES-GCM 加密持久化。
+2. 使用真实接口联调 API 调试器，重点验证鉴权、代理、自签名证书、重定向和大响应（请求收藏的 AES-GCM 加密持久化已落地，见 6.4）。
 3. 在真实 Linux 主机联调 SSH/SFTP（全屏程序、CJK 输入、大文件传输和断线重连）。
 4. 补齐字体资源嵌入，继续验证不同 DPI 与高对比度主题布局。
 5. 在 Windows 7 SP1 x86/x64 虚拟机执行启动、最大化/还原、D3D11 后端和任务栏边界验证。

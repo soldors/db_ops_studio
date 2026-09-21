@@ -31,6 +31,12 @@ type kvEditorRow struct {
 	remove  *components.IconButton
 }
 
+// favoriteRow 是抽屉里一行请求收藏的交互状态。
+type favoriteRow struct {
+	click  widget.Clickable
+	remove *components.IconButton
+}
+
 type requestTab struct {
 	ID      string
 	Title   string
@@ -81,6 +87,7 @@ type View struct {
 	Method *components.SelectBox
 	Send   *components.IconButton
 	Stop   *components.IconButton
+	Star   *components.IconButton
 	NewTab *components.Chip
 
 	requestTabs   []*requestTab
@@ -98,6 +105,11 @@ type View struct {
 	clearHistory  *components.IconButton
 	historyOpen   bool
 	historyClicks []widget.Clickable
+
+	favorites       []SavedRequest
+	favoritesLoaded bool
+	favoritesErr    string
+	favRows         []*favoriteRow
 
 	BodyTab      *components.Chip
 	HeadersTab   *components.Chip
@@ -136,6 +148,7 @@ func NewView() *View {
 		Method:          components.NewSelectBox([]string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}, ""),
 		Send:            components.NewIconButton(icons.IconSend, "发送请求 (Ctrl+Enter)"),
 		Stop:            components.NewIconButton(icons.IconStop, "停止请求"),
+		Star:            components.NewIconButton(icons.IconStar, "收藏当前请求"),
 		NewTab:          components.NewChip("", icons.IconPlus),
 		BodyTab:         components.NewChip("Body", ""),
 		HeadersTab:      components.NewChip("Headers", ""),
@@ -195,6 +208,7 @@ func NewView() *View {
 	}
 	v.historyBtn.OnClick = func() { v.historyOpen = !v.historyOpen }
 	v.clearHistory.OnClick = func() { v.history = nil; v.historyClicks = nil; v.status = "会话历史已清空" }
+	v.Star.OnClick = v.toggleFavorite
 	v.AddParam.OnClick = func() {
 		if page := v.currentTab(); page != nil {
 			page.Params = append(page.Params, newKVRow(v.removeParam))
@@ -228,6 +242,15 @@ func newKVRow(remove func(*kvEditorRow)) *kvEditorRow {
 	return row
 }
 
+// newKVRowWith 用已保存的键值对建一行编辑器。
+func newKVRowWith(kv KV, remove func(*kvEditorRow)) *kvEditorRow {
+	row := newKVRow(remove)
+	row.enabled.Value = kv.Enabled
+	row.key.SetText(kv.Key)
+	row.value.SetText(kv.Value)
+	return row
+}
+
 func (v *View) removeParam(target *kvEditorRow) {
 	if page := v.currentTab(); page != nil {
 		page.Params = removeKV(page.Params, target)
@@ -255,8 +278,8 @@ func (v *View) addTab() {
 		ID:       fmt.Sprintf("api_%d", time.Now().UnixNano()),
 		Title:    "Request" + strconv.Itoa(index),
 		Method:   http.MethodGet,
-		BodyMode: components.NewSelectBox([]string{"None", "JSON", "XML", "Text", "Form URL Encoded", "Multipart"}, ""),
-		AuthMode: components.NewSelectBox([]string{"Inherit", "None", "Bearer Token", "Basic Auth", "API Key"}, ""),
+		BodyMode: components.NewSelectBox(bodyModeOptions, ""),
+		AuthMode: components.NewSelectBox(authModeOptions, ""),
 		Auth:     AuthConfig{Mode: AuthInherit},
 	}
 	page.URL.SingleLine = true
@@ -369,6 +392,11 @@ func (v *View) syncToolbar() {
 	v.RequestTab.Selected = page.responseSection == 5
 	v.Send.Disabled = page.running
 	v.Stop.Disabled = !page.running
+	v.Star.Active = indexOfName(v.favorites, favoriteNameFor(page.Method, page.URL.Text())) >= 0
+	v.Star.Hint = "收藏当前请求"
+	if v.Star.Active {
+		v.Star.Hint = "取消收藏"
+	}
 }
 
 func (v *View) setRequestSection(section int) {
@@ -408,6 +436,7 @@ func (v *View) Shutdown(ctx context.Context) error {
 
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.syncProfiles()
+	v.ensureFavorites()
 	v.drainResults()
 	if v.copyPending != "" {
 		gtx.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(v.copyPending))})
@@ -461,6 +490,8 @@ func (v *View) layoutToolbarContent(gtx gio.Context, th *theme.Theme, page *requ
 			return v.layoutEditorBox(gtx, th, &page.URL, "请求 URL", 30, false)
 		}),
 		gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Star.Layout(gtx, th) }),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Send.Layout(gtx, th) }),
 		gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Stop.Layout(gtx, th) }),
@@ -471,7 +502,7 @@ func (v *View) layoutMain(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	if v.historyOpen {
 		if gtx.Constraints.Max.X < gtx.Dp(850) {
 			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutHistory(gtx, th) }),
+				gio.Rigid(v.layoutHistoryAboveEditor(th)),
 				gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
 				gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutMainContent(gtx, th) }),
 			)
@@ -483,6 +514,17 @@ func (v *View) layoutMain(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		)
 	}
 	return v.layoutMainContent(gtx, th)
+}
+
+// layoutHistoryAboveEditor 是窄窗口下的抽屉：此时它横在编辑器上方，
+// 必须限高，否则两条 Flexed 列表会把请求/响应面板挤成 0 高。
+func (v *View) layoutHistoryAboveEditor(th *theme.Theme) gio.Widget {
+	return func(gtx gio.Context) gio.Dimensions {
+		if cap := gtx.Dp(260); gtx.Constraints.Max.Y > cap {
+			gtx.Constraints.Max.Y = cap
+		}
+		return v.layoutHistory(gtx, th)
+	}
 }
 
 func (v *View) layoutMainContent(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -504,62 +546,158 @@ func (v *View) layoutHistory(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	gtx.Constraints.Max.X = gtx.Constraints.Min.X
 	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(8), Top: unit.Dp(8), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-						gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-							lbl := material.Body1(th.Theme, "最近请求")
-							lbl.Color = theme.ColorOnSurface
-							lbl.TextSize = unit.Sp(11.5)
-							lbl.Font.Weight = font.SemiBold
-							return lbl.Layout(gtx)
-						}),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.clearHistory.Layout(gtx, th) }),
-					)
-				})
-			}),
+			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutFavorites(gtx, th) }),
+			gio.Rigid(v.layoutDrawerDivider),
+			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutRecentHistory(gtx, th) }),
+		)
+	})
+}
+
+// layoutDrawerTitle 抽屉分区标题行，action 为可选的右上角图标按钮。
+func (v *View) layoutDrawerTitle(gtx gio.Context, th *theme.Theme, title string, action *components.IconButton) gio.Dimensions {
+	return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(8), Top: unit.Dp(8), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		children := []gio.FlexChild{
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-				if len(v.history) == 0 {
-					lbl := material.Body1(th.Theme, "本次会话还没有请求")
-					lbl.Color = theme.ColorOnSurfaceVariant
-					lbl.TextSize = unit.Sp(10.5)
-					return gio.Inset{Left: unit.Dp(10), Top: unit.Dp(8)}.Layout(gtx, lbl.Layout)
+				lbl := material.Body1(th.Theme, title)
+				lbl.Color = theme.ColorOnSurface
+				lbl.TextSize = unit.Sp(11.5)
+				lbl.Font.Weight = font.SemiBold
+				return lbl.Layout(gtx)
+			}),
+		}
+		if action != nil {
+			children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return action.Layout(gtx, th) }))
+		}
+		return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx, children...)
+	})
+}
+
+// layoutDrawerNote 抽屉空态与错误态的一行说明。
+func (v *View) layoutDrawerNote(gtx gio.Context, th *theme.Theme, text string) gio.Dimensions {
+	lbl := material.Body1(th.Theme, text)
+	lbl.Color = theme.ColorOnSurfaceVariant
+	lbl.TextSize = unit.Sp(10.5)
+	lbl.MaxLines = 2
+	return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(8)}.Layout(gtx, lbl.Layout)
+}
+
+// layoutDrawerDivider 画一条占满抽屉宽度的 1px 分隔线。
+func (v *View) layoutDrawerDivider(gtx gio.Context) gio.Dimensions {
+	gtx.Constraints.Min.Y = gtx.Dp(1)
+	if gtx.Constraints.Max.Y > 0 && gtx.Constraints.Max.Y < gtx.Constraints.Min.Y {
+		gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
+	}
+	if gtx.Constraints.Max.X > 0 {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	}
+	dims := gio.Spacer{}.Layout(gtx)
+	components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(0, 0, dims.Size.X, dims.Size.Y))
+	return dims
+}
+
+// layoutFavorites 渲染加密持久化的请求收藏。
+func (v *View) layoutFavorites(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			title := "请求收藏"
+			if len(v.favorites) > 0 {
+				title += " (" + strconv.Itoa(len(v.favorites)) + ")"
+			}
+			return v.layoutDrawerTitle(gtx, th, title, nil)
+		}),
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+			if v.favoritesErr != "" {
+				return v.layoutDrawerNote(gtx, th, "收藏读取失败，保存前请先修复："+v.favoritesErr)
+			}
+			if len(v.favorites) == 0 {
+				return v.layoutDrawerNote(gtx, th, "还没有收藏。点击 URL 右侧的星标即可保存当前请求。")
+			}
+			v.ensureFavRows(len(v.favorites))
+			list := gio.List{Axis: gio.Vertical}
+			return list.Layout(gtx, len(v.favorites), func(gtx gio.Context, index int) gio.Dimensions {
+				item := v.favorites[index]
+				row := v.favRows[index]
+				if row.click.Clicked(gtx) {
+					v.applyFavorite(item)
 				}
-				if len(v.historyClicks) < len(v.history) {
-					v.historyClicks = append(v.historyClicks, make([]widget.Clickable, len(v.history)-len(v.historyClicks))...)
-				}
-				list := gio.List{Axis: gio.Vertical}
-				return list.Layout(gtx, len(v.history), func(gtx gio.Context, index int) gio.Dimensions {
-					historyIndex := len(v.history) - 1 - index
-					entry := v.history[historyIndex]
-					if v.historyClicks[index].Clicked(gtx) {
-						v.applyHistory(entry)
-					}
-					return v.historyClicks[index].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
-							return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(8), Top: unit.Dp(7), Bottom: unit.Dp(7)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-								return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-										lbl := material.Body1(th.Theme, entry.Method+"  "+strconv.Itoa(entry.StatusCode))
-										lbl.Color = theme.ColorPrimary
-										lbl.TextSize = unit.Sp(10.5)
-										return lbl.Layout(gtx)
-									}),
-									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-										lbl := material.Body1(th.Theme, entry.URL)
-										lbl.Color = theme.ColorOnSurfaceVariant
-										lbl.TextSize = unit.Sp(9.5)
-										lbl.MaxLines = 2
-										return lbl.Layout(gtx)
-									}),
-								)
-							})
+				row.remove.OnClick = func() { v.deleteFavorite(item.Name) }
+				return row.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+						return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(4), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+								gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+									return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+										gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+											lbl := material.Body1(th.Theme, item.Name)
+											lbl.Color = theme.ColorOnSurface
+											lbl.TextSize = unit.Sp(10.5)
+											lbl.Font.Weight = font.SemiBold
+											lbl.MaxLines = 1
+											return lbl.Layout(gtx)
+										}),
+										gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+											lbl := material.Body1(th.Theme, item.Summary())
+											lbl.Color = theme.ColorOnSurfaceVariant
+											lbl.TextSize = unit.Sp(9.5)
+											lbl.MaxLines = 1
+											return lbl.Layout(gtx)
+										}),
+									)
+								}),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return row.remove.Layout(gtx, th) }),
+							)
 						})
 					})
 				})
-			}),
-		)
-	})
+			})
+		}),
+	)
+}
+
+// layoutRecentHistory 渲染本次会话的最近请求。
+func (v *View) layoutRecentHistory(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutDrawerTitle(gtx, th, "最近请求", v.clearHistory)
+		}),
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+			if len(v.history) == 0 {
+				return v.layoutDrawerNote(gtx, th, "本次会话还没有请求")
+			}
+			if len(v.historyClicks) < len(v.history) {
+				v.historyClicks = append(v.historyClicks, make([]widget.Clickable, len(v.history)-len(v.historyClicks))...)
+			}
+			list := gio.List{Axis: gio.Vertical}
+			return list.Layout(gtx, len(v.history), func(gtx gio.Context, index int) gio.Dimensions {
+				historyIndex := len(v.history) - 1 - index
+				entry := v.history[historyIndex]
+				if v.historyClicks[index].Clicked(gtx) {
+					v.applyHistory(entry)
+				}
+				return v.historyClicks[index].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+						return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(8), Top: unit.Dp(7), Bottom: unit.Dp(7)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+							return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+									lbl := material.Body1(th.Theme, entry.Method+"  "+strconv.Itoa(entry.StatusCode))
+									lbl.Color = theme.ColorPrimary
+									lbl.TextSize = unit.Sp(10.5)
+									return lbl.Layout(gtx)
+								}),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+									lbl := material.Body1(th.Theme, entry.URL)
+									lbl.Color = theme.ColorOnSurfaceVariant
+									lbl.TextSize = unit.Sp(9.5)
+									lbl.MaxLines = 2
+									return lbl.Layout(gtx)
+								}),
+							)
+						})
+					})
+				})
+			})
+		}),
+	)
 }
 
 func (v *View) applyHistory(entry sessionHistory) {

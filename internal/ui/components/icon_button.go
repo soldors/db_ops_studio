@@ -24,7 +24,10 @@ type IconButton struct {
 	Disabled bool
 	// Ghost keeps the compact control transparent until it is hovered.
 	// It is used by secondary controls such as the schema tree actions.
-	Ghost   bool
+	Ghost bool
+	// Active keeps the hovered emphasis on a toggle control, so that a
+	// switched-on state is readable without the pointer being over it.
+	Active  bool
 	OnClick func()
 }
 
@@ -69,6 +72,9 @@ func (b *IconButton) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 						fg = theme.ColorPrimary
 					}
 				} else if b.click.Hovered() {
+					bg = theme.ColorPrimaryHighlight
+					fg = theme.ColorPrimary
+				} else if b.Active {
 					bg = theme.ColorPrimaryHighlight
 					fg = theme.ColorPrimary
 				}
