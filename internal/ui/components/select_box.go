@@ -6,6 +6,7 @@ import (
 	"gioui.org/io/pointer"
 	"gioui.org/op"
 	"image"
+	"image/color"
 
 	gio "gioui.org/layout"
 	"gioui.org/unit"
@@ -324,6 +325,10 @@ func (s *SelectBox) layoutDropdown(gtx gio.Context, th *theme.Theme) gio.Dimensi
 	if limit := s.popupLimit(gtx, th); limit > 0 && height > limit {
 		height = limit
 	}
+	// 窗口够高不等于可以铺满：几十行的下拉铺成一整屏，鼠标扫过去比滚动定位更慢。
+	if max := int(theme.DropdownMaxRows)*rowH + 2*pad; height > max {
+		height = max
+	}
 	if min := 2*pad + rowH; height < min {
 		height = min
 	}
@@ -354,16 +359,20 @@ func (s *SelectBox) layoutDropdown(gtx gio.Context, th *theme.Theme) gio.Dimensi
 
 // popupLimit 返回下拉层可用的最大高度（像素），0 表示不限。
 // 覆盖层拿不到自己相对窗口的位置——Gio 的 layout.Context 只有父级压下来的
-// 约束，而工具栏那一行会把 Max.Y 压成行高，量不出离窗口底还剩多少——所以这里
-// 只能按整窗高度收口：保证列表不会比窗口还高，够不到的部分交给内部滚动，
-// 方向键与滚轮都能到底。th.Viewport 未写（离屏夹具）时保持旧的不限行为。
+// 约束，而工具栏那一行会把 Max.Y 压成行高，量不出离窗口底还剩多少——所以只能
+// 按「整窗高 − 状态栏 − 弹层上方必然要经过的那几行界面」估算。少减一项就会像
+// 修复前那样：弹层顶部本来就在窗口往下 112dp 处，却按「窗高 − 状态栏」取高，
+// 底部垂出窗口一截，垂出去的那几行无论怎么滚都进不来。th.Viewport 未写
+// （离屏夹具）时保持旧的不限行为。
 func (s *SelectBox) popupLimit(gtx gio.Context, th *theme.Theme) int {
 	if th == nil || th.Viewport.Y <= 0 {
 		return 0
 	}
-	limit := th.Viewport.Y - gtx.Dp(theme.StatusBarHeight)
-	if limit <= 0 {
-		return 0
+	limit := th.Viewport.Y - gtx.Dp(theme.StatusBarHeight+theme.DropdownAnchorReserve)
+	// 窗口比预留还矮时不能退回「不限」：那会把弹层铺成整列、几乎全部垂出窗口。
+	// 收成一行的下限，layoutDropdown 的 min 兜底保证至少露出当前项。
+	if floor := gtx.Dp(2*theme.Pad4 + theme.DropdownRowHeight); limit < floor {
+		return floor
 	}
 	return limit
 }
@@ -413,15 +422,7 @@ func (s *SelectBox) layoutOption(gtx gio.Context, th *theme.Theme, idx int) gio.
 
 	selected := idx == s.Selected
 	hovered := idx == s.active
-	bg := theme.ColorSurfaceContainerLow
-	fg := theme.ColorOnSurfaceVariant
-	if selected {
-		bg = theme.ColorPrimaryContainer
-		fg = theme.ColorOnPrimaryContainer
-	} else if hovered {
-		bg = theme.ColorSurfaceContainerHighest
-		fg = theme.ColorOnSurface
-	}
+	bg, fg := optionVisual(selected, hovered)
 
 	dims := s.optionClicks[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 		return Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
@@ -442,6 +443,21 @@ func (s *SelectBox) layoutOption(gtx gio.Context, th *theme.Theme, idx int) gio.
 		FillRect(gtx, theme.ColorPrimary, image.Rect(0, 0, gtx.Dp(theme.ActiveBarWidth), dims.Size.Y))
 	}
 	return dims
+}
+
+// optionVisual 返回一行的底色与文字色，三档必须两两分得开。
+// 悬停档用 HoverControl——设计语言里「列表行 hover」的指定 token，与 DataGrid 行
+// 悬停同档；原先用的 SurfaceContainerHighest 是「嵌套浮层」的容器色，语义上指弹层
+// 本身而不是其中一行，拿它当高亮时高亮行会和卡片的内边距糊成一片。
+// 选中档与悬停档的底色都是淡色，靠墨色加左侧品牌条区分。
+func optionVisual(selected, hovered bool) (bg, fg color.NRGBA) {
+	switch {
+	case selected:
+		return theme.ColorPrimaryContainer, theme.ColorOnPrimaryContainer
+	case hovered:
+		return theme.ColorHoverControl, theme.ColorOnSurface
+	}
+	return theme.ColorSurfaceContainerLow, theme.ColorOnSurfaceVariant
 }
 
 func (s *SelectBox) layoutDropdownOverlay(gtx gio.Context, th *theme.Theme, offsetY, mainWidth int) gio.Dimensions {

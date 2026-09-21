@@ -36,6 +36,15 @@ const (
 	HeatBarWidth      unit.Dp = 112 // 行内热力条 w-28
 	HeatBarHeight     unit.Dp = 20  // 行内热力条 h-5
 
+	// ---- 下拉弹层收口 ----
+	// 两者必须一起用：只按行数收口，矮窗口里弹层照样垂到窗口外；只按窗口收口，
+	// 高窗口里 40 个库名会铺成一整屏、把工作台全盖住。DropdownAnchorReserve 是
+	// 「窗口顶到弹层顶」的保守预留（TitleBar 40 + TabBar 36 + 执行条 40 + 16 余量）：
+	// 组件拿不到自己的窗口坐标（见 Theme.Viewport 注释），只能按工具栏这一族锚点
+	// 估算。宁可少留两行，也不能让弹层垂出窗口——垂出去的那几行既看不见也滚不到。
+	DropdownMaxRows       unit.Dp = 16
+	DropdownAnchorReserve unit.Dp = 132
+
 	// ---- 表格列宽 ----
 	// 自适应列按内容测量后落在 [ColumnMinWidth, ColumnMaxWidth] 区间：
 	// 下限保证表头与拖动仍可辨识，上限保证一列长文本不会把网格撑到无法横向浏览，

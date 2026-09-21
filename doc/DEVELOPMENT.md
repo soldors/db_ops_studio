@@ -110,7 +110,7 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
 | 错误/死锁/高危 | `ColorError` | `#EF4444` | 错误文本、关闭按钮 |
 | 提示/链接 | `ColorInfo` | `#38BDF8` | 辅助信息 |
 | 图表辅助 | `ColorCyan` / `ColorPurple` | `#06B6D4` / `#8B5CF6` | 仅用于图表配色 |
-| 面板悬停 | `ColorHoverControl` | `#1A202E` | 控件 hover |
+| 面板悬停 | `ColorHoverControl` | `#1A202E` | 控件 hover；列表行 hover（DataGrid 行、SelectBox 下拉行、页签浮层条目）统一走这一档 |
 | 终端表面 | `ColorTerminalSurface` | `#050608` | SSH 终端专用近黑色 |
 | 编辑器表面 | `ColorEditorSurface` | `#08090D` | SQL/API/格式化编辑器 |
 | 文本选区 | `ColorTextSelection` | `#2563EB` / 60% | gvcode、输入框选区 |
@@ -306,8 +306,23 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
   整列都会跳一下。
 - **弹层高度按窗口收口，而不是「往下放不下就往上翻」**：Gio 的 `layout.Context` 只有父级压下来的
   约束（工具栏那一行会把 `Max.Y` 压成行高），组件拿不到自己相对窗口的位置，所以通用意义上的
-  边界翻转无从判断。`Shell.Layout` 因此把根上下文的窗口尺寸每帧写进 `theme.Viewport`，
-  弹层按「整窗高 − 状态栏」收口，够不到的部分交给列表内部滚动 + 方向键到底。
+  边界翻转无从判断。`Shell.Layout` 因此把根上下文的窗口尺寸每帧写进 `theme.Viewport`。
+- **收口是两项一起算的，缺一不可**：`min(视口剩余高, theme.DropdownMaxRows 行)`，下限保证至少露一行。
+  视口剩余高 = `Viewport.Y − StatusBarHeight − DropdownAnchorReserve`。只按行数收口，矮窗口里弹层照样
+  垂到窗口外；只按窗口收口，高窗口里 40 个库名会铺成一整屏、把工作台全盖住。
+  `DropdownAnchorReserve`（132dp）是「窗口顶到弹层顶」的保守预留（标题 40 + 页签 36 + 执行条 40 + 余量），
+  因为拿不到真实锚点只能估：已核对全部长列表落点都在它之下——SQL 查询/API 工具栏 ≈110~112dp，
+  三个 profiler ≈76dp（`Shell.layoutBody` 是横向 Flex，导航栏与工作区上方没有纵向堆叠）。
+  **少减这一项就是「显示不全又滚不动」的根因**：弹层顶部本来在窗口往下 112dp 处，若按「窗高 − 状态栏」
+  取高，底部会垂出窗口一截，垂出去的那几行既看不见也滚不到——滚轮本身是好的。
+- **滚轮在弹层内可用，且只在行上可用**：`gio.List` 的滚动手势挂在行的命中区里，落在卡片那 4dp 内边距
+  上不算。这条链路穿过录制宏也成立（宏只重置命中链的起点，不影响 `pointer.Scroll` 的派发），
+  由 `TestSelectBoxWheelOverRowScrollsPopup` 守住「滚轮能把最后一行滚进可视区」。
+- **三档行底色走 `optionVisual`**：选中 `PrimaryContainer`、悬停 `HoverControl`、其余
+  `SurfaceContainerLow`，墨色也分三档。悬停档不用原先的 `SurfaceContainerHighest`——那是「嵌套浮层」
+  的容器色，指弹层本身而不是其中一行，拿它当高亮会和卡片的内边距糊成一片；`HoverControl` 是设计语言里
+  「列表行 hover」的指定 token，与 `DataGrid` 行悬停、页签浮层同档。判定对比度要跟**相邻行**比
+  （行是满宽绘制的），跟卡片底色比会得出「差异不足」的假结论。
 - **高亮跟随鼠标只能借行自己的命中区**：`widget.Clickable` 的内容是 `op.Record` 录制后回放的，
   而 `input.Router.collect` 在宏边界（`ops.TypeLoad`）会把命中链的起点重置回根区域，
   所以在弹层外面（宏之前）登记的 pass-through tag 不是行的祖先——实测行内的 Move/Press
@@ -845,7 +860,11 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 - 回并基线前确认两份产物不同时写 `history.db`（见第〇节）。
 - SelectBox 下拉的实机手感（2026-09-22 新增，见 3.10.1）：展开后连续按方向键到端点、回车/空格提交、
   Esc 收起后输入法是否仍写不回编辑器；鼠标从主框移入菜单行时高亮是否跟上、在行内按方向键后是否被鼠标抢回；
-  125%/150% DPI 下 32dp 行高与「整窗高 − 状态栏」收口是否仍然合适。
+  125%/150% DPI 下 32dp 行高与「整窗高 − 状态栏 − 132dp 锚点预留」收口是否仍然合适。
+- 数据库/Schema 列表很长时的下拉（2026-09-22 新增，见 3.10.1）：弹层底是否停在窗口内且不再垂出窗口、
+  滚轮划过选项行能否一路滚到最后一个库名（`DropdownMaxRows` 16 行的上限手感是否偏短）；
+  浅/深两档下「划过的行」底色是否一眼看得出来——`HoverControl` 与相邻行底只差 29/8 个色阶通道，
+  闸门只能验三档互不相同，验不出实际观感，这一条若不通过需要换更强的悬停档而不是继续调公式。
 - SQL 查询「显示所有标签」浮层（2026-09-22 新增，见 3.9）：鼠标划过条目是否当帧就亮起来（进程内闸门只能验
   命中状态与底色取谁，验不出 Gio 是否因悬停变化补那一帧重绘）；浅色模式下「当前页签的左侧品牌条 +
   `#E2E8F0` 底」与「划过非当前条目的 `#E2E8F0` 底」是否一眼分得开；条目多到浮层超出窗口底时，
@@ -957,6 +976,7 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-22 | **【副本】** 修正 SQL 查询自动补全浮层候选词「上对齐、要求上下垂直居中」：根因是 `widget.Label` 的盒高取字体 ascent+descent，墨迹只占基线以上 capHeight 那一段，于是「盒子居中」永远比「字居中」高 1~2px（离屏 `cmd/editorprobe` 复刻整条浮层链路，在 1.0/1.25/1.4/1.45/1.5 五档缩放下量得 `dev` 为 −0.5~−1.5px）。新增 `internal/ui/components/ink.go`：`CapHeightPx`（复用 `probeLineMetric` 的按字体/字号/DPI 缓存，实测「H」的墨水高度）、`InkCenterShift`（`baseline − (boxH−capH)/2`，纯函数便于证伪）、`InkCentered`（`op.Record` 包内容 + `op.Offset` 在回放前 Push、回放后立刻 Pop，只平移内容不改回报尺寸，故卡片与行带高度不变）。`layoutCompletionPopup` 在行循环外量一次 `capH`、每行的基线 `Flex` 套 `InkCentered`，右侧 10.5sp 类型说明随同一条基线一起移动。**没有复用 gvcode 的 `editor.InkShift()`**：它按编辑器整行行盒算、descent 与 CJK 回退字体共用，实测在候选行里过冲（`dev` 由 −1.5 翻成 +1.5~+3）。修正后五档缩放全部落在 ±0.5px 内（`op.Offset` 只能走整数像素，这是下限）；SelectBox 下拉行仍是盒居中，未一并改动。新增 `ink_test.go` 6 条守住符号约定与「量不到 capHeight 就不修正」的退化分支，`editorprobe` 改为直接调这两个 helper 复核真实链路。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物 |
 | 09-22 | **【副本】** 修复「鼠标点击自动补全候选词没反应、字打不出来」：候选行的 `widget.Clickable` 在**按下**时执行 `key.FocusCmd` 把键盘焦点抢到自己身上（与 09-21「回车重复触发」同出一条 vendored 行为），而 `layoutEditor` 开头就有「编辑器失去焦点即 `Completion.visible=false`」的规则，于是按下那一帧之后浮层连同行的命中区一起被撤掉，Release 无处可落、`Clicked()` 永不成立。键盘 Tab/Enter 走 `processCompletionKeys`，完全不碰这条链路，所以现象是「键盘能选、鼠标点了没动静」。修法：`layoutCompletionPopup` 的行轮询循环顺带读 `clicks[i].Hovered()`，指针停在候选行上时在浮层布局末尾 `gtx.Execute(key.FocusCmd{Tag: &page.Editor})` 把焦点按回编辑器——命令按入队顺序在 `Router.Frame` 执行，本条排在行的抢占之后，故整次按下-松开浮层都存活，接受后直接可继续打字；没有改 vendored Gio，也没有放宽失焦收起规则（那会让浮层赖在界面上）。新增 `completion_click_test.go` 两条：`TestClickingCompletionRowInsertsCandidate`（按下→浮层仍在且焦点仍在编辑器→松开→文本变 `SELECT`、浮层收起、焦点仍在编辑器）与负对照 `TestPressOutsideCompletionPopupStillDismissesIt`（浮层外 300px 按下仍须收起且不改文本），共用 `newCompletionPopupHarness` 以真实 `input.Router` 逐帧驱动；首行可点坐标由 `revealRow` 用 `Move` 事件扫出而非写死——浮层锚在光标下，编辑器工作区在窗口里随侧栏/工具栏推移，硬编码几何一改布局即静默失效。逐条还原验证：去掉 `FocusCmd` 后第一条在「按下」断言处失败，第二条在两种实现下都通过（说明它守的是「修过头」那个方向）。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在该缺陷（同一份 vendored Gio 与同样的失焦收起规则），**回补需另行授权** |
 | 09-22 | **【副本】** 修复 SQL 查询「显示所有标签」浮层「点条目只关菜单、不切页签」，并给条目加悬停高亮。根因是页签浮层的全屏收起监听排在浮层之后登记、又带 `pointer.PassOp`，于是条目上的按下同时落到收起逻辑：按下那一帧 `tabOverflowOpen=false`，下一帧条目命中区随浮层消失，Release 落空、`Clicked()` 永不成立。修法是把关闭改成**按矩形放行**：`layoutTabOverflow` 记下浮层本帧的宽高与上边（右边缘与视图右边缘对齐，故关闭判定时用页面自己的 `Max.X` 还原矩形），`processTabOverflowDismiss` 只对矩形外的按下收起，矩形内交给条目在松开那一帧收尾。不用 `Hovered()` 做闸门是为了连浮层卡片四角与行间的亚像素缝隙一起放行，也不依赖「按下前必须先有一次 Move」；不用 `Pressed()` 是因为按下后拖出弹层松手会把 `pressed` 永久挂住（见 3.9）。既有的 `TestTabOverflowItemClickIsNotBlockedByDismissTarget` 把 press+release 压在同一帧，恰好绕过这条时序，所以它一直是绿的——真实点击必跨帧，闸门 `newTabOverflowHarness` + `TestTabOverflowItemClickAcrossFramesSwitchesPage` 按「Move→帧、Press→帧、Release→帧」重放，并逐条还原验证：把 `inside()` 短路掉即在「按下」断言处失败。高亮：条目底色改由「当前页签 `SecondaryContainer` / 鼠标划过 `HoverControl` / 其余卡片底」三态决定，`Clickable.Layout` 先排空事件再调绘制回调，故绘制里读 `Hovered()` 就是本帧真值（与 `DataGrid` 行悬停同一写法）；浅色彩色板里 `HoverControl` 与 `SecondaryContainer` 同为 `#E2E8F0`，鼠标划过会把非当前条目染成「当前页签」的样子，故当前页签再补一条与 `DataGrid`/`SelectBox` 同 token 的 `ActiveBarWidth` 左侧品牌条来区分。夹具另需把页签 ID 换成确定值：`newPage` 用 `time.Now().UnixNano()` 生成，同组用例跑得快时几页撞成同一 ID，`switchPage` 只认第一个匹配，症状看着像「切错一格」（既有那条用例已就地规避过，本次是第二次踩到，故写进注释）。新增 `TestTabOverflowItemHoverReportsRow`（划入报悬停、不得串到邻行、移出后电平必须落下）。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在该缺陷（同一份页签浮层与同一条收起链路），**回补需另行授权** |
+| 09-22 | **【副本】** 修复「数据库下拉库太多时显示不全、也无法滚动」并给选项行加悬停底色，改 `internal/ui/components/select_box.go` + `internal/ui/theme/size.go`。① **先证伪了「滚轮坏了」**：用真实 `input.Router` 逐帧把弹层展开、往选项行投 `pointer.Scroll`，`optionList.Position.First` 从 0 走到 6、反向回到 0，滚动链路本身是通的（滚轮落在卡片那 4dp 内边距上不算，只有行上有命中区）。② **真根因是弹层自己垂出窗口**：`popupLimit` 原先按「整窗高 − 状态栏」取高，可弹层顶部本来就在窗口往下 112dp 处（标题 40 + 页签 36 + 执行条 40 + 主框居中余量），400px 高的窗口里就会算出 376px 的弹层、底部超出窗口 88px——超出的那几行既画不出来也滚不到，症状正是「显示不全 + 无法滚动」。组件拿不到自己的窗口原点（见 3.10.1），所以把预留做成 token：新增 `theme.DropdownAnchorReserve` 132dp（逐点核对过所有长列表落点：SQL 查询/API 工具栏 ≈110~112dp，MSSQL/Oracle/SSH profiler ≈76dp，`Shell.layoutBody` 是横向 Flex、模块视图上方没有纵向堆叠，故按 dp 估成立且与 DPI 无关）。③ **收口改成两项一起算**：`min(视口剩余高, theme.DropdownMaxRows 16 行)`、下限一行高。只按行数收口矮窗口照样垂出窗口，只按窗口收口则 40 个库名会铺满一整屏把工作台盖住；`Viewport` 零值（离屏夹具）仍按「不限」，避免夹具里凭空缩列。④ **悬停档换成语义正确的 token**：行底色/墨色抽成 `optionVisual(selected, hovered)` 三档，悬停从 `SurfaceContainerHighest`（那是「嵌套浮层」的容器色，指弹层本身而非其中一行，用它时高亮行与卡片内边距糊成一片）改成 `HoverControl`，与 `DataGrid` 行悬停、页签浮层同档；左侧 3dp 品牌条保留。⑤ 闸门新增 `select_box_popup_test.go` 三条：几何（40 个库名 × 三种窗口高，断言可视行数与「`(Count−1)×行高 + 2×内边距 ≤ 可用高`」，修复前该式实测 360 > 244 直接失败；`Count` 含半行所以不能当高度用）、滚轮（划过选项行能把最后一行滚进可视区、弹层不收起、反向滚回 `First=0 && Offset=0`）、配色（两档色板下断言悬停与相邻行底的最大通道差 ≥16、三档底色与三档墨色两两不等；**不能拿行底与卡片底比**，浅色板只差 6 个通道，而行是满宽绘制的，眼睛比的是相邻行）。`select_box_nav_test.go` 里按旧公式写的算术注释一并更正。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物。真正的「往下放不下就往上翻」仍需在 vendored `app` 层透出窗口原点，不在换肤阶段做。基线 `db_ops_studio` 同源存在该缺陷（同一份 `select_box.go`），**回补需另行授权** |
 
 ---
 

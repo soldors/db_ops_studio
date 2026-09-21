@@ -59,7 +59,7 @@ var (
 	ColorPrimarySelected  = DarkPalette().PrimarySelected  // 结果集单元格选中
 	ColorPrimaryHeat      = DarkPalette().PrimaryHeat      // 行内热力条正常档
 	ColorWarningHeat      = DarkPalette().WarningHeat      // 行内热力条告警档
-	ColorHoverControl     = DarkPalette().HoverControl     // 标题栏窗口按钮悬停
+	ColorHoverControl     = DarkPalette().HoverControl     // 标题栏按钮、列表行悬停底
 	ColorTerminalSurface  = DarkPalette().TerminalSurface  // SSH 终端表面
 	ColorEditorSurface    = DarkPalette().EditorSurface    // SQL/API 编辑器表面
 	ColorTextSelection    = DarkPalette().TextSelection    // 文本选区高亮

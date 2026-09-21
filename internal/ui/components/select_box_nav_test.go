@@ -226,7 +226,8 @@ func TestSelectBoxPopupScrollsToRevealActiveRow(t *testing.T) {
 	sb.Width = unit.Dp(200)
 	layout := func(gtx gio.Context) { sb.Layout(gtx, h.th) }
 
-	// 窗口 240px、状态栏 24px → 弹层最多 216px，装得下 6 行半，12 行必须滚。
+	// 窗口 240px、状态栏 24px、弹层上方界面 132px → 弹层最多 84px，装得下 2 行半，
+	// 12 行必须滚。
 	h.th.Viewport = image.Pt(600, 240)
 	h.click(f32.Pt(100, 14), layout)
 	if sb.optionList.Position.First != 0 {
