@@ -34,10 +34,19 @@ const (
 
 func newResultPanelHarness(t *testing.T) *resultPanelHarness {
 	t.Helper()
+	return newQueryHarness(t, 1)
+}
+
+// newQueryHarness 逐帧驱动整个模块，pages 是起手页签数（0 = 进入模块后的空态）。
+func newQueryHarness(t *testing.T, pages int) *resultPanelHarness {
+	t.Helper()
 	t.Setenv("APPDATA", t.TempDir())
 	closeLoggersForTest(t)
 
 	v := NewView()
+	for i := 0; i < pages; i++ {
+		v.addPage()
+	}
 	h := &resultPanelHarness{t: t, v: v, page: v.currentPage(), gtx: gio.Context{
 		Ops:    new(op.Ops),
 		Metric: unit.Metric{},

@@ -16,7 +16,7 @@ import (
 var batchDriverID atomic.Uint64
 
 func TestExecutionSQLTextPrefersSelection(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	page := v.currentPage()
 	page.Editor.SetText("SELECT 1;\nSELECT 2;")
 	page.Editor.SetCaret(10, 19)
@@ -44,7 +44,7 @@ func TestSplitSQLStatementsKeepsEmbeddedSemicolons(t *testing.T) {
 }
 
 func TestExecuteQueryRunsEveryStatementAndReturnsLastResult(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	prof := config.ConnectionProfile{Type: config.ProfileMSSQL}
 	driverName, drv := registerBatchDriver(map[string][]scriptedResultSet{
 		"SELECT 1": {{

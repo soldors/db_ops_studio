@@ -566,6 +566,32 @@ db_ops_studio_ui/
   ② 拖动类断言每轮前要把 `splitterValue` 拨回同一个已知值，否则某次拖动撞上 520dp 编辑器上限后，
   后续「值没变」其实是「不能再变」，负对照同样假绿。
 
+### 6.3.3 SQL 查询的页签空态
+
+- **进入模块不再自带页签**：`NewView()` 里那句 `v.newPage("Query1.sql", "")` 去掉了，页签只由
+  「+」（`addPage`）、对象浏览器的动作（`newPage(节点名, SQL)`）和工作台的 `OpenWithProfile` 创建。
+- **`currentPage()` 从此可以返回 nil**：它原本在空列表上就地建一页，于是「关掉最后一个页签」会被
+  自己补回来，看着像关闭按钮坏了。空态是合法状态，所以调用方要么自己判空（`runQuery` / `formatSQL` /
+  `exportResult` / `applyDatabaseContext` / 两个 SelectBox 的 `OnChange` / 结果集与执行消息页签的
+  `OnClick`），要么只排在有页签的那条路径后面。`profileForPage`、`executionSQLText`、
+  `syncEnvironmentSelection`、`syncDatabaseOptions`、`processEditorShortcuts` 本来就容忍 nil。
+- **空态只留页签栏**：`layoutBody` 的右侧列变成「页签栏 + 整块 `ColorSurface` 背景」，执行条与编辑器
+  都不排版（`layoutSQLToolbar` 读当前页签的文本与光标位置，硬排就是 nil 解引用）。刻意不放提示文字，
+  「+」就在正上方。`TabOverflow`（显示所有标签）在空态里不注册——点它只会开一张空卡片。
+- **判空必须逐行、在各自排版的那一刻做**：页签的「×」长在 `layoutToolbar` 里，关掉最后一个页签发生在
+  本帧中途。若右侧列在排版前一次性决定「有页签 / 没页签」的分支，后面那行就会拿着已经不存在的页签去
+  排版——实测在 `layoutSQLToolbar` 里 nil 解引用直接崩。写成每行自己 `if len(v.pages) == 0` 才成立。
+  同一条对 `layoutEditor` 也成立：它的 `defer recover` 里原本又调了一次 `v.currentPage().Editor.Text()`，
+  nil 时会在崩溃日志里再崩一次，故把 page 提到函数开头复用。
+- 闸门 `internal/modules/sql_query/empty_state_test.go` 三条：空态（`NewView` 零页签 + 布局两帧后仍零
+  + 页签栏右端扫不到箭头、左端扫得到「+」）、「+」能重新开一页、关掉唯一页签后停在空态且几帧后不再长页。
+  负对照只用**从未被划过**的控件（箭头），划过之后的「×」不能拿 `Hovered()` 判存在与否（见 6.3.2）。
+  四处还原验证：恢复 `closePage` 补页 → 第三条失败；恢复 `NewView` 默认页签 → 三条全失败；
+  去掉逐行判空 → 第三条在 `layoutSQLToolbar` 里当场 nil 崩溃。
+- 组件侧为测试开了 `Chip.Clicked()` / `Chip.CloseClicked()`（与既有 `Button.Clicked()`、
+  `IconButton.Clicked()` 同一约定）：页签的「+」和「×」都是 `Chip`，拿不到命中区就只能直接调回调，
+  而那证明不了屏幕上真点得到。
+
 ### 6.4 API 调试器核心实现
 
 API 调试器当前定位为 DB & Ops Studio 内置的轻量 REST 调试器，优先覆盖临时联调所需的主链路：
@@ -675,7 +701,7 @@ API 调试器当前定位为 DB & Ops Studio 内置的轻量 REST 调试器，�
 | （原型无此分区） | `internal/modules/home` | 副本独有的首页总览，原型只有 9 个 `view-*`（无 home）。仅同步视觉语言：44dp 标题带 → `Inset{Pad16}` 内 KPI 行（`metricCard`：`ColorSurfaceContainer` + `RadiusLg` + `FontMetric 20` 等宽大数字）→ 面板（`Band(PaneTabHeight)` 标题带 + `Inset{Pad12}` 主体） |
 | `view-sql` | `internal/modules/mssql_profiler` | 44dp 工具栏 `Band`、筛选条 `Band(ButtonHeightMini+Pad12)`、32dp 详情页签带 `Band`；事件表平面化；「耗时(ms)」列 `DurationHeat` |
 | `view-ora` | `internal/modules/oracle_profiler` | 44dp 工具栏 `Band` + 32dp 详情页签带 `Band`；会话表平面化；「耗时(ms)」列 `DurationHeat`（1500ms 满格、>800ms 琥珀档） |
-| `view-query` | `internal/modules/sql_query` | 36dp 页签栏 `Band(TabBarHeight)`（溢出菜单弹出点 `Offset(x=宽, y=36dp)`）；40dp SQL 执行条 `Band(ExecBarHeight, ColorSurfaceContainer)`；左侧对象树 `ColorSurfaceContainerLow` + 搜索行 + `border-r`；编辑器 `ColorEditorSurface`；结果区 32dp 页签带 + 平面 Grid + 24dp 状态带 |
+| `view-query` | `internal/modules/sql_query` | 36dp 页签栏 `Band(TabBarHeight)`（溢出菜单弹出点 `Offset(x=宽, y=36dp)`；无页签时只留「+」，执行条以下换成整块 `ColorSurface` 背景，见 6.3.3）；40dp SQL 执行条 `Band(ExecBarHeight, ColorSurfaceContainer)`；左侧对象树 `ColorSurfaceContainerLow` + 搜索行 + `border-r`；编辑器 `ColorEditorSurface`；结果区 32dp 页签带 + 平面 Grid + 24dp 状态带 |
 | `view-api` | `internal/modules/api_client` | 44dp 工具栏 `Band` + 3 处分区小标题 `Band`；请求/响应分栏平面化；状态码走徽章语义色 |
 | `view-ssh` | `internal/modules/ssh_terminal` | 44dp 主机/连接工具栏 `Band`；终端表面 `ColorTerminalSurface`；底部快捷命令条用 `Min.Y=QuickBarHeight` + `FillRect` **顶**边细线（原型是 `border-t`，不能套自带 `border-b` 的 `Band`）；SFTP 列表平面化 |
 | `view-format` | `internal/modules/format` | 44dp 工具栏 `Band` → 32dp 面板小标题带（右端"N 字符"或状态文字，错误态 `ColorError`）→ `ColorEditorSurface` + `Inset{Pad12}` 编辑器，占位符 `ColorOutline` |
@@ -894,6 +920,11 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
   「收起」后条带与「展开」按钮是否仍留在窗口底、再展开能否回到收起前的编辑/结果比例（拖动编辑器与结果框
   之间的分隔带后再收起展开，验证比例没被重置）；窗口拉到很窄时「导出」与「收起」两个按钮是否换行或重叠。
   125%/150% DPI 下 32dp 条带 + 28dp 按钮的可点性同样要实机确认——进程内闸门按 1px/dp 量，验不出真实缩放。
+- SQL 查询的页签空态（2026-09-22 新增，见 6.3.3）：进入模块是否真的一个页签都没有、只剩「+」和一块空背景，
+  这块空背景看着像「正常待输入」还是像「界面坏了」（当前刻意不放提示文字，若判为后者再加一句）；
+  关掉唯一页签（有文本时先弹确认）是否停在空态、不再自己长回来；空态下点「+」、双击对象树的库/表、
+  工作台的「新建查询」三条入口能否回到编辑器；关掉再新建后，实例/数据库下拉与对象浏览器的选中态是否还对；
+  125%/150% DPI 与很窄窗口下页签栏只剩「+」时的排布。
 
 ---
 
@@ -1003,6 +1034,7 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-22 | **【副本】** 修复 SQL 查询「显示所有标签」浮层「点条目只关菜单、不切页签」，并给条目加悬停高亮。根因是页签浮层的全屏收起监听排在浮层之后登记、又带 `pointer.PassOp`，于是条目上的按下同时落到收起逻辑：按下那一帧 `tabOverflowOpen=false`，下一帧条目命中区随浮层消失，Release 落空、`Clicked()` 永不成立。修法是把关闭改成**按矩形放行**：`layoutTabOverflow` 记下浮层本帧的宽高与上边（右边缘与视图右边缘对齐，故关闭判定时用页面自己的 `Max.X` 还原矩形），`processTabOverflowDismiss` 只对矩形外的按下收起，矩形内交给条目在松开那一帧收尾。不用 `Hovered()` 做闸门是为了连浮层卡片四角与行间的亚像素缝隙一起放行，也不依赖「按下前必须先有一次 Move」；不用 `Pressed()` 是因为按下后拖出弹层松手会把 `pressed` 永久挂住（见 3.9）。既有的 `TestTabOverflowItemClickIsNotBlockedByDismissTarget` 把 press+release 压在同一帧，恰好绕过这条时序，所以它一直是绿的——真实点击必跨帧，闸门 `newTabOverflowHarness` + `TestTabOverflowItemClickAcrossFramesSwitchesPage` 按「Move→帧、Press→帧、Release→帧」重放，并逐条还原验证：把 `inside()` 短路掉即在「按下」断言处失败。高亮：条目底色改由「当前页签 `SecondaryContainer` / 鼠标划过 `HoverControl` / 其余卡片底」三态决定，`Clickable.Layout` 先排空事件再调绘制回调，故绘制里读 `Hovered()` 就是本帧真值（与 `DataGrid` 行悬停同一写法）；浅色彩色板里 `HoverControl` 与 `SecondaryContainer` 同为 `#E2E8F0`，鼠标划过会把非当前条目染成「当前页签」的样子，故当前页签再补一条与 `DataGrid`/`SelectBox` 同 token 的 `ActiveBarWidth` 左侧品牌条来区分。夹具另需把页签 ID 换成确定值：`newPage` 用 `time.Now().UnixNano()` 生成，同组用例跑得快时几页撞成同一 ID，`switchPage` 只认第一个匹配，症状看着像「切错一格」（既有那条用例已就地规避过，本次是第二次踩到，故写进注释）。新增 `TestTabOverflowItemHoverReportsRow`（划入报悬停、不得串到邻行、移出后电平必须落下）。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在该缺陷（同一份页签浮层与同一条收起链路），**回补需另行授权** |
 | 09-22 | **【副本】** 修复「数据库下拉库太多时显示不全、也无法滚动」并给选项行加悬停底色，改 `internal/ui/components/select_box.go` + `internal/ui/theme/size.go`。① **先证伪了「滚轮坏了」**：用真实 `input.Router` 逐帧把弹层展开、往选项行投 `pointer.Scroll`，`optionList.Position.First` 从 0 走到 6、反向回到 0，滚动链路本身是通的（滚轮落在卡片那 4dp 内边距上不算，只有行上有命中区）。② **真根因是弹层自己垂出窗口**：`popupLimit` 原先按「整窗高 − 状态栏」取高，可弹层顶部本来就在窗口往下 112dp 处（标题 40 + 页签 36 + 执行条 40 + 主框居中余量），400px 高的窗口里就会算出 376px 的弹层、底部超出窗口 88px——超出的那几行既画不出来也滚不到，症状正是「显示不全 + 无法滚动」。组件拿不到自己的窗口原点（见 3.10.1），所以把预留做成 token：新增 `theme.DropdownAnchorReserve` 132dp（逐点核对过所有长列表落点：SQL 查询/API 工具栏 ≈110~112dp，MSSQL/Oracle/SSH profiler ≈76dp，`Shell.layoutBody` 是横向 Flex、模块视图上方没有纵向堆叠，故按 dp 估成立且与 DPI 无关）。③ **收口改成两项一起算**：`min(视口剩余高, theme.DropdownMaxRows 16 行)`、下限一行高。只按行数收口矮窗口照样垂出窗口，只按窗口收口则 40 个库名会铺满一整屏把工作台盖住；`Viewport` 零值（离屏夹具）仍按「不限」，避免夹具里凭空缩列。④ **悬停档换成语义正确的 token**：行底色/墨色抽成 `optionVisual(selected, hovered)` 三档，悬停从 `SurfaceContainerHighest`（那是「嵌套浮层」的容器色，指弹层本身而非其中一行，用它时高亮行与卡片内边距糊成一片）改成 `HoverControl`，与 `DataGrid` 行悬停、页签浮层同档；左侧 3dp 品牌条保留。⑤ 闸门新增 `select_box_popup_test.go` 三条：几何（40 个库名 × 三种窗口高，断言可视行数与「`(Count−1)×行高 + 2×内边距 ≤ 可用高`」，修复前该式实测 360 > 244 直接失败；`Count` 含半行所以不能当高度用）、滚轮（划过选项行能把最后一行滚进可视区、弹层不收起、反向滚回 `First=0 && Offset=0`）、配色（两档色板下断言悬停与相邻行底的最大通道差 ≥16、三档底色与三档墨色两两不等；**不能拿行底与卡片底比**，浅色板只差 6 个通道，而行是满宽绘制的，眼睛比的是相邻行）。`select_box_nav_test.go` 里按旧公式写的算术注释一并更正。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物。真正的「往下放不下就往上翻」仍需在 vendored `app` 层透出窗口原点，不在换肤阶段做。基线 `db_ops_studio` 同源存在该缺陷（同一份 `select_box.go`），**回补需另行授权** |
 | 09-22 | **【副本】** SQL 查询结果框改为「按需出现 + 可收起」，改 `internal/modules/sql_query/view.go`。① **新建页不再画一条空结果框**：`layoutEditorAndResult` 在 `QueryPage.resultActivated()` 为假时只排编辑器，分隔条与其 ±15px 拖动命中区一起不注册（留着就是在编辑器中间横一条拖不出任何东西的带子）。激活判据取「页内有状态可看」（`page.Status != ""`）而非新增「已跑过查询」布尔量——执行中/成功/失败/导出提示/生成建表语句/加载源码六条路径都写 `Status`，加字段会漏掉后几条只报状态不落结果的，界面上就会出现「跑了东西但什么都看不到」。② **导出右侧新增「收起 / 展开」按钮**（`resultCollapse`，Tonal 纯文本，与对象资源管理器的 `schemaCollapse` 同一族）：收起只折掉表格与「共 N 行 | 耗时」状态条，头部条带留在窗口底部，否则展开入口跟着一起消失。为此把条带从 `layoutResult` 抽成 `layoutResultBand` 供两条路径复用，「结果集 N (x 行)」标签的刷新也一并搬进去（留在 `layoutResult` 里收起态就不更新行数）。③ 收起不动数据也不动 `splitterValue`，展开回到上次拖出的比例；查询完成**不**自动展开（用户收起来就是为了腾编辑器空间，弹回去等于替他做决定，行数由条带标签回报）。④ 闸门新增 `result_panel_test.go`：真实 `input.Router` 驱动整模块、扫指针命中点判定那块界面在不在，三条用例（新建页点不到导出、收起后条带下移且展开按钮仍可点、隐藏后分隔带拖不动）逐条做过还原验证——把隐藏/收起分支短路掉，对应断言立刻失败。两处假绿写法已记进 6.3.2：控件不再被布局时 `gesture.Click` 的悬停电平会残留，不能用 `Hovered()` 判「不在了」；拖动断言每轮必须把比例拨回同一已知值，否则撞上 520dp 编辑器上限后「值没变」其实是「不能再变」。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物；`module-query.png` 复核新建页已是整块编辑器。基线 `db_ops_studio` 同源，**回补需另行授权** |
+| 09-22 | **【副本】** SQL 查询去掉默认页签、允许关掉最后一个页签，改 `internal/modules/sql_query/view.go` + `internal/ui/components/chip.go`。① `NewView()` 不再 `newPage("Query1.sql")`；`currentPage()` 在空列表上**返回 nil 而不是就地建页**（旧行为让「关掉最后一个页签」立刻被自己补回来，看着像关闭按钮坏了），`closePage` 里的补页分支一并删掉；由此逐个给 `runQuery`/`formatSQL`/`exportResult`/`applyDatabaseContext`/两个 SelectBox 的 `OnChange`/结果集与执行消息页签的 `OnClick` 加判空（`profileForPage`、`executionSQLText`、`syncEnvironmentSelection`、`syncDatabaseOptions`、`processEditorShortcuts` 本就容忍 nil）。② 空态主区＝页签栏 + 整块 `ColorSurface` 背景（`layoutEmptyEditorArea`），执行条与编辑器不排版，`TabOverflow` 箭头也不注册（点它只会开一张空卡片）；不放提示文字，「+」就在正上方。③ **踩到的真坑是判空时机**：页签的「×」长在 `layoutToolbar` 里，关掉最后一个页签发生在本帧中途，右侧列若在排版前一次性选分支，下一行就会拿着已消失的页签去排版，实测在 `layoutSQLToolbar` 里 nil 解引用当场崩；改成每行各自 `if len(v.pages) == 0` 才成立。`layoutEditor` 的 `defer recover` 里原本又调一次 `v.currentPage().Editor.Text()`（nil 时会在崩溃日志里再崩一次），把 page 提到函数开头复用。④ 闸门新增 `empty_state_test.go` 三条（空态、点「+」回到有页签态、关掉唯一页签后不再长页），负对照只用从未被划过的控件（划过之后的「×」不能拿 `Hovered()` 判存在，见 6.3.2）；四处还原验证：恢复 `closePage` 补页 → 第三条失败，恢复 `NewView` 默认页签 → 三条全失败，去掉逐行判空 → 第三条当场 nil 崩溃。组件侧为测试开 `Chip.Clicked()`/`Chip.CloseClicked()`（与 `Button.Clicked()` 同约定），既有夹具统一改走新的 `newTestView()`（`NewView()` + 一页），空态用例直接用 `NewView()`。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物；`module-query.png` 复核空态只剩「+」。基线 `db_ops_studio` 同源，**回补需另行授权** |
 
 ---
 

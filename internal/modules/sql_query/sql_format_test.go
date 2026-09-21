@@ -29,6 +29,15 @@ func closeSchemaLogForTest(t *testing.T) {
 	t.Cleanup(diagnostics.CloseEditorLogger)
 }
 
+// newTestView 构造一个「已经开着一页」的视图。模块进入时不再自带页签，
+// 而绝大多数用例量的就是有一页时的行为；直接 NewView() 再 currentPage()
+// 会拿到 nil。空态本身要用例请继续用 NewView()。
+func newTestView() *View {
+	v := NewView()
+	v.addPage()
+	return v
+}
+
 // ---------- 语法高亮分词 ----------
 
 func tokensOf(text string) []hlToken { return highlightTokens(text) }
@@ -121,7 +130,7 @@ func TestBuildDisplayRunsCoversAllRunesWithTableColor(t *testing.T) {
 // ---------- 页签顺序与库节点建页 ----------
 
 func TestNewPagePrependsNewestFirst(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	v.addPage() // Query2.sql
 	v.addPage() // Query3.sql
 	if v.activePage != 0 {
@@ -145,7 +154,7 @@ func TestNewPagePrependsNewestFirst(t *testing.T) {
 func TestSelectDatabaseNodeDoesNotTouchCurrentPage(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	closeSchemaLogForTest(t)
-	v := NewView()
+	v := newTestView()
 	prof := config.ConnectionProfile{
 		ID: "p1", Name: "核心-账务库", Type: config.ProfileOracle,
 		User: "scott", Service: "ORCL",
@@ -187,7 +196,7 @@ func TestSelectDatabaseNodeDoesNotTouchCurrentPage(t *testing.T) {
 func TestSyncDatabaseOptionsKeepsPendingScope(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	closeSchemaLogForTest(t)
-	v := NewView()
+	v := newTestView()
 	prof := config.ConnectionProfile{
 		ID: "p1", Name: "本机", Type: config.ProfileMSSQL,
 		Host: "127.0.0.1", Port: 1433, User: "sa",
@@ -237,7 +246,7 @@ func TestSyncDatabaseOptionsKeepsPendingScope(t *testing.T) {
 func TestAddPageBindsSelectedScope(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	closeSchemaLogForTest(t)
-	v := NewView()
+	v := newTestView()
 	prof := config.ConnectionProfile{
 		ID: "p1", Name: "核心-账务库", Type: config.ProfileOracle,
 		User: "scott", Service: "ORCL",

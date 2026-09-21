@@ -289,7 +289,7 @@ func NewView() *View {
 
 	v.pageChips = make(map[string]*components.Chip)
 
-	v.newPage("Query1.sql", "")
+	// 进入模块时不给默认页签：页签由「+」或对象浏览器的动作按需创建。
 	v.NewTab.OnClick = v.addPage
 	v.TabOverflow.OnClick = func() { v.tabOverflowOpen = !v.tabOverflowOpen }
 	v.schemaSearch = components.TextField{Placeholder: "筛选对象...", PrefixIcon: icons.IconSearch, Width: unit.Dp(166)}
@@ -323,6 +323,9 @@ func NewView() *View {
 	v.Schema.OnChange = func(i int) {
 		if len(v.Schema.Options) > i {
 			page := v.currentPage()
+			if page == nil {
+				return
+			}
 			page.Database = v.Schema.Options[i]
 			v.activeScope.Connection = page.Connection
 			v.activeScope.Database = page.Database
@@ -336,6 +339,9 @@ func NewView() *View {
 	v.Instance.OnChange = func(i int) {
 		if i < len(v.instanceReal) {
 			page := v.currentPage()
+			if page == nil {
+				return
+			}
 			page.Connection = v.instanceReal[i]
 			page.Database = ""
 			v.activeScope.Connection = page.Connection
@@ -343,8 +349,16 @@ func NewView() *View {
 			v.loadSchema()
 		}
 	}
-	v.ResultTab.OnClick = func() { v.currentPage().ShowMessage = false }
-	v.MessageTab.OnClick = func() { v.currentPage().ShowMessage = true }
+	v.ResultTab.OnClick = func() {
+		if page := v.currentPage(); page != nil {
+			page.ShowMessage = false
+		}
+	}
+	v.MessageTab.OnClick = func() {
+		if page := v.currentPage(); page != nil {
+			page.ShowMessage = true
+		}
+	}
 	v.ExportResult.OnClick = v.exportResult
 	v.resultCollapse.OnClick = v.toggleResultPanel
 	v.closeCancel.OnClick = func() { v.confirmClose = false }
@@ -563,11 +577,15 @@ func (v *View) toggleResultPanel() {
 }
 
 func (v *View) applyDatabaseContext(sqlText string) string {
-	dbName := v.currentPage().Database
+	page := v.currentPage()
+	if page == nil {
+		return sqlText
+	}
+	dbName := page.Database
 	if dbName == "" {
 		return sqlText
 	}
-	p := v.profileForPage(v.currentPage())
+	p := v.profileForPage(page)
 	if p == nil {
 		return sqlText
 	}
@@ -587,6 +605,9 @@ func (v *View) runQuery() {
 		return
 	}
 	page := v.currentPage()
+	if page == nil {
+		return
+	}
 	p := v.profileForPage(page)
 	if p == nil {
 		v.setStatus("请先在设置中维护数据库资产")
@@ -785,6 +806,9 @@ func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 // 光标按原 rune 偏移尽量回位。
 func (v *View) formatSQL() {
 	page := v.currentPage()
+	if page == nil {
+		return
+	}
 	sqlText := page.Editor.Text()
 	if strings.TrimSpace(sqlText) == "" {
 		v.setStatus("请输入 SQL 语句")
@@ -1718,10 +1742,14 @@ ORDER BY ROUTINE_NAME`, database)
 	return children, rows.Err()
 }
 
+// currentPage 返回当前页签，**一个页签都没有时返回 nil**：这里曾经会在空列表上
+// 就地建一个 Query1.sql，于是「关掉最后一个页签」立刻被自己补回来，界面上看着像
+// 关闭按钮坏了。空态是合法状态（主区只剩背景），所以调用方要么自己判空，要么就
+// 只在有页签的路径里被调到。
 func (v *View) currentPage() *QueryPage {
 	if v.activePage < 0 || v.activePage >= len(v.pages) {
 		if len(v.pages) == 0 {
-			return v.newPage("Query1.sql", "")
+			return nil
 		}
 		v.activePage = 0
 	}
@@ -1941,9 +1969,6 @@ func (v *View) closePage(id string) {
 			if v.activePage >= len(v.pages) {
 				v.activePage = len(v.pages) - 1
 			}
-			if v.activePage < 0 {
-				v.newPage("Query1.sql", "")
-			}
 			return
 		}
 	}
@@ -1954,6 +1979,9 @@ func (v *View) exportResult() {
 		return
 	}
 	page := v.currentPage()
+	if page == nil {
+		return
+	}
 	if len(page.Grid.Rows) == 0 {
 		v.setStatus("没有可导出的结果")
 		page.Status = v.status
@@ -2517,13 +2545,19 @@ func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return gio.Stack{}.Layout(gtx,
 		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
 			return components.Band(gtx, theme.TabBarHeight, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
-				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+				children := []gio.FlexChild{
 					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.NewTab.Layout(gtx, th) }),
 					gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
 					gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutTabList(gtx, th) }),
-					gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.TabOverflow.Layout(gtx, th) }),
-				)
+				}
+				if len(v.pages) > 0 {
+					// 没有页签时收起「显示所有标签」：点了只会开一张空卡片。
+					children = append(children,
+						gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.TabOverflow.Layout(gtx, th) }),
+					)
+				}
+				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx, children...)
 			})
 		}),
 		gio.Stacked(func(gtx gio.Context) gio.Dimensions { return v.layoutTabOverflow(gtx, th) }),
@@ -2635,10 +2669,23 @@ func (v *View) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		}))
 	}
 	children = append(children, gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+		// 每一行各自判空，判定时机必须落在自己排版的那一刻：页签的「×」就长在
+		// layoutToolbar 里，关掉最后一个页签发生在本帧的中途，后面几行若在排版前
+		// 就统一决定分支，会拿着已经不存在的页签去排版（currentPage() 返回 nil → 崩）。
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutToolbar(gtx, th) }),
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSQLToolbar(gtx, th) }),
-			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutEditorAndResult(gtx, th) }),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				if len(v.pages) == 0 {
+					return gio.Dimensions{}
+				}
+				return v.layoutSQLToolbar(gtx, th)
+			}),
+			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+				if len(v.pages) == 0 {
+					return v.layoutEmptyEditorArea(gtx, th)
+				}
+				return v.layoutEditorAndResult(gtx, th)
+			}),
 		)
 	}))
 	return gio.Stack{}.Layout(gtx,
@@ -3936,6 +3983,17 @@ func schemaNodeColor(active bool) color.NRGBA {
 	return theme.ColorSurfaceContainerLow
 }
 
+// layoutEmptyEditorArea 是一个页签都没有时主区的样子：只有窗口底色，没有编辑器、
+// 没有执行条、也没有结果框。刻意不放提示文字——「+」就在正上方，多一句说明只是
+// 把这块背景占掉。
+func (v *View) layoutEmptyEditorArea(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
+	return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
+		return gio.Dimensions{Size: gtx.Constraints.Max}
+	})
+}
+
 func (v *View) layoutEditorAndResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.splitterTotalH = float32(gtx.Constraints.Max.Y)
 	if v.splitterTotalH <= 0 {
@@ -4614,14 +4672,17 @@ func completionPrefixWidth(gtx gio.Context, prefix string) int {
 }
 
 func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) (dims gio.Dimensions) {
+	page := v.currentPage()
+	if page == nil {
+		return v.layoutEmptyEditorArea(gtx, th)
+	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			diagnostics.Editorf("[gvcode] layout panic value=%v text_len=%d constraints=%v stack=%s",
-				recovered, len([]rune(v.currentPage().Editor.Text())), gtx.Constraints, debug.Stack())
+				recovered, len([]rune(page.Editor.Text())), gtx.Constraints, debug.Stack())
 			dims = gio.Dimensions{Size: gtx.Constraints.Max}
 		}
 	}()
-	page := v.currentPage()
 	page.Editor.LineHeight = theme.CurrentEditorLineHeight()
 	page.Editor.WrapLine = theme.CurrentEditorWordWrap()
 	page.Editor.UpdateTextStyles(v.gvcodeStyles(gtx, th, page))

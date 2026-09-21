@@ -8,7 +8,7 @@ import (
 )
 
 func TestMySQLDSNUsesDefaultPortAndUTF8(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	driver, dsn, err := v.buildDSN(&config.ConnectionProfile{
 		Type: config.ProfileMySQL, Host: "db.example", User: "app",
 		Password: "p@ss", Database: "sales",
@@ -40,7 +40,7 @@ func TestMySQLSchemaTreeUsesDatabaseAsScope(t *testing.T) {
 }
 
 func TestMySQLSchemaActions(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	p := &config.ConnectionProfile{Type: config.ProfileMySQL}
 	table := &SchemaNode{Name: "orders", Kind: SchemaTable, Database: "sales", Payload: "sales"}
 	qualifiedTable := quoteMySQLIdentifier("sales") + "." + quoteMySQLIdentifier("orders")

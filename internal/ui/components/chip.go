@@ -100,6 +100,12 @@ func (c *Chip) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	})
 }
 
+// Clicked 与 CloseClicked 暴露两块命中区，供测试扫描真实坐标（与 Button.Clicked 同一约定）：
+// 页签的「+」和「×」都是 Chip，拿不到命中区就只能直接调回调，而那证明不了屏幕上真点得到。
+func (c *Chip) Clicked() *widget.Clickable { return &c.click }
+
+func (c *Chip) CloseClicked() *widget.Clickable { return &c.closeClick }
+
 // ChipForeground 返回 Chip 当前配色，供外部绘制关闭按钮时保持一致。
 func (c *Chip) ChipForeground() color.NRGBA {
 	if c.Selected {

@@ -23,7 +23,7 @@ import (
 )
 
 func TestDrainExportResultsUpdatesOriginalPage(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	page := v.currentPage()
 	page.Status = "正在导出..."
 	v.exportRunning = true
@@ -43,7 +43,7 @@ func TestDrainExportResultsUpdatesOriginalPage(t *testing.T) {
 }
 
 func TestLayoutResultFillsAvailableWidth(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	th := theme.New()
 	var ops op.Ops
 	gtx := gio.Context{
@@ -58,7 +58,7 @@ func TestLayoutResultFillsAvailableWidth(t *testing.T) {
 }
 
 func TestLayoutEditorFillsAvailableSurface(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	th := theme.New()
 	var ops op.Ops
 	gtx := gio.Context{
@@ -73,7 +73,7 @@ func TestLayoutEditorFillsAvailableSurface(t *testing.T) {
 }
 
 func TestApplyResultPreservesAllColumns(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	page := v.currentPage()
 	v.applyResult(page, ResultSet{
 		Columns: []ResultColumn{
@@ -97,7 +97,7 @@ func TestApplyResultPreservesAllColumns(t *testing.T) {
 // TestApplyResultResetsSortAndPage 锁住换结果时的视图状态：排序与页号都属于
 // 上一份结果，留下来会把新表按语义无关的列悄悄排好，甚至停在一个空页上。
 func TestApplyResultResetsSortAndPage(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	page := v.currentPage()
 	result := func(values ...string) ResultSet {
 		rows := make([][]string, 0, len(values))
@@ -161,7 +161,7 @@ func TestNormalizeResultSetPadsShortRows(t *testing.T) {
 }
 
 func TestApplyResultUsesCleanTitleWithoutDatabaseType(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	page := v.currentPage()
 	v.applyResult(page, ResultSet{
 		Columns: []ResultColumn{{Name: "visitor_name"}},
@@ -197,7 +197,7 @@ func TestFilterSchemaRowsKeepsMatchingAncestors(t *testing.T) {
 }
 
 func TestQuoteObjectNameUsesDatabaseIdentifierRules(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	got := v.quoteObjectName("dbo.Order Details")
 	if got != "[dbo].[Order Details]" {
 		t.Fatalf("quoted object = %q", got)
@@ -218,7 +218,7 @@ func TestMSSQLHiddenSchemaFiltersSystemRoles(t *testing.T) {
 }
 
 func TestSchemaMenuItemsByObjectKind(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	cases := []struct {
 		kind SchemaKind
 		want []string
@@ -256,7 +256,7 @@ func TestSchemaMenuSQLUsesProfileQuoting(t *testing.T) {
 }
 
 func TestSchemaMenuSQLBuildsValidMSSQLSourceLookup(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	node := &SchemaNode{Name: "dbo.f_dn_scheduling_color", Schema: "dbo", Kind: SchemaFunction}
 	got := v.schemaMenuSQL("source", node, v.schemaNodeObjectName(node, &config.ConnectionProfile{Type: config.ProfileMSSQL}), &config.ConnectionProfile{Type: config.ProfileMSSQL})
 	want := "SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.f_dn_scheduling_color'));"
@@ -417,7 +417,7 @@ func TestSchemaRightClickKeepsTargetAndBodyCoordinates(t *testing.T) {
 	}})
 	t.Cleanup(func() { config.SetProfiles(nil) })
 
-	v := NewView()
+	v := newTestView()
 	th := theme.New()
 	var r input.Router
 	gtx := gio.Context{
@@ -551,7 +551,7 @@ func TestSchemaTreeDoubleClickExpandsCategory(t *testing.T) {
 	t.Cleanup(diagnostics.CloseSchemaLogger)
 
 	th := theme.New()
-	v := NewView()
+	v := newTestView()
 
 	var r input.Router
 	gtx := gio.Context{
@@ -667,7 +667,7 @@ func TestSchemaRowsAreCachedUntilTreeChanges(t *testing.T) {
 	}
 	root.Children = []*SchemaNode{category}
 
-	v := NewView()
+	v := newTestView()
 	v.schemaRoot = root
 	v.ensureSchemaRows()
 	if got := len(v.schemaRows); got != 3 {
@@ -697,7 +697,7 @@ func TestLoadedSchemaToggleRequestsFollowUpFrame(t *testing.T) {
 	}
 	root.Children = []*SchemaNode{category}
 
-	v := NewView()
+	v := newTestView()
 	v.schemaRoot = root
 	v.ensureSchemaRows()
 	invalidations := 0
@@ -721,7 +721,7 @@ func TestLoadedSchemaToggleRequestsFollowUpFrame(t *testing.T) {
 }
 
 func TestSchemaRowsPatchKeepsScrollAnchorAcrossCollapseAndExpand(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	parent := &SchemaNode{
 		Name: "表", Kind: SchemaFolder, NodeType: "tables", Loaded: true, Expanded: true,
 		Children: []*SchemaNode{
@@ -781,7 +781,7 @@ func TestSchemaTreeDoubleClickStartsLoad(t *testing.T) {
 	}})
 
 	th := theme.New()
-	v := NewView()
+	v := newTestView()
 	// 先让资产同步落定：此后 profile 列表未变，syncProfiles 不再重建下面播种的对象树。
 	v.syncProfiles()
 
@@ -850,7 +850,7 @@ func schemaPaths(v *View) []string {
 }
 
 func TestNewViewUsesPrototypeEditorResultRatio(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	if v.splitterValue != 0.70 {
 		t.Fatalf("splitter ratio = %v, want 0.70", v.splitterValue)
 	}
@@ -873,7 +873,7 @@ func TestCategoryNodesPreserveDatabaseAndSchemaScope(t *testing.T) {
 }
 
 func TestSyncDatabaseOptionsIsBoundToActivePageConnection(t *testing.T) {
-	v := NewView()
+	v := newTestView()
 	v.instanceReal = []string{"连接A", "连接B"}
 	v.Instance.Options = []string{"连接A · MSSQL", "连接B · Oracle"}
 	v.Instance.Selected = 0
@@ -916,7 +916,7 @@ func TestProfileDisplayLabelShowsEngineType(t *testing.T) {
 // 3) 页签默认库为该 Schema 而非服务名。
 func TestSyncDatabaseOptionsOraclePrefersLoginUser(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
-	v := NewView()
+	v := newTestView()
 	prof := config.ConnectionProfile{
 		ID: "p1", Name: "核心-账务库", Type: config.ProfileOracle,
 		Host: "10.0.0.8", Port: 1521,
@@ -983,7 +983,7 @@ func TestIsOracleNonSchemaTarget(t *testing.T) {
 // TestSyncDatabaseOptionsMSSQLFallbackUsesDatabaseField MSSQL 保持原兜底行为。
 func TestSyncDatabaseOptionsMSSQLFallbackUsesDatabaseField(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
-	v := NewView()
+	v := newTestView()
 	prof := config.ConnectionProfile{
 		ID: "p2", Name: "生产-ERP主库", Type: config.ProfileMSSQL,
 		Host: "127.0.0.1", Port: 1433, User: "sa", Database: "ERP",
@@ -1072,7 +1072,7 @@ func TestObjectTreeSurvivesNewPageOnOtherProfile(t *testing.T) {
 	})
 	t.Cleanup(func() { config.SetProfiles(nil) })
 
-	v := NewView()
+	v := newTestView()
 	th := theme.New()
 	var r input.Router
 	gtx := gio.Context{
@@ -1125,7 +1125,7 @@ func TestNewPageHandsFocusToEditor(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	closeLoggersForTest(t)
 
-	v := NewView()
+	v := newTestView()
 	th := theme.New()
 	var r input.Router
 	gtx := gio.Context{

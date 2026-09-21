@@ -21,7 +21,7 @@ func TestTabOverflowClosesOnOutsidePress(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	closeLoggersForTest(t)
 
-	v := NewView()
+	v := newTestView()
 	v.addPage()
 	v.addPage()
 	v.tabOverflowOpen = true
@@ -59,7 +59,7 @@ func TestTabOverflowStaysOpenWhenNoPress(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	closeLoggersForTest(t)
 
-	v := NewView()
+	v := newTestView()
 	v.addPage()
 	v.tabOverflowOpen = true
 
@@ -87,7 +87,7 @@ func TestTabOverflowItemClickIsNotBlockedByDismissTarget(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	closeLoggersForTest(t)
 
-	v := NewView()
+	v := newTestView()
 	v.addPage()
 	v.addPage()
 	// Page IDs are time-based in production and can collide on the coarse test
@@ -153,7 +153,7 @@ func newTabOverflowHarness(t *testing.T, pages int) *tabOverflowHarness {
 	t.Setenv("APPDATA", t.TempDir())
 	closeLoggersForTest(t)
 
-	v := NewView()
+	v := newTestView()
 	for i := 1; i < pages; i++ {
 		v.addPage()
 	}

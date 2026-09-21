@@ -31,7 +31,7 @@ func newCompletionPopupHarness(t *testing.T) *completionPopupHarness {
 	t.Setenv("APPDATA", t.TempDir())
 	closeLoggersForTest(t)
 
-	v := NewView()
+	v := newTestView()
 	v.addPage()
 	page := v.currentPage()
 	// SetText 会把光标退回开头，而补全按「光标处的标识符」取前缀，必须把光标放到词尾。
