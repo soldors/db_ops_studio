@@ -894,10 +894,10 @@ func (v *View) refresh() {
 
 	cols := []components.Column{
 		{Title: "#", Width: unit.Dp(40), Mono: true},
-		{Title: "名称", Flex: 1},
+		{Title: "名称", Flex: 1, Sortable: true},
 		// ORACLE 徽章含内边距约需 50dp，70dp 扣除单元格内边距后不够而换行。
-		{Title: "类型", Width: unit.Dp(92)},
-		{Title: "目标地址", Flex: 1.2},
+		{Title: "类型", Width: unit.Dp(92), Sortable: true},
+		{Title: "目标地址", Flex: 1.2, Sortable: true},
 	}
 	rows := make([]components.Row, 0, len(list))
 	for i, p := range list {

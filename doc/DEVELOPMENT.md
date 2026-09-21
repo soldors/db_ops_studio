@@ -37,7 +37,7 @@
 - 副本里这 5 个改动**不是** Phase 6 产生的，是从基线脏工作区一起复制过来的：`third_party/gioui/app/internal/windows/windows.go`、`third_party/gioui/app/os_windows.go`、`cmd/studio/window_transitions_windows_test.go`、`third_party/gioui/app/window_mode_windows.go`、`third_party/gioui/app/window_mode_windows_test.go`（窗口生命周期/原生最大化那批），另有继承的未跟踪原型 `doc/fluent2.html`、`doc/vscode.html`。区分归属时以本节列表为准，勿把它们当作换肤改动回并。
 - 基线目录自身仍有提交前的脏状态（同一批 `third_party/gioui` 窗口改动 + `doc/DEVELOPMENT.md`），Phase 6 未在基线内新增或修改任何文件。
 
-**回并（promote）流程**：副本验收（Win7 SP1 x86/x64 真机 + D3D11 帧率 + `cmd/themecheck` 26 项像素 + `go test ./internal/...`）通过后，把 `internal/ui/**`（含新增 `theme/size.go`、`components/heat_cell.go`）、`internal/modules/**/view.go`、`internal/modules/settings/global_settings.go`、`internal/config/appsettings.go`、`internal/version/version.go` 同步回基线（等价于只挑 Phase 6 那批文件做 `git diff` 补丁），在基线内重新构建并替换 `bin/`，同时把基线文档的第九节产物表更新。验收不通过则副本继续迭代，基线产物与代码不动。窗口标题末尾的构建标记（`20260903a` / `20260903a-ui`）用于区分两者。
+**回并（promote）流程**：副本验收（Win7 SP1 x86/x64 真机 + D3D11 帧率 + `cmd/themecheck` 30 项像素 + `go test ./internal/...`）通过后，把 `internal/ui/**`（含新增 `theme/size.go`、`components/heat_cell.go`、`components/datagrid_sort.go`）、`internal/modules/**/view.go`、`internal/modules/settings/global_settings.go`、`internal/config/appsettings.go`、`internal/version/version.go` 同步回基线（等价于只挑 Phase 6 那批文件做 `git diff` 补丁），在基线内重新构建并替换 `bin/`，同时把基线文档的第九节产物表更新。验收不通过则副本继续迭代，基线产物与代码不动。窗口标题末尾的构建标记（`20260903a` / `20260903a-ui`）用于区分两者。
 
 ---
 
@@ -217,6 +217,20 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
   拖动表头边界后该列写入 `Width` 转为固定宽度，不再随后续结果重排。
   SQL 查询结果集走自适应模式；两张跟踪表的列仍按原型固定宽度——流式刷新逐帧改列宽会让视线丢失，与热力条
   「固定量程」是同一条理由。
+- 列排序与分页在 `components/datagrid_sort.go`。`Column.Sortable` 为真的表头可点击，同列三态循环
+  「升序 → 降序 → 取消」，换列从升序开始；排序列的标题与箭头改 `ColorPrimary`，其余表头保持 `ColorOutline`，
+  标题排满时箭头由 `Flex{Flexed(1, 标题), Rigid(箭头)}` 保住，被截断的是标题而不是箭头。
+  **排序不改写 `Rows`**：网格内部只维护一份「视图行号 → `Rows` 下标」的置换，`OnRowClick`、选中行、
+  导出、按 Seq 反查事件拿到的仍是调用方自己那份下标，四个调用方无需改动。
+  比较规则是「空串恒最后 → 数值 → 忽略大小写文本」，`parseCellNumber` 认得千分位与单位后缀（`1,240`、
+  `312 ms`、`99.9%`），但含 `:` 或单位里还有数字的串（`15:04:05`、`2026-09-21`、`1.2.3`）判为文本；
+  数字与文本混排时数字在前。重排由 `sort.SliceStable` + 内容指纹（行数 + 排序列首尾单元格）驱动，
+  跟踪表每帧追加行的代价是几次字符串拼接，不是整表比较。
+  分页由 `PageSize > 0` 开启（SQL 结果集取 `resultPageSize = 200`），未跨页时不占高度；
+  底部 28dp 分页条左侧「上一页/下一页」`Chip`、右侧 `第 2/3 页 · 第 11–20 行 · 共 25 行`，
+  行号变少导致页号越界时由 `pageOffset` 自动回落，无需调用方照看。
+  **换结果必须 `SetSort(-1, true)` + `SetPage(0)`**：新表沿用一个语义无关的旧排序列、或停在旧页号，
+  都会让用户以为数据错了；列数还可能变少，越界的排序列尤其不能留。
 
 ### 3.8 皮肤代次与迁移
 
@@ -236,6 +250,13 @@ Gio 在线性空间合成，`color.NRGBA{...,A:0x4D}` 这类半透明 token 的�
 `Rigid` 子项贴回前一个子项后面——不报错、不改变整行尺寸，只有渲染出来才看得见。用 `gio.Spacer{}.Layout`
 （回报 `Constraints.Constrain`，即 Min=分配值）。同理，任何需要在 Flex 里撑开剩余空间的子项都要如实回报尺寸。
 
+同一区域上并存「点击」与「拖动」两种手势时，**不能靠 `pointer.PassOp` 让按下透传给下层的拖动带**：
+vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍在命中区内就发 `KindClick`，
+它不校验按下与抬起之间的位移，于是每一次从点击区内部起手的拖动，松手时都会顺带触发一次点击。
+正确做法是把点击区**收窄**到不与拖动带重叠（表头排序区左右各内缩 `headerResizeSlop 6px`，与列边界
+判定同值），让拖动带独占那条窄带。`TestDataGridHeaderClickSortsAndKeepsResize` 用拖动 + 边界点击两组
+断言锁住这条不变量。
+
 ### 3.10 通用组件
 
 | 组件 | 文件 | 说明 |
@@ -247,7 +268,7 @@ Gio 在线性空间合成，`color.NRGBA{...,A:0x4D}` 这类半透明 token 的�
 | SelectBox | `components/select_box.go` | 图标 + 名称 + 下拉箭头，覆盖层菜单点击外部关闭 |
 | Chip | `components/chip.go` | 过滤条件 / Tab / 快捷命令 |
 | Badge | `components/badge.go` | Success / Warning / Error / Info 徽章 |
-| DataGrid | `components/datagrid.go` | 虚拟滚动表格，固定/弹性/自适应列宽、行点击、横向滚动、表头拖动列宽、单元格/整行复制 |
+| DataGrid | `components/datagrid.go`、`datagrid_sort.go` | 虚拟滚动表格，固定/弹性/自适应列宽、行点击、横向滚动、表头拖动列宽、表头点击排序、分页、单元格/整行复制 |
 | TextField / SingleLineEditor | `components/textfield.go`、`single_line_editor.go` | 单行输入，可选前缀图标 |
 | IconButton | `components/icon_button.go` | 紧凑图标按钮、悬停背景与帧末 Tooltip |
 | IconText | `components/icon_text.go` | 基于文字 baseline 的图标+文本对齐 |
@@ -332,8 +353,9 @@ db_ops_studio_ui/
 | Phase 6 | Dark Ops / Slate Pro 双主题 token 落地（色板 + 密度 + 字号） | ✅ 完成，泛紫/MD3 底色清零 |
 | Phase 6 | 布局原语 `Band`/`VCenterLeft`/`FillRect` + DataGrid 行内热力条 | ✅ 完成 |
 | Phase 6 | 原型 9 个分区中的 8 个 1:1 换肤（MSSQL/Oracle 跟踪、查询、API、SSH、格式化、凭据设置、全局设置），首页沿用同一视觉语言 | ✅ 已完成，业务逻辑零改动 |
-| Phase 6 | `cmd/themecheck` 26 项像素断言 + 12 张截图 | ✅ 全部 PASS |
+| Phase 6 | `cmd/themecheck` 30 项像素断言 + 14 张截图 | ✅ 全部 PASS |
 | Phase 6 | SQL 结果集列宽自适应（测量 + 上下限 + 省略号 + 拖动钉死） | ✅ 已完成，业务逻辑零改动 |
+| Phase 6 | DataGrid 列排序（三态、置换表不改 `Rows`）+ 结果集分页（200 行/页） | ✅ 已完成，业务逻辑零改动 |
 | Phase 6 | 原型独有功能（格式化输出面板、执行计划图、锁等待时间线） | ⏸ 按约定搁置，待产品确认 |
 | Phase 6 | Win7 SP1 裸机视觉验收与回并基线 | ⏳ 未开始 |
 
@@ -572,14 +594,15 @@ API 调试器当前定位为 DB & Ops Studio 内置的轻量 REST 调试器，�
 改动全部落在 `Layout` 包装层与常量引用上。
 
 **像素级回归**：`cmd/themecheck` 用离屏窗口渲染全部模块（含全局设置独立视图），输出
-`%TEMP%\module-<name>.png` 共 8 张模块截图，另有 `themecheck-dark/light`、`grid-heat`、`grid-autofit`
-四张整窗/局部图供人工比对，并对 26 个采样点做断言（深/浅双主题的窗口底、一级/二级容器、品牌色、
-边框细线、状态色、终端与编辑器表面、自适应列宽的分隔线右端落点，以及对象浏览器标题行动作按钮与面板右边界
-的间距——`gio.Flex` 占位回报 0 宽会让按钮静默左移，见 3.9）。半透明叠加层按 3.9 的说明只断言
+`%TEMP%\module-<name>.png` 共 9 张模块截图，另有 `themecheck-dark/light`、`grid-heat`、`grid-autofit`、
+`grid-sort` 五张整窗/局部图供人工比对，并对 30 个采样点做断言（深/浅双主题的窗口底、一级/二级容器、品牌色、
+边框细线、状态色、终端与编辑器表面、自适应列宽的分隔线右端落点、排序列表头的主色笔画、分页条的顶边细线
+与右对齐页码，以及对象浏览器标题行动作按钮与面板右边界的
+间距——`gio.Flex` 占位回报 0 宽会让按钮静默左移，见 3.9）。半透明叠加层按 3.9 的说明只断言
 "与背景可区分"。命令：
 
 ```bash
-go run ./cmd/themecheck      # 输出 26/26 PASS + 12 张截图
+go run ./cmd/themecheck      # 输出 30/30 PASS + 14 张截图
 ```
 
 ---
@@ -646,12 +669,13 @@ GOOS=windows GOARCH=386  CGO_ENABLED=0 go vet ./internal/... ./cmd/...
 go run ./cmd/themecheck                      # UI 像素回归闸门，见 6.7
 ```
 
-当前结果（2026-09-21，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发）：
+当前结果（2026-09-22，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发
++ DataGrid 列排序与分页）：
 `go1.20` 下 `gofmt -l` 无输出；
 `go test ./internal/... -count=1`
 全部 `ok`（config / api_client / home / mssql_profiler / oracle_profiler / settings / sql_query /
 ssh_terminal / textformat / components / layout / theme）；amd64 与 386 的 `go vet` 零告警；
-`cmd/themecheck` 26 项像素断言全 PASS、0 FAIL，输出 12 张截图。窗口切换的原生几何回归
+`cmd/themecheck` 30 项像素断言全 PASS、0 FAIL，输出 14 张截图。窗口切换的原生几何回归
 （`go test gioui.org/app`、`TestNativeWindowTransitions`）仍按第 6.1 节说明单独执行。
 `internal/ui/layout/shell_nav_test.go` 用真实 `input.Router` 注入指针事件，回归「点击导航必切换模块」
 与「任一模块激活时 8 个导航项均可命中」，是交互层缺陷（命中区遮挡）的唯一自动闸门。
@@ -664,6 +688,10 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 `dragHorizontal`）。自适应列宽的闸门在 `datagrid_autofit_test.go`：测量、上下限夹取、指纹重算、
 热力条列、内容宽度、采样预算分摊与拖拽钉死宽度各一条，另加 `cmd/themecheck` 的 `af-edge`——按表头分隔线右端像素
 核对「固定 40 + 下限 56 + 上限 280」的落位，不依赖字体度量。
+排序与分页的闸门在 `datagrid_sort_test.go`（11 条）：置换表不得改写 `Rows`、三态循环、流式追加重排、
+分页切片与越界钳制、排序 + 分页下的视图→数据映射、单页不画分页条；另有三条走真实 `input.Router` 的
+交互断言——「拖动列宽不得顺手翻排序」（含 4 个列边界坐标）、「降序 + 第 2 页时行点击仍回报原始下标」、
+「分页条 `Chip` 可点」，以及 `cmd/themecheck` 的 `pager-line`/`pager-bg`/`pager-sum`/`sort-ink` 四条像素断言。
 
 基线遗留结果（2026-09-02，属于 `db_ops_studio` 发布线，仅作历史保留）：`go1.20.14` 下
 `go test ./... -count=1` 全部通过；`go vet ./...` 通过；x64/x86 构建通过。新增 SFTP 本地路径
@@ -676,8 +704,8 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 31,022,592 字节 | `6513D4662FFE5119D671D5DDC3D08297B2D9B5E6DCC83E7A9DFD4F1A21944F97` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,479,808 字节 | `02A490A96757709182C18E95E11E3F75E378D6C5E14BA592630ACF01BB85C507` |
+| `bin/DbOpsStudio.exe` | x64 | 31,049,216 字节 | `8B8D9A8539547EC9849477393185639C138DDA1F2114D1583643F31A829384A4` |
+| `bin/DbOpsStudio-x86.exe` | x86 | 23,504,384 字节 | `6E862721FA96B91BAE5BC88CCC1EDDE9FF508E02F3CA4257BC6E873774E22DB5` |
 
 > 窗口标题末尾带构建标记（副本为 `20260903a-ui`，冻结基线为 `20260903a`），用于确认运行的是哪一份产物。
 > 程序文件名统一为 `DbOpsStudio`，构建产物使用 Windows GUI 子系统，不会额外弹出 CMD 窗口。
@@ -709,8 +737,10 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
   F5 与 Ctrl+Space 要再点一次编辑器才生效（「新建页签」「切换页签」两条路径已由 `pendingEditorFocus` 直接聚焦编辑器）。
   要做到自动归还原持有者，需要 Gio 暴露上一焦点标签，或改 vendored `Clickable` 的按下抢焦点行为——后者会连带
   改变指针派发（见第十一节 09-21 那条），暂未采用。
-- DataGrid 已支持垂直虚拟列表、横向滚动、固定/弹性/自适应三种列宽、表头拖动列宽、单元格/整行复制；
-  SQL 查询结果集已走自适应列宽（见 3.7）。列排序、列筛选和分页尚未实现。
+- DataGrid 已支持垂直虚拟列表、横向滚动、固定/弹性/自适应三种列宽、表头拖动列宽、表头点击排序、分页、
+  单元格/整行复制；SQL 查询结果集走自适应列宽并按 200 行分页，两张跟踪表与设置中心资产表已开放排序列（见 3.7）。
+  列筛选尚未实现。分页只做「上一页/下一页 + 页码摘要」，没给跳页输入框和每页行数选择器——原型里没有这两处控件，
+  按约定不在换肤阶段造。
 - SQL 编辑器已支持真彩语法高亮、补全、SQL/JSON 格式化和上下/左右滚动条；后续可继续优化大文本渲染和异步元数据刷新。
 - 内置 JetBrains Mono / Segoe UI / CJK 字体资源尚未嵌入，当前依赖 Gio 系统字体扫描。
 - SSH 终端：选区列宽按 rune 数近似（CJK 双宽字符选区边界有偏差）；终端暂无 256 色以外的真彩降级策略；SFTP 目录选择器仍需在 Windows 7 SP1 裸机验证显示层级与取消行为。
@@ -739,7 +769,7 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 副本 Phase 6 换肤独有的待验收项：
 
 - Windows 7 SP1 裸机上复核 Desktop Compact 密度：26dp 表格行与 28dp 按钮在 100%/125%/150% DPI 下是否仍可读、可点。
-- 12 张 `cmd/themecheck` 截图与原型逐分区人工比对（尤其结果区 24dp 状态带、执行条 40dp、对象树 `border-r`）。
+- 14 张 `cmd/themecheck` 截图与原型逐分区人工比对（尤其结果区 24dp 状态带、执行条 40dp、对象树 `border-r`）。
 - `skinVersion` 从 1 升到 2 的真实迁移：用基线跑过的 `%APPDATA%\DBOpsStudio2026\app_settings.json` 启动副本，确认只重置主题/强调色/密度，字体、下载目录、收藏不动。
 - 回并基线前确认两份产物不同时写 `history.db`（见第〇节）。
 
@@ -843,6 +873,7 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-21 | **【副本】** 清理残留：删除未跟踪的 `internal/modules/sql_query/view.go.backup`（107,600 字节，先归档到 `%TEMP%\view.go.backup.20260921-224901`）与零调用者的死代码 `collapseSchema()`（标题行「收起」按钮走的是整面板折叠 `toggleSchemaPanel`，与全树折叠无关） |
 | 09-21 | **【基线】** 按决策把四个交互缺陷回补发布基线 `db_ops_studio`（只挑缺陷相关改动，Phase 6 换肤文件一律不带）：输入法 A/B/C（vendored `app/os_windows.go` 与基线版本仅差 IME 逻辑，整文件对齐；`select_box.go` 只取接管焦点的三处，保留基线 30dp 行高；删除 Shift 兜底与 `hasNonASCII`）、回车重复触发（`releaseClickFocus` + `TextField` 归还焦点 + `pendingEditorFocus` 含新建/切换两条路径）、对象树展开被重置（`syncProfiles` 改按资产列表指纹）、`DataGrid` 命中区裁剪（基线不复现，属预防性修复）。闸门随之移植：`router_harness_test.go`/`select_box_focus_test.go`/`button_key_activation_test.go`/`shell_nav_test.go`（基线版改为实测标定导航命中点，不绑死几何）+ sql_query 两条；逐条还原修复验证过确实失败。基线 gofmt/test/vet(amd64+386) 全绿，产物重建为 x64 `30,956,544` / x86 `23,419,392` 字节。基线另有既有问题：`cmd/themecheck` 亮色 6 项断言在回补前即 FAIL（已记入基线 §10.3）；基线改动尚未提交，等另行授权 |
 | 09-21 | **【副本】** 实现 §10.2 中「确实没实现」的第一项——API 请求收藏的加密持久化（此前只有会话内最近 50 条）。新增 `internal/config/secretstore.go`（`SaveEncryptedJSON`/`LoadEncryptedJSON`，主密钥 + AES-256-GCM + 0600，与 `ProfileStore` 同一条链路；文件缺失返回 `(false, nil)`，以区分「没有数据」与「数据损坏」）与 `internal/modules/api_client/favorites.go`（`SavedRequest`、同名原位覆盖、200 条上限淘汰最早、回填/删除）。工具栏在 URL 与「发送」之间加星标（`components.IconButton` 新增 `Active` 字段承载开关态着色），抽屉改为上下两栏（上：加密收藏，下：会话历史），窄窗口下抽屉限高 260dp，以免两条 `Flexed` 列表把请求/响应面板挤成 0 高。收藏读取失败时冻结写入，避免用空列表覆盖旧数据。闸门：`secretstore_test.go` 4 条（往返、密文不含明文关键字、缺失不算错误、篡改必报错）+ `favorites_test.go` 5 条（同名覆盖与淘汰、下标回落、重启后从密文回填 Method/URL/环境/Params/Headers/Body/BodyMode/Auth、磁盘上不得出现 Token、空 URL 拒收且不建文件）；另用临时 headless 离屏截图核对宽/窄两种抽屉布局后删除夹具。gofmt、`go test ./internal/... ./cmd/studio`、vet(amd64+386)、`themecheck` 26 项全绿，产物重建 |
+| 09-22 | **【副本】** 实现 §10.2 里的 DataGrid 列排序与分页，新增 `internal/ui/components/datagrid_sort.go`。核心约束是**不打乱调用方的 `Rows`**：四个用到底表下标的地方（`OnRowClick`、`selectedRow`、CSV/XLSX 导出、mssql 的 `rowToEvent`）都按「自己那份切片的下标」写逻辑，因此排序与分页只体现为一张「视图行号 → `Rows` 下标」置换表，视图行号 = 页起始偏移 + 页内行号，`dataIndex` 负责换算，越界返回 -1。`Column` 新增 `Sortable`，表头同列三态循环「升 → 降 → 取消」，排序列的标题与箭头改 `ColorPrimary`（其余表头保持 `ColorOutline`），窄列里箭头由 `Flex{Flexed(1, 标题), Rigid(箭头)}` 保住、被截断的是标题。比较规则「空串恒最后 → 数值 → 忽略大小写文本」，`parseCellNumber` 认千分位与单位后缀（`1,240`/`312 ms`/`99.9%`）但把含 `:` 或单位里仍有数字的串（`15:04:05`/`2026-09-21`/`1.2.3`）判回文本，避免时间日期被当数值截断；置换重建由「行数 + 排序列首尾单元格」的 FNV 指纹把关，跟踪表每帧追加/裁剪行的代价是几次拼接而非整表排序，`sort.SliceStable` 保证同值行不抖动。表头点击区与列宽拖动带**几何错开**而非 `pointer.PassOp` 透传：vendored `gesture.Click.Update` 在 Release 时只校验仍在命中区、不校验位移，透传会让每次拖宽都顺带翻一次排序，故点击区左右各内缩 `headerResizeSlop 6px`（与 `boundaryAt` 同值）把列边界独占给拖动带；该不变量已写进 3.9。分页由 `PageSize > 0` 开启，未跨页时分页条零高度，28dp 底带左侧「上一页/下一页」`Chip`、右侧 `第 2/3 页 · 第 11–20 行 · 共 25 行`，行号变少导致页号越界由 `pageOffset` 自动回落。接线：mssql 10 列、oracle 7 列、设置中心名称/类型/目标地址 3 列、SQL 结果集全部列开放排序（跟踪表按「耗时降序找最慢几条」的用法给全列），结果集 `resultPageSize = 200`，`applyResult` 显式 `SetSort(-1, true)` + `SetPage(0)` 以免新表沿用旧排序列或停在旧页。列筛选未做（原型无此控件）。闸门：`datagrid_sort_test.go` 11 条（数值解析表驱动、混排次序、置换不改 `Rows`、三态循环、流式追加重排、分页切片与钳制、排序+分页的视图→数据映射、单页不画分页条、真实 `input.Router` 注入的「拖 A 到 160 不触发排序 + 三次点击走完三态 + 4 个边界坐标点击不排序」、排序降序+第 2 页时行点击回报 `[14 13]`、分页条 `Chip` 逐 x 扫描可点）；`cmd/themecheck` 断言 26→30（`pager-line`/`pager-bg`/`pager-sum` 右对齐 ≤12px/`sort-ink` 排序列主色笔画且未排序时不得出现）并新增 `grid-sort.png`。`sort-ink` 不能按 `#3B82F6`±2 精确比对——10sp 表头字形抗锯齿后最饱和的采样点只到 `#326fd4`，改为蓝通道主导判据（`B>R+50 && B>G+30`，Outline 灰 `#475569` 及其向背景的淡出 B−R≤34 都进不来），且与未排序截图成对断言，恒真/恒假谓词都会失败。gofmt、`go test ./internal/... ./cmd/studio`、vet(amd64+386)、`themecheck` 30 项全绿，产物重建 |
 
 ---
 

@@ -226,13 +226,13 @@ func NewView() *View {
 
 func oracleColumns() []components.Column {
 	return []components.Column{
-		{Title: "时间", Width: unit.Dp(96), Mono: true},
-		{Title: "事件", Width: unit.Dp(192)},
-		{Title: "程序", Width: unit.Dp(128)},
-		{Title: "服务", Width: unit.Dp(112)},
-		{Title: "SQL_ID", Width: unit.Dp(128), Mono: true},
-		{Title: "耗时(ms)", Width: unit.Dp(144), Heat: &components.DurationHeat},
-		{Title: "SQL 摘要", Flex: 1},
+		{Title: "时间", Width: unit.Dp(96), Mono: true, Sortable: true},
+		{Title: "事件", Width: unit.Dp(192), Sortable: true},
+		{Title: "程序", Width: unit.Dp(128), Sortable: true},
+		{Title: "服务", Width: unit.Dp(112), Sortable: true},
+		{Title: "SQL_ID", Width: unit.Dp(128), Mono: true, Sortable: true},
+		{Title: "耗时(ms)", Width: unit.Dp(144), Heat: &components.DurationHeat, Sortable: true},
+		{Title: "SQL 摘要", Flex: 1, Sortable: true},
 	}
 }
 

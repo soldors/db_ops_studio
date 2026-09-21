@@ -171,6 +171,63 @@ func renderAutoGrid(w *headless.Window, th *theme.Theme) *image.RGBA {
 	return img
 }
 
+// hasPrimaryInk 报告矩形 [x0,x1)×[y0,y1) 内是否存在主色笔画。
+// 不能按 #3B82F6 精确比对：10sp 的表头字形笔画只有一两个像素宽，抗锯齿后最饱和的
+// 采样点大约是 #326fd4，永远碰不到容差 ±2。这里改用色相主导判据，而未排序表头的
+// Outline 灰 #475569 连同它向背景的淡出（蓝减红不超过 34）都进不来。
+func hasPrimaryInk(img *image.RGBA, x0, x1, y0, y1 int) bool {
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			c := img.RGBAAt(x, y)
+			if int(c.B) > int(c.R)+50 && int(c.B) > int(c.G)+30 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// renderSortGrid 单独渲染一张排序 + 分页的结果表：4 行、每页 2 行、按序号列升序。
+// 布局不带内缩，表头与分页条的坐标可直接由 token 推出。被排序的列特意选最窄的
+// 40dp 序号列：箭头要在标题已经排满的情况下仍然画得出来。
+func renderSortGrid(w *headless.Window, th *theme.Theme, sorted bool) *image.RGBA {
+	cols := []components.Column{
+		{Title: "#", Width: unit.Dp(40), Mono: true, Sortable: true},
+		{Title: "名称", Flex: 1, Sortable: true},
+		{Title: "耗时(ms)", Width: unit.Dp(144), Heat: &components.DurationHeat, Sortable: true},
+	}
+	rows := []components.Row{
+		{Cells: []string{"1", "wallets", "18"}},
+		{Cells: []string{"2", "inventory", "1240"}, Selected: true},
+		{Cells: []string{"3", "orders", "812.5"}},
+		{Cells: []string{"4", "sessions", "7"}},
+	}
+	grid := components.NewDataGrid(cols, rows)
+	grid.PageSize = 2
+	if sorted {
+		grid.SetSort(0, true)
+	}
+
+	theme.SetMode(theme.ModeDark)
+	var ops op.Ops
+	e := app.FrameEvent{Size: image.Pt(screenW, screenH), Metric: unit.Metric{}}
+	gtx := app.NewContext(&ops, e)
+	components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
+		return grid.Layout(gtx, th)
+	})
+
+	if err := w.Frame(&ops); err != nil {
+		fmt.Println("FATAL: headless Frame(sort):", err)
+		os.Exit(1)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, screenW, screenH))
+	if err := w.Screenshot(img); err != nil {
+		fmt.Println("FATAL: headless Screenshot(sort):", err)
+		os.Exit(1)
+	}
+	return img
+}
+
 // rightmostAt 在一行上从右往左找第一个接近 wantHex 的像素，返回其横坐标；找不到返回 -1。
 func rightmostAt(img *image.RGBA, y, fromX int, wantHex string) int {
 	var want struct{ R, G, B uint8 }
@@ -282,6 +339,40 @@ func main() {
 		fmt.Printf("[PASS] %-10s (%4d,%3d) got=%d want~=%d\n", "af-edge", edge, headerLine, got, edge)
 	}
 	save(outDir, "grid-autofit.png", auto)
+
+	// ---- 列排序标记与分页条 ----
+	// 排序与分页都是新画的带：表头排序列改主色、底部分页条 28dp 且页码右对齐。
+	// 分页条是视口级导航，纵向 Flex 里排在 Flexed 列表之后，因此落在窗口底边。
+	sortedShot := renderSortGrid(w, th, true)
+	plainShot := renderSortGrid(w, th, false)
+	pagerTop := screenH - int(theme.HeaderRowHeight)
+	check(sortedShot, "pager-line", 600, pagerTop, hx(gp.OutlineVariant))
+	check(sortedShot, "pager-bg", 600, pagerTop+13, hx(gp.SurfaceContainerLow))
+	pagerMid := pagerTop + int(theme.HeaderRowHeight)/2
+	// 10sp 的页码文本很细，单条扫描线可能正好落在笔画间隙里，按整带取最右笔画。
+	ink := -1
+	for y := pagerTop + 4; y < pagerTop+int(theme.HeaderRowHeight)-4; y++ {
+		if x := rightmostBright(sortedShot, y, screenW-1); x > ink {
+			ink = x
+		}
+	}
+	gap := screenW - 1 - ink
+	status := "PASS"
+	if ink < 0 || gap > 12 {
+		status = "FAIL"
+		failures++
+	}
+	fmt.Printf("[%s] %-10s (%4d,%3d) 距右边界 %4dpx want<=12\n", status, "pager-sum", ink, pagerMid, gap)
+	// 排序列的表头改主色；未排序时整条表头都不该出现主色笔画。
+	sortInk := hasPrimaryInk(sortedShot, 0, screenW, 0, int(theme.HeaderRowHeight))
+	plainInk := hasPrimaryInk(plainShot, 0, screenW, 0, int(theme.HeaderRowHeight))
+	if !sortInk || plainInk {
+		failures++
+		fmt.Printf("[FAIL] %-10s sorted_header_ink=%t unsorted_header_ink=%t, want true/false\n", "sort-ink", sortInk, plainInk)
+	} else {
+		fmt.Printf("[PASS] %-10s sorted_header_ink=true unsorted_header_ink=false\n", "sort-ink")
+	}
+	save(outDir, "grid-sort.png", sortedShot)
 
 	// ---- 全模块深色截图：与 HTML 原型逐屏比对 ----
 	for _, m := range []struct {

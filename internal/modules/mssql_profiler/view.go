@@ -241,18 +241,20 @@ func newToggleChip(label, icon string, fn func()) *components.Chip {
 	return c
 }
 
+// traceColumns 全部可排序：跟踪表是排障现场，「按耗时降序找最慢的那几条」
+// 与「按逻辑读定位大扫描」是最高频的动作，比保持采集顺序更有用。
 func traceColumns() []components.Column {
 	return []components.Column{
-		{Title: "#", Width: unit.Dp(40)},
-		{Title: "时间", Width: unit.Dp(96), Mono: true},
-		{Title: "事件类型", Width: unit.Dp(128)},
-		{Title: "状态", Width: unit.Dp(80)},
-		{Title: "耗时(ms)", Width: unit.Dp(144), Heat: &components.DurationHeat},
-		{Title: "逻辑读", Width: unit.Dp(112), Mono: true},
-		{Title: "SPID", Width: unit.Dp(64), Mono: true},
-		{Title: "数据库", Width: unit.Dp(112)},
-		{Title: "应用名", Width: unit.Dp(120)},
-		{Title: "SQL 语句 / 错误信息概要", Flex: 1},
+		{Title: "#", Width: unit.Dp(40), Sortable: true},
+		{Title: "时间", Width: unit.Dp(96), Mono: true, Sortable: true},
+		{Title: "事件类型", Width: unit.Dp(128), Sortable: true},
+		{Title: "状态", Width: unit.Dp(80), Sortable: true},
+		{Title: "耗时(ms)", Width: unit.Dp(144), Heat: &components.DurationHeat, Sortable: true},
+		{Title: "逻辑读", Width: unit.Dp(112), Mono: true, Sortable: true},
+		{Title: "SPID", Width: unit.Dp(64), Mono: true, Sortable: true},
+		{Title: "数据库", Width: unit.Dp(112), Sortable: true},
+		{Title: "应用名", Width: unit.Dp(120), Sortable: true},
+		{Title: "SQL 语句 / 错误信息概要", Flex: 1, Sortable: true},
 	}
 }
 

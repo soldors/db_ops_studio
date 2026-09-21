@@ -719,14 +719,18 @@ func isOracleNonSchemaTarget(dbName string, p *config.ConnectionProfile) bool {
 	return false
 }
 
+// resultPageSize 是结果集网格每页渲染的行数。200 行约等于 5 屏，
+// 既让分页条上的「第 n/m 页」有实际意义，又不至于十几行就翻一次。
+const resultPageSize = 200
+
 func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 	rs = normalizeResultSet(rs)
 	cols := make([]components.Column, 0, len(rs.Columns)+1)
-	cols = append(cols, components.Column{Title: "#", Width: unit.Dp(40), Mono: true})
+	cols = append(cols, components.Column{Title: "#", Width: unit.Dp(40), Mono: true, Sortable: true})
 	for _, c := range rs.Columns {
 		// 不设 Width/Flex 即自适应列：按结果内容测量宽度，超过上限显示省略号，
 		// 表头边界拖动后转为固定宽度。
-		cols = append(cols, components.Column{Title: c.Name})
+		cols = append(cols, components.Column{Title: c.Name, Sortable: true})
 	}
 	rows := make([]components.Row, 0, len(rs.Rows))
 	for i, line := range rs.Rows {
@@ -736,6 +740,10 @@ func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 	page.Result = rs
 	page.Grid.Columns = cols
 	page.Grid.Rows = rows
+	// 换结果是另一份数据：沿用旧排序会把新表按一个语义无关的列排好，
+	// 页号同理。列数可能变少，越界的排序列尤其不能留。
+	page.Grid.SetSort(-1, true)
+	page.Grid.SetPage(0)
 	page.ShowMessage = false
 	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", len(rs.Rows))
 	v.MessageTab.Selected = false
@@ -1697,6 +1705,8 @@ func (v *View) newPage(title, sqlText string) *QueryPage {
 		Database:   v.Schema.Current(),
 		Grid:       components.NewDataGrid(nil, nil),
 	}
+	// 结果集按页呈现：几千行的报表滚到页尾既慢也难定位，翻页条同时给出总行数。
+	page.Grid.PageSize = resultPageSize
 	page.Grid.OnCellCopy = func(string) {
 		v.setStatus("已复制字段结果")
 		page.Status = v.status
