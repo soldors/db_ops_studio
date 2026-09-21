@@ -4370,12 +4370,16 @@ func (v *View) layoutCompletionPopup(gtx gio.Context, th *theme.Theme, page *Que
 	if visibleRows <= 0 {
 		return gio.Dimensions{}
 	}
+	// 指针是否停在某个候选行上：按下候选行时行的 Clickable 会抢走键盘焦点，
+	// 需要据此把焦点按回编辑器（见函数末尾的 FocusCmd）。
+	hoveredRow := false
 	for i := 0; i < visibleRows; i++ {
 		index := state.first + i
 		if state.clicks[index].Clicked(gtx) {
 			v.acceptCompletion(page, index)
 			return gio.Dimensions{}
 		}
+		hoveredRow = hoveredRow || state.clicks[index].Hovered()
 	}
 
 	caret := page.Editor.CaretCoords()
@@ -4478,6 +4482,14 @@ func (v *View) layoutCompletionPopup(gtx gio.Context, th *theme.Theme, page *Que
 		}
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children[:visibleRows]...)
 	})
+	if hoveredRow {
+		// 行的 Clickable 在**按下**时就把键盘焦点抢到自己身上（vendored widget 的
+		// KindPress 分支），而本模块「编辑器失去焦点即收起浮层」的规则会在 Release
+		// 到来前把浮层连同行的命中区一起撤掉——鼠标点击候选词因此永远完不成。
+		// 指针落在候选行上时把焦点按回编辑器：命令按入队顺序在 Router.Frame 生效，
+		// 本条排在行的抢占之后，于是整次按下-松开浮层都存活，点完也能直接接着打字。
+		gtx.Execute(key.FocusCmd{Tag: &page.Editor})
+	}
 	return gio.Dimensions{}
 }
 
