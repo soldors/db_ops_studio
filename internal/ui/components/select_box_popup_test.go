@@ -175,10 +175,10 @@ func channelDelta(a, b color.NRGBA) int {
 	return max
 }
 
-// TestSelectBoxHoverFillStandsOut 悬停档必须与它相邻的未悬停行拉开，两套色板各测一次。
-// 行铺满整宽，眼睛比对的是「这一行 vs 上下两行」，所以判据针对 SurfaceContainerLow
-// 行底；与选中档的区分由墨色和左侧品牌条承担（两档底色都是淡色，量不出来）。
-func TestSelectBoxHoverFillStandsOut(t *testing.T) {
+// TestOptionVisualRowsDistinguishable 三档底色必须两两拉开，两套色板各测一次。
+// 行铺满整宽，眼睛比对的是「这一行 vs 上下两行」，所以静止/悬停/选中三档都要有
+// 至少一个可辨的通道差；与墨色一起构成「指针在动 / 当前值在哪」的两个独立信号。
+func TestOptionVisualRowsDistinguishable(t *testing.T) {
 	defer theme.SetMode(theme.CurrentMode())
 	for _, tc := range []struct {
 		name string
@@ -186,17 +186,52 @@ func TestSelectBoxHoverFillStandsOut(t *testing.T) {
 	}{{"dark", theme.ModeDark}, {"light", theme.ModeLight}} {
 		t.Run(tc.name, func(t *testing.T) {
 			theme.SetMode(tc.mode)
-			base, baseInk := optionVisual(false, false)
-			hover, hoverInk := optionVisual(false, true)
-			sel, selInk := optionVisual(true, false)
-			if d := channelDelta(hover, base); d < 16 {
-				t.Fatalf("悬停行与未悬停行只差 %d 个色阶单位，看不出鼠标在动", d)
-			}
-			if hover == sel {
-				t.Fatal("悬停档与选中档同色，鼠标一动当前值就找不到了")
+			base, baseInk := OptionVisual(false, false)
+			hover, hoverInk := OptionVisual(false, true)
+			sel, selInk := OptionVisual(true, false)
+			for _, pair := range []struct {
+				name     string
+				a, b     color.NRGBA
+				minDelta int
+			}{
+				{"悬停 vs 静止", hover, base, 16},
+				{"选中 vs 静止", sel, base, 16},
+				{"选中 vs 悬停", sel, hover, 16},
+			} {
+				if d := channelDelta(pair.a, pair.b); d < pair.minDelta {
+					t.Fatalf("%s 只差 %d 个色阶单位（要 ≥%d）：%v vs %v，看不出这一行是什么状态",
+						pair.name, d, pair.minDelta, pair.a, pair.b)
+				}
 			}
 			if baseInk == hoverInk || selInk == hoverInk || selInk == baseInk {
 				t.Fatal("三档文字色有两档相同，只看文字分不出当前值/悬停/普通行")
+			}
+		})
+	}
+}
+
+// TestOptionVisualSelectedIsThemePrimary 选中档必须是主题色系容器，不得退回中性色。
+// 浅色板里 SecondaryContainer 与 HoverControl 同为 #E2E8F0：拿中性色当选中底时，
+// 「鼠标划过的那一项」和「当前值」在界面上长成同一块灰蓝，用户分不清自己选到了哪。
+func TestOptionVisualSelectedIsThemePrimary(t *testing.T) {
+	defer theme.SetMode(theme.CurrentMode())
+	for _, tc := range []struct {
+		name string
+		mode theme.Mode
+	}{{"dark", theme.ModeDark}, {"light", theme.ModeLight}} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme.SetMode(tc.mode)
+			sel, selInk := OptionVisual(true, false)
+			if sel != theme.ColorPrimaryContainer || selInk != theme.ColorOnPrimaryContainer {
+				t.Fatalf("选中档 = %v/%v, want %v/%v（选中必须走主题色容器）",
+					sel, selInk, theme.ColorPrimaryContainer, theme.ColorOnPrimaryContainer)
+			}
+			if sel == theme.ColorSecondaryContainer {
+				t.Fatal("选中档与中性 SecondaryContainer 同色，浅色板下它正是悬停档的颜色")
+			}
+			hover, _ := OptionVisual(false, true)
+			if hover != theme.ColorHoverControl {
+				t.Fatalf("悬停档 = %v, want HoverControl %v", hover, theme.ColorHoverControl)
 			}
 		})
 	}

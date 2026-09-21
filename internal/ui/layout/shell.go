@@ -492,7 +492,9 @@ func (s *Shell) layoutNavItem(gtx gio.Context, th *theme.Theme, id ModuleID) gio
 		case active:
 			return components.RoundedBordered(gtx, theme.ColorPrimarySubtle, theme.ColorPrimaryBorder, radius, content)
 		case btn.Hovered():
-			return components.RoundedBackground(gtx, theme.ColorSurfaceContainer, radius, content)
+			// 导航条底色是 SurfaceContainerLow，SurfaceContainer 在浅色板与它只差
+			// 14/10/9 个通道，鼠标划过近乎看不见；与列表行、标题栏按钮统一走 HoverControl。
+			return components.RoundedBackground(gtx, theme.ColorHoverControl, radius, content)
 		default:
 			return content(gtx)
 		}

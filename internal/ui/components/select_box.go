@@ -6,7 +6,6 @@ import (
 	"gioui.org/io/pointer"
 	"gioui.org/op"
 	"image"
-	"image/color"
 
 	gio "gioui.org/layout"
 	"gioui.org/unit"
@@ -422,7 +421,7 @@ func (s *SelectBox) layoutOption(gtx gio.Context, th *theme.Theme, idx int) gio.
 
 	selected := idx == s.Selected
 	hovered := idx == s.active
-	bg, fg := optionVisual(selected, hovered)
+	bg, fg := OptionVisual(selected, hovered)
 
 	dims := s.optionClicks[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 		return Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
@@ -440,25 +439,13 @@ func (s *SelectBox) layoutOption(gtx gio.Context, th *theme.Theme, idx int) gio.
 
 	// 高亮行的左侧品牌条与 DataGrid 的选中条同一token。
 	if hovered {
-		FillRect(gtx, theme.ColorPrimary, image.Rect(0, 0, gtx.Dp(theme.ActiveBarWidth), dims.Size.Y))
+		OptionBar(gtx, dims.Size.Y)
 	}
 	return dims
 }
 
-// optionVisual 返回一行的底色与文字色，三档必须两两分得开。
-// 悬停档用 HoverControl——设计语言里「列表行 hover」的指定 token，与 DataGrid 行
-// 悬停同档；原先用的 SurfaceContainerHighest 是「嵌套浮层」的容器色，语义上指弹层
-// 本身而不是其中一行，拿它当高亮时高亮行会和卡片的内边距糊成一片。
-// 选中档与悬停档的底色都是淡色，靠墨色加左侧品牌条区分。
-func optionVisual(selected, hovered bool) (bg, fg color.NRGBA) {
-	switch {
-	case selected:
-		return theme.ColorPrimaryContainer, theme.ColorOnPrimaryContainer
-	case hovered:
-		return theme.ColorHoverControl, theme.ColorOnSurface
-	}
-	return theme.ColorSurfaceContainerLow, theme.ColorOnSurfaceVariant
-}
+// optionVisual 的三档配色已提升为 components.OptionVisual（background.go）：
+// 下拉框、右键菜单、候选浮层、列表行现在共用同一份静止/悬停/选中判定。
 
 func (s *SelectBox) layoutDropdownOverlay(gtx gio.Context, th *theme.Theme, offsetY, mainWidth int) gio.Dimensions {
 	if !s.open {

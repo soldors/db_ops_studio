@@ -2042,11 +2042,13 @@ func (v *View) sftpFileList(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 						)
 					})
 				}
-				bg := theme.ColorSurfaceContainer
+				bg, _ := components.OptionVisual(false, false)
 				if v.hasSFTPSelection && v.selectedSFTP.path == ui.path && !isParent {
 					bg = theme.ColorPrimaryHighlight
 				} else if click.Hovered() {
-					bg = theme.ColorSurfaceContainerHighest
+					// SurfaceContainerHighest 是「嵌套浮层」的容器色，不是行的悬停档；
+					// 和标题栏按钮、下拉候选统一走 HoverControl。
+					bg = theme.ColorHoverControl
 				}
 				return components.RoundedBackground(gtx, bg, gtx.Dp(unit.Dp(4)), content)
 			})

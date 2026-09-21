@@ -14,7 +14,11 @@ import (
 	"strings"
 
 	"gioui.org/app"
+	"gioui.org/f32"
 	"gioui.org/gpu/headless"
+	"gioui.org/io/event"
+	"gioui.org/io/input"
+	"gioui.org/io/pointer"
 	gio "gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
@@ -51,8 +55,12 @@ func render(w *headless.Window, shell *applayout.Shell, th *theme.Theme, mode th
 	e := app.FrameEvent{Size: image.Pt(screenW, screenH), Metric: unit.Metric{}}
 	gtx := app.NewContext(&ops, e)
 	shell.Layout(gtx, th)
+	return grab(w, &ops)
+}
 
-	if err := w.Frame(&ops); err != nil {
+// grab 把一帧排版指令交给 headless 窗口渲染，并回读整窗像素。
+func grab(w *headless.Window, ops *op.Ops) *image.RGBA {
+	if err := w.Frame(ops); err != nil {
 		fmt.Println("FATAL: headless Frame:", err)
 		os.Exit(1)
 	}
@@ -62,6 +70,78 @@ func render(w *headless.Window, shell *applayout.Shell, th *theme.Theme, mode th
 		os.Exit(1)
 	}
 	return img
+}
+
+// 下拉夹具的几何。unit.Metric{} 让 1dp == 1px，所以行的坐标能从尺寸常量直接算，
+// 不必把像素位置硬编码进断言。
+const (
+	ladderBoxX = 40
+	ladderBoxY = 40
+	ladderBoxW = 240
+	// 采样取行右端空白：文字只有三个汉字，最右侧必定是纯底色。
+	ladderX = ladderBoxX + ladderBoxW - 20
+)
+
+// ladderRowY 返回第 i 行下拉候选的垂直中心。弹层贴在主控件正下方
+// （offsetY == 主控件高），卡片上下各 4dp 内边距，行高等于 DropdownRowHeight。
+func ladderRowY(i int) int {
+	rowH := int(theme.DropdownRowHeight)
+	return ladderBoxY + int(theme.InputHeight) + 4 + i*rowH + rowH/2
+}
+
+// dropdownLadderShots 打开一只四行下拉（Selected=3），返回「指针停在第 2 行」与
+// 「指针移到第 0 行」两帧的真实渲染结果。
+//
+// headless 窗口自己没有输入通道，所以这里挂一个进程内 input.Router：命中区随帧
+// 登记，合成的指针事件才有地方落，行的悬停电平才会真的把那一档底色画出来。
+//
+// 第二帧特意移到另一行而不是移出弹层：下拉的底色跟的是「高亮行」，而高亮行在指针
+// 移开后是留在原地的（原生下拉如此，Enter 落定的也必须是画出来的那一行）。真正
+// 需要像素证明的是底色会跟着指针走、并且会从上一行退掉。
+func dropdownLadderShots(w *headless.Window, th *theme.Theme, mode theme.Mode) (overRow2, overRow0 *image.RGBA) {
+	theme.SetMode(mode)
+	sb := components.NewSelectBox([]string{"选项甲", "选项乙", "选项丙", "选项丁"}, "")
+	sb.Selected = 3
+	sb.Width = unit.Dp(ladderBoxW)
+	var r input.Router
+
+	frame := func(events ...event.Event) *image.RGBA {
+		for _, e := range events {
+			r.Queue(e)
+		}
+		var ops op.Ops
+		gtx := app.NewContext(&ops, app.FrameEvent{Size: image.Pt(screenW, screenH), Metric: unit.Metric{}})
+		gtx.Source = r.Source()
+		gtx.Constraints = gio.Exact(image.Pt(screenW, screenH))
+		components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
+			return gio.Inset{Left: unit.Dp(ladderBoxX), Top: unit.Dp(ladderBoxY)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return sb.Layout(gtx, th)
+			})
+		})
+		r.Frame(&ops)
+		return grab(w, &ops)
+	}
+	mouse := func(kind pointer.Kind, x, y int) pointer.Event {
+		ev := pointer.Event{Kind: kind, Position: f32.Pt(float32(x), float32(y)), Source: pointer.Mouse}
+		if kind == pointer.Press {
+			ev.Buttons = pointer.ButtonPrimary
+		}
+		return ev
+	}
+
+	frame()
+	// 主区域一次完整的按下-抬起才展开下拉；零按键的鼠标事件会被 gesture.Click 丢掉。
+	center := f32.Point{X: float32(ladderBoxX + ladderBoxW/2), Y: float32(ladderBoxY + int(theme.InputHeight)/2)}
+	frame(
+		mouse(pointer.Press, int(center.X), int(center.Y)),
+		mouse(pointer.Release, int(center.X), int(center.Y)),
+	)
+	frame() // 展开后补一帧：候选行的命中区到这次布局才登记
+	frame(mouse(pointer.Move, ladderX, ladderRowY(2)))
+	overRow2 = frame()
+	frame(mouse(pointer.Move, ladderX, ladderRowY(0)))
+	overRow0 = frame()
+	return overRow2, overRow0
 }
 
 func check(img *image.RGBA, name string, x, y int, wantHex string) {
@@ -373,6 +453,30 @@ func main() {
 		fmt.Printf("[PASS] %-10s sorted_header_ink=true unsorted_header_ink=false\n", "sort-ink")
 	}
 	save(outDir, "grid-sort.png", sortedShot)
+
+	// ---- 列表行三态（OptionVisual）真像素验证 ----
+	// 「鼠标经过要有背景」是一句只有画面能证明的话：色板两两拉开、站点读了悬停电平，
+	// 都不等于屏幕上真画出了一档底色。这里用进程内 input.Router 合成指针移动，
+	// 把下拉展开后逐帧渲染成像素，再采样行的右端空白处。
+	for _, tc := range []struct {
+		name string
+		mode theme.Mode
+		pal  theme.Palette
+	}{
+		{"dark", theme.ModeDark, theme.DarkPalette()},
+		{"light", theme.ModeLight, theme.LightPalette()},
+	} {
+		hoverShot, movedShot := dropdownLadderShots(w, th, tc.mode)
+		check(hoverShot, tc.name+":row-base", ladderX, ladderRowY(0), hx(tc.pal.SurfaceContainerLow))
+		check(hoverShot, tc.name+":row-hover", ladderX, ladderRowY(2), hx(tc.pal.HoverControl))
+		check(hoverShot, tc.name+":row-sel", ladderX, ladderRowY(3), hx(tc.pal.PrimaryContainer))
+		// 指针换行：上一行必须退回静止档，否则整列会糊成一片悬停色。
+		check(movedShot, tc.name+":row-leave", ladderX, ladderRowY(2), hx(tc.pal.SurfaceContainerLow))
+		check(movedShot, tc.name+":row-follow", ladderX, ladderRowY(0), hx(tc.pal.HoverControl))
+		if tc.mode == theme.ModeLight {
+			save(outDir, "dropdown-hover.png", hoverShot)
+		}
+	}
 
 	// ---- 全模块深色截图：与 HTML 原型逐屏比对 ----
 	for _, m := range []struct {

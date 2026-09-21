@@ -13,6 +13,32 @@ import (
 	"db_ops_studio/internal/ui/theme"
 )
 
+// OptionVisual 返回一个「可选条目」（下拉候选、右键菜单项、列表行、多选卡片）在
+// 静止 / 悬停 / 选中三态下的底色与文字色，全程序共用这一份判定。
+//
+// 静止档取 SurfaceContainerLow 而不是宿主卡片的颜色：让行永远比它所在的浮层底色
+// 低一档，悬停色才在任何宿主上都拉得开。直接沿用卡片色时，浅色主题下
+// HoverControl(#E2E8F0) 与卡片 SurfaceContainerHigh(#E8EDF3) 只差 6/5/3 个通道，
+// 鼠标划过等于没有反馈——这正是「有些地方有悬停、有些地方看不见悬停」的根因。
+//
+// 选中档走主题色系 PrimaryContainer/OnPrimaryContainer；中性色 SecondaryContainer
+// 不再充当选中底，否则「选中」在蓝色和灰蓝色之间随模块漂移。
+func OptionVisual(selected, hovered bool) (bg, fg color.NRGBA) {
+	switch {
+	case selected:
+		return theme.ColorPrimaryContainer, theme.ColorOnPrimaryContainer
+	case hovered:
+		return theme.ColorHoverControl, theme.ColorOnSurface
+	}
+	return theme.ColorSurfaceContainerLow, theme.ColorOnSurfaceVariant
+}
+
+// OptionBar 在条目左侧画 3dp 主色条，标记「指针/键盘当前停在这一行」。与 DataGrid
+// 的选中条同一 token，宽度同一常量。
+func OptionBar(gtx gio.Context, height int) {
+	FillRect(gtx, theme.ColorPrimary, image.Rect(0, 0, gtx.Dp(theme.ActiveBarWidth), height))
+}
+
 // Background 先绘制背景色，再绘制前景 widget。
 // 背景尺寸与前景 widget 最终尺寸完全一致，不会溢出。
 func Background(gtx gio.Context, col color.NRGBA, w gio.Widget) gio.Dimensions {

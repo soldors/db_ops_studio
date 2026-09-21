@@ -1,6 +1,8 @@
 package components
 
 import (
+	"image/color"
+
 	"gioui.org/font"
 	"gioui.org/io/key"
 	gio "gioui.org/layout"
@@ -65,11 +67,20 @@ func (b *Button) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	}
 	if b.Kind == ButtonText {
 		return b.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return gio.Inset{Left: unit.Dp(4), Right: unit.Dp(4), Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-				lbl := material.Body1(th.Theme, b.Label)
-				lbl.Color = theme.ColorPrimary
-				lbl.TextSize = theme.FontSmall
-				return lbl.Layout(gtx)
+			// 文字按钮平时完全不铺底，鼠标经过必须浮出一档底色：它是这几类按钮里
+			// 唯一「看不出自己可点」的。实心档不补悬停底色——两套色板的 PrimarySolid
+			// 同为 #2563EB，没有更亮的一档可用，硬造一个色值会破坏 token 清单。
+			hoverBg := color.NRGBA{}
+			if b.click.Hovered() {
+				hoverBg = theme.ColorHoverControl
+			}
+			return RoundedBackground(gtx, hoverBg, gtx.Dp(theme.RadiusSm), func(gtx gio.Context) gio.Dimensions {
+				return gio.Inset{Left: unit.Dp(4), Right: unit.Dp(4), Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					lbl := material.Body1(th.Theme, b.Label)
+					lbl.Color = theme.ColorPrimary
+					lbl.TextSize = theme.FontSmall
+					return lbl.Layout(gtx)
+				})
 			})
 		})
 	}
@@ -101,7 +112,12 @@ func (b *Button) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		radius := gtx.Dp(theme.RadiusSm)
 		if b.Kind == ButtonTonal {
 			// 原型 .btn-tonal：bg-darkops-card + 1px border-darkops-border。
-			return RoundedBordered(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, radius, content)
+			// 悬停换成列表行同一档 HoverControl，比容器色拉开得更多。
+			bg := theme.ColorSurfaceContainer
+			if b.click.Hovered() {
+				bg = theme.ColorHoverControl
+			}
+			return RoundedBordered(gtx, bg, theme.ColorOutlineVariant, radius, content)
 		}
 		// 实心档必须用 PrimarySolid（#2563EB）才保证白字过 WCAG AA。
 		return RoundedBackground(gtx, theme.ColorPrimarySolid, radius, content)

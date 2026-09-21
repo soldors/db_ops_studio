@@ -207,10 +207,8 @@ func reportCompletionRow(scale float32, applyShift bool) {
 			for i := 0; i < rows; i++ {
 				idx := i
 				children[i] = gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					bg := theme.ColorSurfaceContainerHigh
-					if idx == 0 {
-						bg = theme.ColorSecondaryContainer
-					}
+					// 第 0 行按选中档铺底：扫描时它就是行带参照，其余行走静止档。
+					bg, _ := components.OptionVisual(idx == 0, false)
 					return clicks[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 						return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
 							return gio.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(10), Right: unit.Dp(8)}.Layout(gtx,
@@ -266,7 +264,7 @@ func reportCompletionRow(scale float32, applyShift bool) {
 		return
 	}
 
-	bgC := theme.ColorSecondaryContainer
+	bgC, _ := components.OptionVisual(true, false)
 	near := func(c color.RGBA, n color.NRGBA) bool {
 		dr, dg, db := int(c.R)-int(n.R), int(c.G)-int(n.G), int(c.B)-int(n.B)
 		if dr < 0 {
@@ -280,7 +278,7 @@ func reportCompletionRow(scale float32, applyShift bool) {
 		}
 		return dr <= 2 && dg <= 2 && db <= 2
 	}
-	// 高亮行带：在卡片内取一列无文字的 x，找 SecondaryContainer 的连续段。
+	// 高亮行带：在卡片内取一列无文字的 x，找选中档的连续段。
 	scanX := card.Min.X + 40
 	bandTop, bandBot := -1, -1
 	for y := card.Min.Y; y < card.Max.Y; y++ {

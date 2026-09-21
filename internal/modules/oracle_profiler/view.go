@@ -414,11 +414,16 @@ func (v *View) layoutExportMenu(gtx gio.Context, th *theme.Theme) gio.Dimensions
 					v.export(exts[idx])
 				}
 				return v.exportClicks[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-					return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(7), Bottom: unit.Dp(7)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						lbl := material.Body1(th.Theme, labels[idx])
-						lbl.Color = theme.ColorOnSurface
-						lbl.TextSize = unit.Sp(11)
-						return lbl.Layout(gtx)
+					// 菜单项原本完全不铺底，鼠标划过连一档底色都没有。
+					// 三档底色与墨色全部走 components.OptionVisual，和下拉框同一份判定。
+					bg, ink := components.OptionVisual(false, v.exportClicks[idx].Hovered())
+					return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
+						return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(7), Bottom: unit.Dp(7)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+							lbl := material.Body1(th.Theme, labels[idx])
+							lbl.Color = ink
+							lbl.TextSize = unit.Sp(11)
+							return lbl.Layout(gtx)
+						})
 					})
 				})
 			}))
@@ -474,9 +479,13 @@ func (v *View) layoutDetailTabs(gtx gio.Context, th *theme.Theme) gio.Dimensions
 func (v *View) detailTabChild(gtx gio.Context, th *theme.Theme, idx int, label string) gio.Dimensions {
 	return v.detailTabs[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 		// 原型检视器页签：选中项实心蓝底白字，未选中项无底色、弱化文字。
+		// 未选中项悬停时补一档 HoverControl 底，否则鼠标划过整条页签带没有反馈。
 		bg, fg := color.NRGBA{}, theme.ColorOnSurfaceVariant
-		if v.detailTab == idx {
+		switch {
+		case v.detailTab == idx:
 			bg, fg = theme.ColorPrimarySolid, theme.ColorOnPrimary
+		case v.detailTabs[idx].Hovered():
+			bg, fg = theme.ColorHoverControl, theme.ColorOnSurface
 		}
 		return components.RoundedBackground(gtx, bg, gtx.Dp(theme.RadiusSm), func(gtx gio.Context) gio.Dimensions {
 			return gio.Inset{Left: unit.Dp(theme.Pad10), Right: unit.Dp(theme.Pad10), Top: unit.Dp(theme.Pad4), Bottom: unit.Dp(theme.Pad4)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {

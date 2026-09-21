@@ -899,17 +899,18 @@ func (v *View) layoutSSHTerminalBackgroundCard(gtx gio.Context, th *theme.Theme,
 	}
 	selected := v.settings.EffectiveSSHTerminalBackground() == opt.value
 	bg, fg := sshTerminalBackgroundColors(opt.value)
-	cardBg := theme.ColorSurfaceContainerLow
 	border := theme.ColorOutlineVariant
 	titleCol := theme.ColorOnSurface
 	hintCol := theme.ColorOnSurfaceVariant
 	if selected {
-		cardBg = theme.ColorSecondaryContainer
 		border = theme.ColorPrimary
-		titleCol = theme.ColorOnSecondaryContainer
-		hintCol = theme.ColorOnSecondaryContainer
+		titleCol = theme.ColorOnPrimaryContainer
+		hintCol = theme.ColorOnPrimaryContainer
 	}
 	return opt.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		// 三档底色同下拉框：选中用主题色 PrimaryContainer，鼠标经过用 HoverControl，
+		// 中性 SecondaryContainer 不再充当「当前值」的高亮。
+		cardBg, _ := components.OptionVisual(selected, opt.click.Hovered())
 		cardW := gtx.Dp(150)
 		cardH := gtx.Dp(82)
 		if gtx.Constraints.Max.X > 0 && cardW > gtx.Constraints.Max.X {
@@ -1090,6 +1091,10 @@ func (v *View) layoutAccentChoice(gtx gio.Context, th *theme.Theme, idx int) gio
 	textCol := theme.ColorOnPrimary
 	if selected {
 		border = theme.ColorPrimary
+	} else if click.Hovered() {
+		// 这张卡的底色本身就是要展示的强调色，换成 OptionVisual 的悬停灰会把样本盖掉，
+		// 所以划过的反馈走描边提亮（原型同一处是 hover:scale-105，Gio 没有可用的缩放变换）。
+		border = theme.ColorOnSurface
 	}
 	return click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 		return components.Card(gtx, bg, border, func(gtx gio.Context) gio.Dimensions {

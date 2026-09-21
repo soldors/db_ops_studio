@@ -2609,23 +2609,17 @@ func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimension
 					// Clickable.Layout 先排空本帧事件再调绘制回调，所以这里读到的
 					// 就是本帧的悬停电平。
 					hovered := v.tabOverflowClicks[idx].Hovered()
-					bg := theme.ColorSurfaceContainerHigh
-					switch {
-					case idx == v.activePage:
-						bg = theme.ColorSecondaryContainer
-					case hovered:
-						bg = theme.ColorHoverControl
-					}
+					selected := idx == v.activePage
+					bg, ink := components.OptionVisual(selected, hovered)
 					dims := components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
 						return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-							return components.IconText(gtx, th, icons.IconNavQuery, unit.Dp(13), theme.ColorOnSurfaceVariant, page.Title, unit.Sp(11), theme.ColorOnSurface, unit.Dp(6))
+							return components.IconText(gtx, th, icons.IconNavQuery, unit.Dp(13), theme.ColorOnSurfaceVariant, page.Title, unit.Sp(11), ink, unit.Dp(6))
 						})
 					})
-					if idx == v.activePage {
-						// 浅色彩色板里 HoverControl 与 SecondaryContainer 同色，只靠底色
-						// 分不出「当前页签」和「鼠标划过」，所以当前页签再补一条与
-						// DataGrid / SelectBox 同 token 的左侧品牌条。
-						components.FillRect(gtx, theme.ColorPrimary, image.Rect(0, 0, gtx.Dp(theme.ActiveBarWidth), dims.Size.Y))
+					if selected {
+						// 当前页签再补一条与 DataGrid / SelectBox 同 token 的左侧品牌条：
+						// 底色之外给一个形状信号，色觉障碍或外接屏偏色时也认得出。
+						components.OptionBar(gtx, dims.Size.Y)
 					}
 					return dims
 				})
@@ -2883,7 +2877,7 @@ func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions
 				if len(v.schemaRows) == 0 {
 					return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							return v.schemaNode(gtx, th, "", icons.IconFolder, "暂无连接或对象", false, 0, 0, "", false)
+							return v.schemaNode(gtx, th, "", icons.IconFolder, "暂无连接或对象", false, false, 0, 0, "", false)
 						}),
 					)
 				}
@@ -3195,7 +3189,7 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 			icon = icons.IconServer
 		}
 		dims := click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return v.schemaNode(gtx, th, expander, icon, schemaNodeDisplayName(node), active, depth, node.Count, node.Desc, node.Online)
+			return v.schemaNode(gtx, th, expander, icon, schemaNodeDisplayName(node), active, click.Hovered(), depth, node.Count, node.Desc, node.Online)
 		})
 		v.recordSchemaRowHeight(path, dims.Size.Y)
 		return dims
@@ -3221,7 +3215,7 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 		click.ResetClickCount()
 	}
 	dims := click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-		return v.schemaNode(gtx, th, "", icon, schemaNodeDisplayName(node), active, depth, node.Count, node.Desc, node.Online)
+		return v.schemaNode(gtx, th, "", icon, schemaNodeDisplayName(node), active, click.Hovered(), depth, node.Count, node.Desc, node.Online)
 	})
 	v.recordSchemaRowHeight(path, dims.Size.Y)
 	v.handleSchemaSecondaryClick(gtx, node, path, dims.Size)
@@ -3533,15 +3527,14 @@ func (v *View) layoutSchemaMenu(gtx gio.Context, th *theme.Theme) gio.Dimensions
 					gtx.Constraints.Max.Y = itemH
 					clicked := v.schemaMenuClicks[i].Clicked(gtx)
 					hovered := v.schemaMenuClicks[i].Hovered()
-					bg := theme.ColorSurfaceContainerHigh
-					if hovered {
-						bg = theme.ColorSecondaryContainer
-					}
+					// 静止档也要铺底（原先与卡片同色，悬停档又是中性 SecondaryContainer，
+					// 浅色主题下两档差 6 个色阶单位，等于没有反馈）。
+					bg, ink := components.OptionVisual(false, hovered)
 					dims := v.schemaMenuClicks[i].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 						return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
 							return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 								lbl := material.Body1(th.Theme, item.label)
-								lbl.Color = theme.ColorOnSurface
+								lbl.Color = ink
 								lbl.TextSize = unit.Sp(11)
 								// Stack.W keeps the label left aligned while centering its
 								// natural line box vertically inside the fixed menu row.
@@ -3911,12 +3904,12 @@ func absInt(v int) int {
 	return v
 }
 
-func (v *View) schemaNode(gtx gio.Context, th *theme.Theme, expander, icon, name string, active bool, depth, count int, desc string, online bool) gio.Dimensions {
+func (v *View) schemaNode(gtx gio.Context, th *theme.Theme, expander, icon, name string, active, hovered bool, depth, count int, desc string, online bool) gio.Dimensions {
 	// 背景铺满整行，悬停/选中时不会只覆盖文本。
 	if gtx.Constraints.Max.X > 0 {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	}
-	return components.Background(gtx, schemaNodeColor(active), func(gtx gio.Context) gio.Dimensions {
+	return components.Background(gtx, schemaNodeColor(active, hovered), func(gtx gio.Context) gio.Dimensions {
 		if v.schemaHOffset > 0 {
 			defer op.Offset(image.Pt(-int(v.schemaHOffset), 0)).Push(gtx.Ops).Pop()
 		}
@@ -3976,9 +3969,15 @@ func (v *View) schemaNode(gtx gio.Context, th *theme.Theme, expander, icon, name
 	})
 }
 
-func schemaNodeColor(active bool) color.NRGBA {
-	if active {
+// schemaNodeColor 返回对象树一行在静止/悬停/活动三档下的底色。活动档用 PrimarySubtle
+// 而不是候选列表那套 PrimaryContainer：设计语言把它指定给「对象树活动节点」，节点文字
+// 还会同步换成主色，比悬停档多一层信号。悬停档与全程序列表行同一个 token。
+func schemaNodeColor(active, hovered bool) color.NRGBA {
+	switch {
+	case active:
 		return theme.ColorPrimarySubtle
+	case hovered:
+		return theme.ColorHoverControl
 	}
 	return theme.ColorSurfaceContainerLow
 }
@@ -4575,10 +4574,11 @@ func (v *View) layoutCompletionPopup(gtx gio.Context, th *theme.Theme, page *Que
 		for i := 0; i < visibleRows; i++ {
 			index := state.first + i
 			children[i] = gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				bg := theme.ColorSurfaceContainerHigh
-				if index == state.active {
-					bg = theme.ColorSecondaryContainer
-				}
+				// 三档走 components.OptionVisual，和下拉框/右键菜单同一份判定：
+				// 静止档要有自己的底色（原先用卡片色铺底，行与浮层同色，鼠标划过
+				// 什么反馈都没有），键盘当前项用主题色而不是中性 SecondaryContainer。
+				selected := index == state.active
+				bg, ink := components.OptionVisual(selected, state.clicks[index].Hovered())
 				return state.clicks[index].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 					return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
 						// 行高自适应文字天然高度，避免固定 24dp 裁剪字形导致文字偏上。
@@ -4592,7 +4592,7 @@ func (v *View) layoutCompletionPopup(gtx gio.Context, th *theme.Theme, page *Que
 										label := material.Body1(th.Theme, item.Text)
 										label.Font = theme.CurrentEditorFont()
 										label.TextSize = editorTextSize
-										label.Color = theme.ColorOnSurface
+										label.Color = ink
 										label.MaxLines = 1
 										return label.Layout(gtx)
 									}),

@@ -242,7 +242,13 @@ func (v *View) quickItem(gtx gio.Context, th *theme.Theme, index int, icon, titl
 		}
 	}
 	return click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-		return components.RoundedBackground(gtx, theme.ColorSurfaceContainer, gtx.Dp(6), func(gtx gio.Context) gio.Dimensions {
+		// 快捷入口是「一次性动作」而不是有当前值的选项，所以没有选中档，只有悬停档；
+		// 底色沿用卡片档，悬停换成列表行同一个 HoverControl。
+		bg := theme.ColorSurfaceContainer
+		if click.Hovered() {
+			bg = theme.ColorHoverControl
+		}
+		return components.RoundedBackground(gtx, bg, gtx.Dp(6), func(gtx gio.Context) gio.Dimensions {
 			return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(9), Bottom: unit.Dp(9)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return icons.Draw(gtx, icon, theme.ColorPrimary, unit.Dp(17)) }), gio.Rigid(gio.Spacer{Width: unit.Dp(10)}.Layout), gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 					return gio.Flex{Axis: gio.Vertical}.Layout(gtx, gio.Rigid(func(gtx gio.Context) gio.Dimensions {

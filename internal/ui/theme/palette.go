@@ -97,7 +97,7 @@ func DarkPalette() Palette {
 		PrimarySolid:         color.NRGBA{R: 0x25, G: 0x63, B: 0xEB, A: 0xFF}, // #2563EB 实心按钮（白字 5.2:1）
 		PrimaryBorder:        color.NRGBA{R: 0x3B, G: 0x82, B: 0xF6, A: 0x4D}, // 品牌 30% 描边
 		OnPrimary:            color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF},
-		PrimaryContainer:     color.NRGBA{R: 0x1E, G: 0x3A, B: 0x5F, A: 0xFF}, // SelectBox 选中项底（蓝 16% 合成）
+		PrimaryContainer:     color.NRGBA{R: 0x1E, G: 0x3A, B: 0x5F, A: 0xFF}, // 选中项底（蓝 16% 合成；与 HoverControl #1A202E 拉开 4/26/49）
 		OnPrimaryContainer:   color.NRGBA{R: 0x60, G: 0xA5, B: 0xFA, A: 0xFF}, // 激活图标/文字
 		SecondaryContainer:   color.NRGBA{R: 0x20, G: 0x26, B: 0x36, A: 0xFF}, // #202636 次级容器/边框调
 		OnSecondaryContainer: color.NRGBA{R: 0x94, G: 0xA3, B: 0xB8, A: 0xFF},
@@ -148,11 +148,15 @@ func LightPalette() Palette {
 		SurfaceContainerHigh:    color.NRGBA{R: 0xE8, G: 0xED, B: 0xF3, A: 0xFF},
 		SurfaceContainerHighest: color.NRGBA{R: 0xDF, G: 0xE7, B: 0xEF, A: 0xFF},
 
-		Primary:              color.NRGBA{R: 0x25, G: 0x63, B: 0xEB, A: 0xFF}, // #2563EB
-		PrimarySolid:         color.NRGBA{R: 0x25, G: 0x63, B: 0xEB, A: 0xFF}, // 实心按钮同色（白字 5.2:1）
-		PrimaryBorder:        color.NRGBA{R: 0x25, G: 0x63, B: 0xEB, A: 0x4D},
-		OnPrimary:            color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF},
-		PrimaryContainer:     color.NRGBA{R: 0xDB, G: 0xEA, B: 0xFE, A: 0xFF},
+		Primary:       color.NRGBA{R: 0x25, G: 0x63, B: 0xEB, A: 0xFF}, // #2563EB
+		PrimarySolid:  color.NRGBA{R: 0x25, G: 0x63, B: 0xEB, A: 0xFF}, // 实心按钮同色（白字 5.2:1）
+		PrimaryBorder: color.NRGBA{R: 0x25, G: 0x63, B: 0xEB, A: 0x4D},
+		OnPrimary:     color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF},
+		// 浅色选中底用 blue-200 而不是 blue-100：blue-100(#DBEAFE) 与悬停底
+		// HoverControl(#E2E8F0) 只差 14 个色阶单位，两档平铺成整行底色时分不出
+		// 「当前值」和「鼠标划过的那一项」。OnPrimaryContainer(#1E40AF) 在它上面
+		// 仍有 6.1:1，过 WCAG AA。
+		PrimaryContainer:     color.NRGBA{R: 0xBF, G: 0xDB, B: 0xFE, A: 0xFF},
 		OnPrimaryContainer:   color.NRGBA{R: 0x1E, G: 0x40, B: 0xAF, A: 0xFF},
 		SecondaryContainer:   color.NRGBA{R: 0xE2, G: 0xE8, B: 0xF0, A: 0xFF},
 		OnSecondaryContainer: color.NRGBA{R: 0x33, G: 0x41, B: 0x55, A: 0xFF},

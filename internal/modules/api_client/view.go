@@ -622,7 +622,9 @@ func (v *View) layoutFavorites(gtx gio.Context, th *theme.Theme) gio.Dimensions 
 				}
 				row.remove.OnClick = func() { v.deleteFavorite(item.Name) }
 				return row.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-					return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+					// 静止/悬停两档底色同下拉框：以前整行铺卡片同色，鼠标划过没有任何反馈。
+					bg, _ := components.OptionVisual(false, row.click.Hovered())
+					return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
 						return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(4), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 								gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
@@ -675,7 +677,8 @@ func (v *View) layoutRecentHistory(gtx gio.Context, th *theme.Theme) gio.Dimensi
 					v.applyHistory(entry)
 				}
 				return v.historyClicks[index].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-					return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+					bg, _ := components.OptionVisual(false, v.historyClicks[index].Hovered())
+					return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
 						return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(8), Top: unit.Dp(7), Bottom: unit.Dp(7)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 							return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions {

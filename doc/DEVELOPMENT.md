@@ -37,7 +37,7 @@
 - 副本里这 5 个改动**不是** Phase 6 产生的，是从基线脏工作区一起复制过来的：`third_party/gioui/app/internal/windows/windows.go`、`third_party/gioui/app/os_windows.go`、`cmd/studio/window_transitions_windows_test.go`、`third_party/gioui/app/window_mode_windows.go`、`third_party/gioui/app/window_mode_windows_test.go`（窗口生命周期/原生最大化那批），另有从基线继承、现已在副本提交的两份高保真原型 `doc/fluent2.html`、`doc/vscode.html`（基线侧已改为 `.gitignore` 忽略，视觉稿不进发布线）。区分归属时以本节列表为准，勿把它们当作换肤改动回并。
 - 基线侧自 09-21 起已回补四个交互缺陷，并在 09-22 修掉了 `cmd/themecheck` 长期误报的亮色 FAIL；这些提交都在基线的独立分支 `fix/ui-interaction-backport` 上且**未推送**，`main` 仍等于 `origin/main`，即与已发布产物一致。归属与根因见基线文档第十一节 09-21 / 09-22 各行。
 
-**回并（promote）流程**：副本验收（Win7 SP1 x86/x64 真机 + D3D11 帧率 + `cmd/themecheck` 30 项像素 + `go test ./internal/...`）通过后，把 `internal/ui/**`（含新增 `theme/size.go`、`components/heat_cell.go`、`components/datagrid_sort.go`）、`internal/modules/**/view.go`、`internal/modules/settings/global_settings.go`、`internal/config/appsettings.go`、`internal/version/version.go` 同步回基线（等价于只挑 Phase 6 那批文件做 `git diff` 补丁），**落在基线的新分支上而不是 `main`**（`fix/ui-interaction-backport` 那样的专用分支，与 09-21/09-22 那批回补同处），在基线内重新构建并替换 `bin/`，同时把基线文档的第九节产物表更新；真机验收与发布决策通过后才由该分支合入 `main` 并推送。验收不通过则副本继续迭代，基线产物与代码不动。窗口标题末尾的构建标记（`20260903a` / `20260903a-ui`）用于区分两者。
+**回并（promote）流程**：副本验收（Win7 SP1 x86/x64 真机 + D3D11 帧率 + `cmd/themecheck` 40 项像素 + `go test ./internal/...`）通过后，把 `internal/ui/**`（含新增 `theme/size.go`、`components/heat_cell.go`、`components/datagrid_sort.go`）、`internal/modules/**/view.go`、`internal/modules/settings/global_settings.go`、`internal/config/appsettings.go`、`internal/version/version.go` 同步回基线（等价于只挑 Phase 6 那批文件做 `git diff` 补丁），**落在基线的新分支上而不是 `main`**（`fix/ui-interaction-backport` 那样的专用分支，与 09-21/09-22 那批回补同处），在基线内重新构建并替换 `bin/`，同时把基线文档的第九节产物表更新；真机验收与发布决策通过后才由该分支合入 `main` 并推送。验收不通过则副本继续迭代，基线产物与代码不动。窗口标题末尾的构建标记（`20260903a` / `20260903a-ui`）用于区分两者。
 
 ---
 
@@ -191,11 +191,53 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
 | `RoundedBordered(gtx, bg, border, radius, w)` | `rounded border` | 两个 clip 必须在压入内容前弹出，否则内容被裁进描边环 |
 | `Card(gtx, bg, border, w)` | `rounded-lg border bg-darkops-card` | 仅用于 KPI 卡、模态、下拉浮层；列表/表格一律平面化 |
 
+### 3.5.1 可选条目的三态底色（`OptionVisual` / `OptionBar`）
+
+「下拉框内容、多选条目等，鼠标滑动经过都要有背景颜色，选中的颜色要和主题色保持一致」这条要求由
+`internal/ui/components/background.go` 的两个函数一次性回答。新增任何「可指向的条目」（下拉候选、
+右键菜单项、补全候选、页签溢出条目、卡片式单选、列表行）一律走它，不得在站点自行挑容器色：
+
+| 状态 | 底色 | 墨色 | 取值 |
+|---|---|---|---|
+| 选中（当前值） | `ColorPrimaryContainer` | `ColorOnPrimaryContainer` | 浅 `#BFDBFE` / 深 `#1E3A5F` |
+| 悬停 | `ColorHoverControl` | `ColorOnSurface` | 浅 `#E2E8F0` / 深 `#1A202E` |
+| 静止 | `ColorSurfaceContainerLow` | `ColorOnSurfaceVariant` | 浅 `#FFFFFF` / 深 `#0B0C12` |
+
+- **`ColorSecondaryContainer` 禁止再当选中底**：浅色板里它的取值就是 `#E2E8F0`，与 `HoverControl` 同一个
+  十六进制，「选中」与「划过」于是天生长一样——这正是本轮不一致的根因。它作为 MDC 调色板成员保留，
+  但全程序已无任何绘制点引用它。
+- **静止档必须落在 `SurfaceContainerLow`，不能沿用宿主的 `SurfaceContainerHigh`**：补全浮层、Schema 右键
+  菜单、两张跟踪表的导出菜单原先都直接拿卡片色 `SurfaceContainerHigh`（浅 `#E8EDF3`）铺底，悬停档与它只差
+  6/5/3 个通道，鼠标划过等于没画；SFTP 文件行更彻底——它与所在卡片同为 `SurfaceContainer`（差 0 个通道，
+  行整条隐没在面板里），悬停档还借用 `SurfaceContainerHighest`（只比卡片暗 18/13/10）。把静止档降一级，
+  两档才在两套色板下都读得出来——不需要动 `HoverControl` 本身（它同时是标题栏按钮的悬停底，加强会连带改窗口按钮手感）。判定对比度要跟**相邻行**比，行是满宽绘制的。
+- **浅色 `PrimaryContainer` 由 blue-100(`#DBEAFE`) 提到 blue-200(`#BFDBFE`)**：选中与悬停两档平铺成整行底色时
+  只差 14 个色阶单位，分不出「当前值」和「鼠标划过的那一项」；闸门 `TestOptionVisualRowsDistinguishable`
+  要求三档两两 ≥16。`OnPrimaryContainer`(#1E40AF) 在 blue-200 上仍有 6.1:1，过 WCAG AA。深色板取值不变。
+- **选择档按场景分深浅，但一律主色家族**：卡片式单选（设置中心主题卡、SSH 终端背景卡）、菜单项、候选行、
+  页签溢出条目用实心 `PrimaryContainer`；对象树活动节点用 `PrimarySubtle`（3.3 里 token 清单规定的
+  「对象树活动节点」）；表格行与 SFTP 行用 `PrimaryHighlight`；结果集单元格用 `PrimarySelected`；
+  跟踪详情页签用 `PrimarySolid`。同一条列表里不得混用两档。
+- `OptionBar(gtx, h)` 在条目左侧画 `ActiveBarWidth`(3dp) 的 `ColorPrimary` 竖条，标记「指针/键盘当前停在
+  这一行」，与 DataGrid 的选中条同一 token。底色与文字色由 `OptionVisual` 一并返回，站点不要再自己配墨色。
+- **底色就是内容的卡只能换描边**：设置中心的「强调色」卡整块底就是那个强调色，铺上悬停灰等于把样本盖掉，
+  所以划过把描边从 `OutlineVariant` 提到 `OnSurface`（原型同一处写的是 `hover:scale-105`，Gio 没有可用的
+  缩放变换，颜色是唯一的表达通道）。同页的主题卡与 SSH 终端背景卡是纯文字卡，正常走 `OptionVisual`。
+- **刻意未改的四处**：① `components.Button` 的 Filled 样式没有悬停档——浅/深两板的 `PrimarySolid` 都是
+  `#2563EB`，要造一档就必须凭空发明 hex，与 token 清单冲突；② `material.CheckBox` 自带悬停染色
+  （vendored `material/checkbox.go` 把 `Hovered() || Focused()` 传进圆圈色），行内无需再铺底；
+  ③ API 编辑器的 KV 行是「嵌了输入框的表单行」而不是可指向条目，给它们悬停底色会误导成可点；
+  ④ `Chip`（页签与过滤胶囊）在选中时**显式让开**悬停档（`bg.A == 0` 才染），因为选中态已有
+  `PrimarySubtle` 底 + 主色描边 + 主色字，再叠一层灰就把「当前页」唯一的标识盖掉了；DataGrid 的**表头**
+  点击区同理只有 `CursorPointer` 不铺底——表头带本身就是 `SurfaceContainerLow`，铺 `HoverControl` 会与
+  「已排序列的主色」抢视线。图标按钮（`IconButton`）的悬停与 Active 同为 `PrimaryHighlight`，
+  那是「点亮」的同一档语义，不是漏改。
+
 ### 3.6 窗口骨架
 
 - 顶部标题栏：40dp 自绘、无边框窗口，`ColorSurfaceContainerLow` 铺底 + 底边 `ColorOutlineVariant` 细线
 - 左侧导航栏：52dp 宽，`ColorSurfaceContainerLow` + 右边框细线；8 个入口（首页、SQL Server 跟踪、Oracle 跟踪、查询、API、SSH、格式化、设置），项间 6dp
-- 导航项：40×40dp，圆角 `RadiusSm`；激活态 `ColorPrimarySubtle`（蓝 10%）底 + `ColorPrimaryBorder`（蓝 30%）描边 + `ColorOnPrimaryContainer` 前景；hover 用 `ColorSurfaceContainer` 底、前景提到 `ColorOnSurface`
+- 导航项：40×40dp，圆角 `RadiusSm`；激活态 `ColorPrimarySubtle`（蓝 10%）底 + `ColorPrimaryBorder`（蓝 30%）描边 + `ColorOnPrimaryContainer` 前景；hover 用 `ColorHoverControl` 底、前景提到 `ColorOnSurface`（原 `ColorSurfaceContainer` 与导航栏所在的 `ColorSurfaceContainerLow` 在浅色板只差 14/10/9 个通道，鼠标划过看不出来）
 - 模块内工具栏：44dp（`ToolbarHeight`）`Band`；页签栏 36dp；面板小标题条 32dp（`PaneTabHeight`）或 36dp（`PaneHeaderHeight`）
 - 底部状态栏：24dp，`FontCaption`，顶部 1px 细线
 - 标题栏窗口按钮：44×40dp，描边统一 0.4，hover `ColorHoverControl`，关闭 hover `#C42B1C` + 白图标
@@ -318,11 +360,15 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
 - **滚轮在弹层内可用，且只在行上可用**：`gio.List` 的滚动手势挂在行的命中区里，落在卡片那 4dp 内边距
   上不算。这条链路穿过录制宏也成立（宏只重置命中链的起点，不影响 `pointer.Scroll` 的派发），
   由 `TestSelectBoxWheelOverRowScrollsPopup` 守住「滚轮能把最后一行滚进可视区」。
-- **三档行底色走 `optionVisual`**：选中 `PrimaryContainer`、悬停 `HoverControl`、其余
+- **三档行底色走 `components.OptionVisual`（见 3.5.1）**：选中 `PrimaryContainer`、悬停 `HoverControl`、其余
   `SurfaceContainerLow`，墨色也分三档。悬停档不用原先的 `SurfaceContainerHighest`——那是「嵌套浮层」
   的容器色，指弹层本身而不是其中一行，拿它当高亮会和卡片的内边距糊成一片；`HoverControl` 是设计语言里
   「列表行 hover」的指定 token，与 `DataGrid` 行悬停、页签浮层同档。判定对比度要跟**相邻行**比
   （行是满宽绘制的），跟卡片底色比会得出「差异不足」的假结论。
+- **行底色的“悬停”读的是 `active` 而不是瞬时电平**：`layoutOption` 用 `idx == s.active` 决定悬停档。
+  于是指针移出弹层但弹层仍展开时，高亮会留在最后指向的那一行——这与原生下拉一致，更关键的是
+  **回车落定的必须就是画出来的那一行**（`commitActive()` 提交 `s.active`），否则视觉与结果不符。
+  要证明的不是「移出后退回静止」（那是设计），而是「底色会跟着指针换行、上一行会退档」——见 3.12。
 - **高亮跟随鼠标只能借行自己的命中区**：`widget.Clickable` 的内容是 `op.Record` 录制后回放的，
   而 `input.Router.collect` 在宏边界（`ops.TypeLoad`）会把命中链的起点重置回根区域，
   所以在弹层外面（宏之前）登记的 pass-through tag 不是行的祖先——实测行内的 Move/Press
@@ -359,6 +405,25 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
 - SVG 的 `M/L/C/A/Q` 命令统一转换为绝对坐标的 `M/L/C/Z`。
 - 渲染使用 Gio `clip.Path` + `clip.Stroke`；Gio 的 `Move/Line` 是相对坐标，必须用 `MoveTo/LineTo`（历史踩坑）。
 - 图标尺寸走 `unit.Dp` token（导航 16dp、面板标题 14dp），描边粗细随 `gtx.Metric` 缩放。
+
+### 3.12 三态底色的真像素闸门（`cmd/themecheck.dropdownLadderShots`）
+
+「鼠标划过要有背景色」这句话只有画面能证明：色板两两拉开（3.5.1）、站点确实读了悬停电平，都不等于屏幕上
+真画出了一档底色。`cmd/themecheck` 因此补了一组**带输入**的离屏渲染断言，深浅两板各 5 项：
+
+- **headless 窗口自己不带输入通道**，所以要给排版上下文挂一个进程内 `input.Router`（`gtx.Source = r.Source()`）：
+  命中区随帧登记，合成的 `pointer.Move` 才有地方落，`Hovered()` 才会真的翻转。零按键的指针事件不会被
+  `gesture.Click` 丢弃（`Source: pointer.Mouse` 且不带 `Buttons` 是合法的 `Move`），但展开下拉必须先给主控件
+  一次按下-抬起——按在弹层外的展开动画那帧行的命中区还不存在，故展开后再补一帧。
+- **采样点按 token 算出来，不写死像素**：`unit.Metric{}` 让 1dp == 1px，第 i 行的垂直中心即
+  `弹层顶(框 Y + InputHeight) + Pad4 + i*DropdownRowHeight + DropdownRowHeight/2`；横坐标取行右端内缩 20px，
+  那里必定没有字形。改任何密度 token 都会让断言跟着走，而不是静默失效。
+- **四项断言各管一件事**：`row-base` 静止档、`row-hover` 指针所在行真的画出 `HoverControl`、
+  `row-sel` 选中档是 `PrimaryContainer`、`row-leave`/`row-follow` 把指针从第 2 行移到第 0 行后
+  上一行**退回静止档**且新行亮起。后两条才是这套底色的活性证明——只断言「有一行是悬停色」的话，
+  把整列刷成 `HoverControl` 也能通过。
+- **失效验证**：把 `layoutOption` 的 `hovered` 常量改成 `false` 复算，浅/深两板正好 4 项 FAIL
+  （`row-hover`、`row-follow`），证实这两条确实咬住了悬停链路而不是碰巧通过。
 
 ---
 
@@ -432,7 +497,7 @@ db_ops_studio_ui/
 | Phase 6 | Dark Ops / Slate Pro 双主题 token 落地（色板 + 密度 + 字号） | ✅ 完成，泛紫/MD3 底色清零 |
 | Phase 6 | 布局原语 `Band`/`VCenterLeft`/`FillRect` + DataGrid 行内热力条 | ✅ 完成 |
 | Phase 6 | 原型 9 个分区中的 8 个 1:1 换肤（MSSQL/Oracle 跟踪、查询、API、SSH、格式化、凭据设置、全局设置），首页沿用同一视觉语言 | ✅ 已完成，业务逻辑零改动 |
-| Phase 6 | `cmd/themecheck` 30 项像素断言 + 14 张截图 | ✅ 全部 PASS |
+| Phase 6 | `cmd/themecheck` 40 项像素断言 + 14 张截图 | ✅ 全部 PASS |
 | Phase 6 | SQL 结果集列宽自适应（测量 + 上下限 + 省略号 + 拖动钉死） | ✅ 已完成，业务逻辑零改动 |
 | Phase 6 | DataGrid 列排序（三态、置换表不改 `Rows`）+ 结果集分页（200 行/页） | ✅ 已完成，业务逻辑零改动 |
 | Phase 6 | 原型独有功能（格式化输出面板、执行计划图、锁等待时间线） | ⏸ 按约定搁置，待产品确认 |
@@ -718,16 +783,17 @@ API 调试器当前定位为 DB & Ops Studio 内置的轻量 REST 调试器，�
 `gtx.Execute(op.InvalidateCmd{})` 的调用点、按钮回调与 `switchCategory`/`applyTheme` 流程逐行保持原义，
 改动全部落在 `Layout` 包装层与常量引用上。
 
-**像素级回归**：`cmd/themecheck` 用离屏窗口渲染全部模块（含全局设置独立视图），输出
-`%TEMP%\module-<name>.png` 共 9 张模块截图，另有 `themecheck-dark/light`、`grid-heat`、`grid-autofit`、
-`grid-sort` 五张整窗/局部图供人工比对，并对 30 个采样点做断言（深/浅双主题的窗口底、一级/二级容器、品牌色、
+**像素级回归**：`cmd/themecheck` 用离屏窗口渲染全部模块，输出 `%TEMP%\module-<name>.png` 共 8 张模块截图，
+另有 `themecheck-dark/light`、`grid-heat`、`grid-autofit`、`grid-sort`、`dropdown-hover` 六张整窗/局部图供人工
+比对，并对 40 个采样点做断言（深/浅双主题的窗口底、一级/二级容器、品牌色、
 边框细线、状态色、终端与编辑器表面、自适应列宽的分隔线右端落点、排序列表头的主色笔画、分页条的顶边细线
 与右对齐页码，以及对象浏览器标题行动作按钮与面板右边界的
-间距——`gio.Flex` 占位回报 0 宽会让按钮静默左移，见 3.9）。半透明叠加层按 3.9 的说明只断言
+间距——`gio.Flex` 占位回报 0 宽会让按钮静默左移，见 3.9）。深/浅两板各 5 项断言取自**带合成指针输入**的
+下拉渲染（静止/悬停/选中三档 + 换行后上一行退档），见 3.12。半透明叠加层按 3.9 的说明只断言
 "与背景可区分"。命令：
 
 ```bash
-go run ./cmd/themecheck      # 输出 30/30 PASS + 14 张截图
+go run ./cmd/themecheck      # 输出 40/40 PASS + 14 张截图
 ```
 
 ---
@@ -795,12 +861,12 @@ go run ./cmd/themecheck                      # UI 像素回归闸门，见 6.7
 ```
 
 当前结果（2026-09-22，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发
-+ DataGrid 列排序与分页 + SelectBox 下拉键盘导航）：
++ DataGrid 列排序与分页 + SelectBox 下拉键盘导航 + 列表行三态统一）：
 `go1.20` 下 `gofmt -l` 无输出；
 `go test ./internal/... -count=1`
 全部 `ok`（config / api_client / home / mssql_profiler / oracle_profiler / settings / sql_query /
 ssh_terminal / textformat / components / layout / theme）；amd64 与 386 的 `go vet` 零告警；
-`cmd/themecheck` 30 项像素断言全 PASS、0 FAIL，输出 14 张截图。窗口切换的原生几何回归
+`cmd/themecheck` 40 项像素断言全 PASS、0 FAIL，输出 14 张截图。窗口切换的原生几何回归
 （`go test gioui.org/app`、`TestNativeWindowTransitions`）仍按第 6.1 节说明单独执行。
 `internal/ui/layout/shell_nav_test.go` 用真实 `input.Router` 注入指针事件，回归「点击导航必切换模块」
 与「任一模块激活时 8 个导航项均可命中」，是交互层缺陷（命中区遮挡）的唯一自动闸门。
@@ -821,6 +887,10 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 分页切片与越界钳制、排序 + 分页下的视图→数据映射、单页不画分页条；另有三条走真实 `input.Router` 的
 交互断言——「拖动列宽不得顺手翻排序」（含 4 个列边界坐标）、「降序 + 第 2 页时行点击仍回报原始下标」、
 「分页条 `Chip` 可点」，以及 `cmd/themecheck` 的 `pager-line`/`pager-bg`/`pager-sum`/`sort-ink` 四条像素断言。
+列表行三态的闸门分两层：`select_box_popup_test.go` 的 `TestOptionVisualRowsDistinguishable` 与
+`TestOptionVisualSelectedIsThemePrimary` 纯函数断言（三档两两 ≥16 通道、选中档必须取自主色且不得等于
+`SecondaryContainer`），`cmd/themecheck` 的 `dropdownLadderShots` 则合成真实指针事件，把展开后的下拉渲染成像素，
+深浅各 5 项断静止/悬停/选中与「底色跟指针换行、上一行退档」，机制见 3.12。
 
 基线遗留结果（2026-09-02，属于 `db_ops_studio` 发布线，仅作历史保留）：`go1.20.14` 下
 `go test ./... -count=1` 全部通过；`go vet ./...` 通过；x64/x86 构建通过。新增 SFTP 本地路径
@@ -833,8 +903,8 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 31,049,216 字节 | `8B8D9A8539547EC9849477393185639C138DDA1F2114D1583643F31A829384A4` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,504,384 字节 | `6E862721FA96B91BAE5BC88CCC1EDDE9FF508E02F3CA4257BC6E873774E22DB5` |
+| `bin/DbOpsStudio.exe` | x64 | 31,076,352 字节 | `6655680D2669097754F6D80D32B68215E8F84E3A7568D910477349B10BC41207` |
+| `bin/DbOpsStudio-x86.exe` | x86 | 23,528,960 字节 | `37291EEEB507B6284A830D24AA2C2B1DEC2704B8F35078C9A1FD97397B5A4982` |
 
 > 窗口标题末尾带构建标记（副本为 `20260903a-ui`，冻结基线为 `20260903a`），用于确认运行的是哪一份产物。
 > 程序文件名统一为 `DbOpsStudio`，构建产物使用 Windows GUI 子系统，不会额外弹出 CMD 窗口。
@@ -925,6 +995,16 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
   关掉唯一页签（有文本时先弹确认）是否停在空态、不再自己长回来；空态下点「+」、双击对象树的库/表、
   工作台的「新建查询」三条入口能否回到编辑器；关掉再新建后，实例/数据库下拉与对象浏览器的选中态是否还对；
   125%/150% DPI 与很窄窗口下页签栏只剩「+」时的排布。
+- 列表行三态统一（2026-09-22 新增，见 3.5.1 / 3.12）：浅/深两板下逐处划过看一遍——下拉候选、SQL 补全候选、
+  「显示所有标签」条目、对象浏览器右键菜单、对象树节点、两张跟踪表的导出菜单与详情页签、首页快捷卡、
+  设置中心的主题卡与 SSH 终端背景卡、左侧导航项、API 收藏与历史行。要看两件事：
+  **划过的行有没有明显亮起来**，以及**选中档（`#BFDBFE`/`#1E3A5F`）与悬停档（`#E2E8F0`/`#1A202E`）是不是两回事**。
+  补全浮层与页签溢出浮层里「当前项」既是选中又是高亮，只看左侧 3dp 品牌条那一条即可判断指向的是哪一行。
+- 设置中心「强调色」那一排卡片的划过反馈走的是**描边提亮**（底色就是色样本本身，换成悬停灰会把样本盖掉），
+  实机需确认这个强度够不够被注意到；原型同一处是 `hover:scale-105`，Gio 没有可用的缩放变换，故退成描边。
+- SFTP 文件行另需确认一点：静止档已跟着 `OptionVisual` 落到 `SurfaceContainerLow`（浅色板是纯白），
+  与悬停档的通道差已经和其余行持平（29/23/15），但白色贴片浮在 `SurfaceContainerHigh` 面板上
+  可能读成「一张张独立小卡」而不是一列行——若实机判为突兀，改的是这一处的静止档取值，不要回头改公式。
 
 ---
 
@@ -1035,6 +1115,7 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-22 | **【副本】** 修复「数据库下拉库太多时显示不全、也无法滚动」并给选项行加悬停底色，改 `internal/ui/components/select_box.go` + `internal/ui/theme/size.go`。① **先证伪了「滚轮坏了」**：用真实 `input.Router` 逐帧把弹层展开、往选项行投 `pointer.Scroll`，`optionList.Position.First` 从 0 走到 6、反向回到 0，滚动链路本身是通的（滚轮落在卡片那 4dp 内边距上不算，只有行上有命中区）。② **真根因是弹层自己垂出窗口**：`popupLimit` 原先按「整窗高 − 状态栏」取高，可弹层顶部本来就在窗口往下 112dp 处（标题 40 + 页签 36 + 执行条 40 + 主框居中余量），400px 高的窗口里就会算出 376px 的弹层、底部超出窗口 88px——超出的那几行既画不出来也滚不到，症状正是「显示不全 + 无法滚动」。组件拿不到自己的窗口原点（见 3.10.1），所以把预留做成 token：新增 `theme.DropdownAnchorReserve` 132dp（逐点核对过所有长列表落点：SQL 查询/API 工具栏 ≈110~112dp，MSSQL/Oracle/SSH profiler ≈76dp，`Shell.layoutBody` 是横向 Flex、模块视图上方没有纵向堆叠，故按 dp 估成立且与 DPI 无关）。③ **收口改成两项一起算**：`min(视口剩余高, theme.DropdownMaxRows 16 行)`、下限一行高。只按行数收口矮窗口照样垂出窗口，只按窗口收口则 40 个库名会铺满一整屏把工作台盖住；`Viewport` 零值（离屏夹具）仍按「不限」，避免夹具里凭空缩列。④ **悬停档换成语义正确的 token**：行底色/墨色抽成 `optionVisual(selected, hovered)` 三档，悬停从 `SurfaceContainerHighest`（那是「嵌套浮层」的容器色，指弹层本身而非其中一行，用它时高亮行与卡片内边距糊成一片）改成 `HoverControl`，与 `DataGrid` 行悬停、页签浮层同档；左侧 3dp 品牌条保留。⑤ 闸门新增 `select_box_popup_test.go` 三条：几何（40 个库名 × 三种窗口高，断言可视行数与「`(Count−1)×行高 + 2×内边距 ≤ 可用高`」，修复前该式实测 360 > 244 直接失败；`Count` 含半行所以不能当高度用）、滚轮（划过选项行能把最后一行滚进可视区、弹层不收起、反向滚回 `First=0 && Offset=0`）、配色（两档色板下断言悬停与相邻行底的最大通道差 ≥16、三档底色与三档墨色两两不等；**不能拿行底与卡片底比**，浅色板只差 6 个通道，而行是满宽绘制的，眼睛比的是相邻行）。`select_box_nav_test.go` 里按旧公式写的算术注释一并更正。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物。真正的「往下放不下就往上翻」仍需在 vendored `app` 层透出窗口原点，不在换肤阶段做。基线 `db_ops_studio` 同源存在该缺陷（同一份 `select_box.go`），**回补需另行授权** |
 | 09-22 | **【副本】** SQL 查询结果框改为「按需出现 + 可收起」，改 `internal/modules/sql_query/view.go`。① **新建页不再画一条空结果框**：`layoutEditorAndResult` 在 `QueryPage.resultActivated()` 为假时只排编辑器，分隔条与其 ±15px 拖动命中区一起不注册（留着就是在编辑器中间横一条拖不出任何东西的带子）。激活判据取「页内有状态可看」（`page.Status != ""`）而非新增「已跑过查询」布尔量——执行中/成功/失败/导出提示/生成建表语句/加载源码六条路径都写 `Status`，加字段会漏掉后几条只报状态不落结果的，界面上就会出现「跑了东西但什么都看不到」。② **导出右侧新增「收起 / 展开」按钮**（`resultCollapse`，Tonal 纯文本，与对象资源管理器的 `schemaCollapse` 同一族）：收起只折掉表格与「共 N 行 | 耗时」状态条，头部条带留在窗口底部，否则展开入口跟着一起消失。为此把条带从 `layoutResult` 抽成 `layoutResultBand` 供两条路径复用，「结果集 N (x 行)」标签的刷新也一并搬进去（留在 `layoutResult` 里收起态就不更新行数）。③ 收起不动数据也不动 `splitterValue`，展开回到上次拖出的比例；查询完成**不**自动展开（用户收起来就是为了腾编辑器空间，弹回去等于替他做决定，行数由条带标签回报）。④ 闸门新增 `result_panel_test.go`：真实 `input.Router` 驱动整模块、扫指针命中点判定那块界面在不在，三条用例（新建页点不到导出、收起后条带下移且展开按钮仍可点、隐藏后分隔带拖不动）逐条做过还原验证——把隐藏/收起分支短路掉，对应断言立刻失败。两处假绿写法已记进 6.3.2：控件不再被布局时 `gesture.Click` 的悬停电平会残留，不能用 `Hovered()` 判「不在了」；拖动断言每轮必须把比例拨回同一已知值，否则撞上 520dp 编辑器上限后「值没变」其实是「不能再变」。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物；`module-query.png` 复核新建页已是整块编辑器。基线 `db_ops_studio` 同源，**回补需另行授权** |
 | 09-22 | **【副本】** SQL 查询去掉默认页签、允许关掉最后一个页签，改 `internal/modules/sql_query/view.go` + `internal/ui/components/chip.go`。① `NewView()` 不再 `newPage("Query1.sql")`；`currentPage()` 在空列表上**返回 nil 而不是就地建页**（旧行为让「关掉最后一个页签」立刻被自己补回来，看着像关闭按钮坏了），`closePage` 里的补页分支一并删掉；由此逐个给 `runQuery`/`formatSQL`/`exportResult`/`applyDatabaseContext`/两个 SelectBox 的 `OnChange`/结果集与执行消息页签的 `OnClick` 加判空（`profileForPage`、`executionSQLText`、`syncEnvironmentSelection`、`syncDatabaseOptions`、`processEditorShortcuts` 本就容忍 nil）。② 空态主区＝页签栏 + 整块 `ColorSurface` 背景（`layoutEmptyEditorArea`），执行条与编辑器不排版，`TabOverflow` 箭头也不注册（点它只会开一张空卡片）；不放提示文字，「+」就在正上方。③ **踩到的真坑是判空时机**：页签的「×」长在 `layoutToolbar` 里，关掉最后一个页签发生在本帧中途，右侧列若在排版前一次性选分支，下一行就会拿着已消失的页签去排版，实测在 `layoutSQLToolbar` 里 nil 解引用当场崩；改成每行各自 `if len(v.pages) == 0` 才成立。`layoutEditor` 的 `defer recover` 里原本又调一次 `v.currentPage().Editor.Text()`（nil 时会在崩溃日志里再崩一次），把 page 提到函数开头复用。④ 闸门新增 `empty_state_test.go` 三条（空态、点「+」回到有页签态、关掉唯一页签后不再长页），负对照只用从未被划过的控件（划过之后的「×」不能拿 `Hovered()` 判存在，见 6.3.2）；四处还原验证：恢复 `closePage` 补页 → 第三条失败，恢复 `NewView` 默认页签 → 三条全失败，去掉逐行判空 → 第三条当场 nil 崩溃。组件侧为测试开 `Chip.Clicked()`/`Chip.CloseClicked()`（与 `Button.Clicked()` 同约定），既有夹具统一改走新的 `newTestView()`（`NewView()` + 一页），空态用例直接用 `NewView()`。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物；`module-query.png` 复核空态只剩「+」。基线 `db_ops_studio` 同源，**回补需另行授权** |
+| 09-22 | **【副本】** 统一「可选条目」的悬停底色与选中主题色（要求原文：程序里所有的下拉框内容、多选内容等，鼠标滑动经过都要有背景颜色，选中的颜色要和主题色保持一致）。新增 `components.OptionVisual(selected, hovered)` 与 `components.OptionBar`（`internal/ui/components/background.go`），把散在 11 个文件里的行配色收成一份判定：静止 `SurfaceContainerLow`+`OnSurfaceVariant`、悬停 `HoverControl`+`OnSurface`、选中 `PrimaryContainer`+`OnPrimaryContainer`。**两处根因**：① 原先多处拿 `SecondaryContainer` 当选中底，而它在浅色板的取值就是 `#E2E8F0`，与悬停档 `HoverControl` 同一个十六进制——「选中」与「划过」天生长一样，且各模块在中性色与主色之间漂移；② 补全浮层、Schema 右键菜单、两张跟踪表的导出菜单的行直接以宿主卡片色 `SurfaceContainerHigh` 铺底（与悬停档只差 6/5/3 个通道），SFTP 文件行更彻底——与所在卡片同为 `SurfaceContainer`（差 0 通道、整条隐没），悬停档还借用 `SurfaceContainerHighest`（只比卡片暗 18/13/10）；鼠标划过等于没画，故把静止档统一降一级到 `SurfaceContainerLow`（不动 `HoverControl` 本身：它同时是标题栏按钮的悬停底，加强会连带改窗口按钮手感）。**改到的站点**：下拉候选行、SQL 补全候选、「显示所有标签」溢出条目、对象浏览器右键菜单、对象树节点（活动节点仍按 token 清单走 `PrimarySubtle`）、MSSQL/Oracle 导出菜单与详情页签、首页快捷卡、设置中心主题卡与 SSH 终端背景卡、设置中心强调色卡、API 收藏行与历史行、SFTP 文件行、左侧导航项（原 `SurfaceContainer` 与栏底 `SurfaceContainerLow` 只差 14/10/9 通道）、`ButtonText`/`ButtonTonal` 的悬停底。**一处例外**：强调色卡整块底就是那个强调色，铺悬停灰等于把样本盖掉，所以它的划过反馈走描边提亮（`OutlineVariant`→`OnSurface`；原型同一处是 `hover:scale-105`，Gio 没有可用的缩放变换，颜色是唯一表达通道）。**色板一处改动**：浅色 `PrimaryContainer` 由 blue-100(`#DBEAFE`) 提到 blue-200(`#BFDBFE`)，选中与悬停两档从差 14 个色阶单位拉到 35；`OnPrimaryContainer`(#1E40AF) 在其上仍有 6.1:1，过 WCAG AA；深色板取值不动。**刻意未改**：Filled 按钮的悬停（浅/深两板 `PrimarySolid` 同为 `#2563EB`，要造一档就得凭空发明 hex，与 token 清单冲突）、`material.CheckBox`（vendored 组件自己按 `Hovered() || Focused()` 给圆圈染色）、API 的 KV 表单行（嵌着输入框，铺悬停底会被误读成整行可点）、`Chip` 选中时显式让开悬停档（已有 `PrimarySubtle` 底 + 主色描边 + 主色字，再叠一层灰就把「当前页」唯一的标识盖掉）以及 DataGrid **表头**点击区（只给 `CursorPointer` 不铺底：表头带本身是 `SurfaceContainerLow`，铺 `HoverControl` 会与「已排序列的主色」抢视线）。**闸门**：`select_box_popup_test.go` 的旧配色断言换成 `TestOptionVisualRowsDistinguishable`（两套色板下三档底色两两 ≥16 通道、三档墨色两两不等）与 `TestOptionVisualSelectedIsThemePrimary`（选中档必须等于 `PrimaryContainer` 且**不等于** `SecondaryContainer`）；`cmd/themecheck` 新增 `dropdownLadderShots`——给 headless 窗口挂一个进程内 `input.Router` 合成 `pointer.Move`，把展开后的下拉真渲染成像素，再采行右端空白断静止/悬停/选中三档与「换行后上一行退档」，深浅各 5 项、断言 30→40，坐标全部由 `InputHeight`/`DropdownRowHeight`/`Pad4` 推出（`unit.Metric{}` 下 1px==1dp），机制见新增的 3.12。逐条还原验证：把 `layoutOption` 的 `hovered` 短路成 `false` 后浅/深正好 4 项 FAIL（`row-hover`、`row-follow`），证实这几条咬住的是悬停链路而不是碰巧通过。第一版闸门曾断「指针移出弹层后底色退回静止档」而 FAIL——下拉的底色跟的是 `active`（高亮行），高亮行在指针移开后按设计留在原地（原生下拉同此语义，`Enter` 落定的也必须是画出来的那一行），故改成断「底色跟着指针换到新行、且上一行退档」，产品代码未动。`cmd/editorprobe` 的行带参照色一并改走 `OptionVisual`，全仓库已无任何绘制点引用 `ColorSecondaryContainer`。文档同步 3.5.1（新增）/3.6/3.10.1/3.12（新增）/8.3/10.3。业务逻辑零侵入：改动全部落在 `Layout` 的取色分支与常量引用上。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 40 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在这些不一致，**回补需另行授权** |
 
 ---
 

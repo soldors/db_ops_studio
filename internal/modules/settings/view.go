@@ -771,25 +771,26 @@ func (v *View) layoutConfirmOnExit(gtx gio.Context, th *theme.Theme) gio.Dimensi
 }
 
 // layoutThemeCard 渲染单个主题选项卡片：图标 + 名称 + 描述，
-// 当前生效的主题以 SecondaryContainer 背景 + Primary 描边高亮。
+// 当前生效的主题以 PrimaryContainer 背景 + Primary 描边高亮，鼠标经过垫 HoverControl。
 // idx 必须传下标而非值拷贝：Clickable 的输入 tag 是其内部 gesture 状态的
 // 指针地址，按值传递会导致地址逐帧变化，Gio 输入路由无法配对按下/抬起，
 // 点击将永远失效。
 func (v *View) layoutThemeCard(gtx gio.Context, th *theme.Theme, idx int) gio.Dimensions {
 	opt := &v.themeOptions[idx]
 	selected := theme.CurrentMode() == opt.mode
-	bg := theme.ColorSurfaceContainerLow
 	border := theme.ColorOutlineVariant
 	iconCol := theme.ColorOnSurfaceVariant
 	titleCol := theme.ColorOnSurface
 	if selected {
-		bg = theme.ColorSecondaryContainer
 		border = theme.ColorPrimary
 		iconCol = theme.ColorPrimary
-		titleCol = theme.ColorOnSecondaryContainer
+		titleCol = theme.ColorOnPrimaryContainer
 	}
 
 	return opt.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		// 卡片底色走 OptionVisual 的三档：中性 SecondaryContainer 不是主题色，
+		// 「当前主题」和「鼠标划过的那张卡」在浅色板下还会撞成同一个灰蓝。
+		bg, _ := components.OptionVisual(selected, opt.click.Hovered())
 		return components.Card(gtx, bg, border, func(gtx gio.Context) gio.Dimensions {
 			gtx.Constraints.Min.Y = gtx.Dp(92)
 			return gio.Inset{Left: unit.Dp(14), Right: unit.Dp(14), Top: unit.Dp(12), Bottom: unit.Dp(12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {

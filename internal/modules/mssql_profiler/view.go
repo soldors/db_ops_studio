@@ -468,10 +468,12 @@ func (v *View) layoutExportOverlay(gtx gio.Context, th *theme.Theme) gio.Dimensi
 							v.export(exts[idx])
 						}
 						return v.exportClicks[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-							return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
+							// 静止档比卡片低一档、悬停档用 HoverControl：整卡同色时鼠标划过没有反馈。
+							bg, ink := components.OptionVisual(false, v.exportClicks[idx].Hovered())
+							return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
 								return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(7), Bottom: unit.Dp(7)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 									lbl := material.Body1(th.Theme, labels[idx])
-									lbl.Color, lbl.TextSize = theme.ColorOnSurface, unit.Sp(11.5)
+									lbl.Color, lbl.TextSize = ink, unit.Sp(11.5)
 									return lbl.Layout(gtx)
 								})
 							})
@@ -584,9 +586,13 @@ func tabChild(v *View, index int, label string, th *theme.Theme) gio.FlexChild {
 		}
 		return btn.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			// 原型检视器页签：选中项实心蓝底白字，未选中项无底色、弱化文字。
+			// 未选中项悬停时要浮出 HoverControl 底，否则鼠标经过整条页签带毫无反馈。
 			bg, fg := color.NRGBA{}, theme.ColorOnSurfaceVariant
-			if v.detailTab == index {
+			switch {
+			case v.detailTab == index:
 				bg, fg = theme.ColorPrimarySolid, theme.ColorOnPrimary
+			case btn.Hovered():
+				bg, fg = theme.ColorHoverControl, theme.ColorOnSurface
 			}
 			return components.RoundedBackground(gtx, bg, gtx.Dp(theme.RadiusSm), func(gtx gio.Context) gio.Dimensions {
 				return gio.Inset{Left: unit.Dp(theme.Pad10), Right: unit.Dp(theme.Pad10), Top: unit.Dp(theme.Pad4), Bottom: unit.Dp(theme.Pad4)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
