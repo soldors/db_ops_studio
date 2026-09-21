@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/color"
 	"io"
 	"net"
 	"os"
@@ -225,12 +226,12 @@ func NewView() *View {
 
 func oracleColumns() []components.Column {
 	return []components.Column{
-		{Title: "时间", Width: unit.Dp(78)},
-		{Title: "事件", Width: unit.Dp(64)},
-		{Title: "程序", Width: unit.Dp(140)},
-		{Title: "服务", Width: unit.Dp(110)},
-		{Title: "SQL_ID", Width: unit.Dp(96)},
-		{Title: "耗时(ms)", Width: unit.Dp(74)},
+		{Title: "时间", Width: unit.Dp(96), Mono: true},
+		{Title: "事件", Width: unit.Dp(192)},
+		{Title: "程序", Width: unit.Dp(128)},
+		{Title: "服务", Width: unit.Dp(112)},
+		{Title: "SQL_ID", Width: unit.Dp(128), Mono: true},
+		{Title: "耗时(ms)", Width: unit.Dp(144), Heat: &components.DurationHeat},
 		{Title: "SQL 摘要", Flex: 1},
 	}
 }
@@ -302,13 +303,18 @@ statusDrained:
 	}
 	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutToolbar(gtx, th) }),
-		gio.Rigid(gio.Spacer{Height: unit.Dp(7)}.Layout),
 		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutMain(gtx, th) }),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutStatus(gtx, th) }),
 	)
 }
 
 func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return components.Band(gtx, theme.ToolbarHeight, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+		return v.layoutToolbarContent(gtx, th)
+	})
+}
+
+func (v *View) layoutToolbarContent(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	main := gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
@@ -425,53 +431,57 @@ func (v *View) layoutExportMenu(gtx gio.Context, th *theme.Theme) gio.Dimensions
 	return gio.Dimensions{}
 }
 
+// layoutMain 按原型 view-ora 的分屏：表格直接铺在窗口最底色上，
+// 下方用 border-t 贴一块检视器，两者都不套卡片。
 func (v *View) layoutMain(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-		gio.Flexed(0.58, func(gtx gio.Context) gio.Dimensions {
-			return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions { return v.Grid.Layout(gtx, th) })
-		}),
-		gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
+		gio.Flexed(0.58, func(gtx gio.Context) gio.Dimensions { return v.Grid.Layout(gtx, th) }),
 		gio.Flexed(0.42, func(gtx gio.Context) gio.Dimensions { return v.layoutDetail(gtx, th) }),
 	)
 }
 
 func (v *View) layoutDetail(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return components.Card(gtx, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+	dims := components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutDetailTabs(gtx, th) }),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutDetailBody(gtx, th) }),
 		)
 	})
+	components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(0, 0, dims.Size.X, 1))
+	return dims
 }
 
 func (v *View) layoutDetailTabs(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	labels := [2]string{"完整 SQL", "连接信息"}
-	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-			children := make([]gio.FlexChild, 0, len(labels))
-			for i, label := range labels {
-				idx := i
-				// 循环变量必须逐迭代复制：go.mod 锁定 go 1.20 语言语义，
-				// 闭包共享同一个 label，Flex 布局执行时全部读到最后一个值。
-				name := label
-				children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.detailTabChild(gtx, th, idx, name) }))
-			}
-			return gio.Flex{Axis: gio.Horizontal}.Layout(gtx, children...)
-		}),
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.detailCopy.Layout(gtx, th) }),
-	)
+	return components.Band(gtx, theme.PaneTabHeight, theme.ColorSurfaceContainer, func(gtx gio.Context) gio.Dimensions {
+		return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				children := make([]gio.FlexChild, 0, len(labels))
+				for i, label := range labels {
+					idx := i
+					// 循环变量必须逐迭代复制：go.mod 锁定 go 1.20 语言语义，
+					// 闭包共享同一个 label，Flex 布局执行时全部读到最后一个值。
+					name := label
+					children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.detailTabChild(gtx, th, idx, name) }))
+				}
+				return gio.Flex{Axis: gio.Horizontal}.Layout(gtx, children...)
+			}),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.detailCopy.Layout(gtx, th) }),
+		)
+	})
 }
 
 func (v *View) detailTabChild(gtx gio.Context, th *theme.Theme, idx int, label string) gio.Dimensions {
 	return v.detailTabs[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-		bg, fg := theme.ColorSurfaceContainerHighest, theme.ColorOnSurface
+		// 原型检视器页签：选中项实心蓝底白字，未选中项无底色、弱化文字。
+		bg, fg := color.NRGBA{}, theme.ColorOnSurfaceVariant
 		if v.detailTab == idx {
-			bg, fg = theme.ColorPrimary, theme.ColorOnPrimary
+			bg, fg = theme.ColorPrimarySolid, theme.ColorOnPrimary
 		}
-		return components.RoundedBackground(gtx, bg, gtx.Dp(6), func(gtx gio.Context) gio.Dimensions {
-			return gio.Inset{Left: unit.Dp(9), Right: unit.Dp(9), Top: unit.Dp(5), Bottom: unit.Dp(5)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		return components.RoundedBackground(gtx, bg, gtx.Dp(theme.RadiusSm), func(gtx gio.Context) gio.Dimensions {
+			return gio.Inset{Left: unit.Dp(theme.Pad10), Right: unit.Dp(theme.Pad10), Top: unit.Dp(theme.Pad4), Bottom: unit.Dp(theme.Pad4)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 				lbl := material.Body1(th.Theme, label)
-				lbl.Color, lbl.TextSize = fg, unit.Sp(10.5)
+				lbl.Color, lbl.TextSize, lbl.MaxLines = fg, theme.FontSmall, 1
 				return lbl.Layout(gtx)
 			})
 		})
@@ -855,14 +865,16 @@ func (v *View) export(ext string) {
 }
 
 func (v *View) layoutStatus(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	gtx.Constraints.Min.Y, gtx.Constraints.Max.Y = gtx.Dp(24), gtx.Dp(24)
-	return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+	gtx.Constraints.Min.Y, gtx.Constraints.Max.Y = gtx.Dp(theme.StatusBarHeight), gtx.Dp(theme.StatusBarHeight)
+	dims := components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: unit.Dp(theme.Pad12), Right: unit.Dp(theme.Pad12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			lbl := material.Body1(th.Theme, v.status)
-			lbl.Color, lbl.TextSize, lbl.MaxLines = theme.ColorOnSurfaceVariant, unit.Sp(10), 1
+			lbl.Color, lbl.TextSize, lbl.MaxLines = theme.ColorOnSurfaceVariant, theme.FontCaption, 1
 			return lbl.Layout(gtx)
 		})
 	})
+	components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(0, 0, dims.Size.X, 1))
+	return dims
 }
 
 func (v *View) invalidateFrame() {

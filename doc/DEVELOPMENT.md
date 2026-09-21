@@ -1,10 +1,43 @@
-# DB & Ops Studio 2026 — 开发进度与实现文档
+# DB & Ops Studio 2026 — 开发进度与实现文档（UI 重构副本）
 
-> 文档版本：1.0
-> 更新日期：2026-09-03
-> 关联文档：`/doc/AGENT.md`（唯一权威开发规范）、`/doc/index.html`（UI 高保真原型）
+> 文档版本：1.1
+> 更新日期：2026-09-21
+> 关联文档：`/doc/AGENT.md`（唯一权威开发规范）、`/doc/db_ops_studio_complete_suite.html`（UI 一比一复刻原型）、`/doc/index.html`（早期 MD3 原型，仅作参考不再对齐）
 
-> 本文对应阶段版本 `20260903a`。核心模块和主要交互功能已完成，当前没有已知阻断性大问题；后续工作以真实环境测试、回归验证和小问题修复为主。
+> 本文对应副本阶段版本 `20260903a-ui`。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
+
+---
+
+## 〇、双项目定位（必读）
+
+工作区内现在有 **两份完整源码**，职责不同，切勿混改：
+
+| 目录 | 定位 | 允许改动 | 交付物 |
+|---|---|---|---|
+| `d:\Codes\DevTools\db_ops_studio` | **发布基线（冻结）** | ❌ 代码与文档均不再改动 | `bin/DbOpsStudio.exe`、`bin/DbOpsStudio-x86.exe`，构建标记 `20260903a` |
+| `d:\Codes\DevTools\db_ops_studio_ui` | **UI 重构副本（本文档所属）** | ✅ 仅界面层，按原型 1:1 复刻 | `bin/DbOpsStudio.exe`、`bin/DbOpsStudio-x86.exe`，构建标记 `20260903a-ui` |
+
+副本由基线目录整体复制而来（含 `.git`，HEAD 与 `origin` 均与基线同源），复制时间 2026-09-21，随后在副本内完成 Dark Ops / Slate Pro 换肤。
+
+**改造边界（红线）**：
+
+1. 业务逻辑零侵入——事件通道（channel drain）、后台 goroutine、互斥锁、数据获取与解析逻辑一律保持原样，只允许改 `Layout(gtx C) D`、主题结构体、尺寸常量（`unit.Dp`/`unit.Sp`）和 `clip`/`paint` 绘制。
+2. 原型中存在、当前代码里没有的功能（例如格式化的输出只读面板、SQL 执行计划图、锁等待热力时间线）**先搁置**，不在换肤阶段顺手造数据或造假接口。
+3. 旧版泛紫 / MD3 底色（`#141218`、`#D0BCFF`、`#4F378B`、`#f5f3f7` 等）在副本内已彻底肃清，不得回流。
+
+**两个可执行文件共用同一个数据目录** `%APPDATA%\DBOpsStudio2026\`（Profile、`app_config.enc`、`history.db`、`app_settings.json`）。因此：
+
+- 不要在两边同时写入同一份历史库；验证时先关掉另一个。
+- 副本写入的 `skinVersion=2` 会让基线在下次启动时把自己的外观偏好重置为暗色（数据、字体、下载目录等其他偏好不受影响），这是 `migrateSkinSettings` 的一次性行为，属预期。
+
+**Git 现状（务必先看）**：副本与基线是**同一个仓库的两份工作副本**（`origin=https://github.com/soldors/db_ops_studio.git`，两边 HEAD 都是 `4c73620`）。
+
+- 副本的 Phase 6 改动目前**全部是未提交的工作区状态**：35 个修改 + 8 个新增文件。任何 `git checkout -- .`、`git reset --hard`、`git clean -fd` 都会直接抹掉整个换肤成果，执行前必须先提交或另存备份。
+- 在副本里 `git push` 会推到与基线相同的远端，需要用户明确授权后才可做；建议先 `git switch -c ui/dark-ops-reskin` 再提交。
+- 副本里这 5 个改动**不是** Phase 6 产生的，是从基线脏工作区一起复制过来的：`third_party/gioui/app/internal/windows/windows.go`、`third_party/gioui/app/os_windows.go`、`cmd/studio/window_transitions_windows_test.go`、`third_party/gioui/app/window_mode_windows.go`、`third_party/gioui/app/window_mode_windows_test.go`（窗口生命周期/原生最大化那批），另有继承的未跟踪原型 `doc/fluent2.html`、`doc/vscode.html`。区分归属时以本节列表为准，勿把它们当作换肤改动回并。
+- 基线目录自身仍有提交前的脏状态（同一批 `third_party/gioui` 窗口改动 + `doc/DEVELOPMENT.md`），Phase 6 未在基线内新增或修改任何文件。
+
+**回并（promote）流程**：副本验收（Win7 SP1 x86/x64 真机 + D3D11 帧率 + `cmd/themecheck` 26 项像素 + `go test ./internal/...`）通过后，把 `internal/ui/**`（含新增 `theme/size.go`、`components/heat_cell.go`）、`internal/modules/**/view.go`、`internal/modules/settings/global_settings.go`、`internal/config/appsettings.go`、`internal/version/version.go` 同步回基线（等价于只挑 Phase 6 那批文件做 `git diff` 补丁），在基线内重新构建并替换 `bin/`，同时把基线文档的第九节产物表更新。验收不通过则副本继续迭代，基线产物与代码不动。窗口标题末尾的构建标记（`20260903a` / `20260903a-ui`）用于区分两者。
 
 ---
 
@@ -12,14 +45,16 @@
 
 DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与运维一体化桌面工具，使用 **Go + Gio GUI** 开发，目标为单文件、零依赖、纯 Go 静态编译。
 
-包含 6 大模块：
+包含 6 大业务模块（导航栏共 8 个入口，另加首页总览与格式化工具）：
 
-1. SQL Server 实时跟踪（XEvents）
-2. Oracle 性能与会话跟踪
-3. SQL 查询分析器
-4. REST API 调试器
-5. SSH 终端与 SFTP
-6. 全局连接与凭据配置中心
+1. 首页总览
+2. SQL Server 实时跟踪（XEvents）
+3. Oracle 性能与会话跟踪
+4. SQL 查询分析器
+5. REST API 调试器
+6. SSH 终端与 SFTP
+7. SQL / JSON 格式化
+8. 全局连接与凭据配置中心 + 全局设置
 
 ---
 
@@ -38,76 +73,199 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
 | 凭据加密 | AES-256-GCM，写入 `app_config.enc` |
 | 历史存储 | 纯 Go SQLite `modernc.org/sqlite`，写入 `history.db` |
 | 图标 | Lucide 风格，24×24 视口，线框图标，禁用彩色 Emoji |
-| 设计语言 | Material Design 3 暗色高信息密度体系 |
+| 设计语言 | Dark Ops（工业曜黑）/ Slate Pro（冷灰浅色）双主题高信息密度桌面体系，1:1 对齐 `doc/db_ops_studio_complete_suite.html` |
+| 界面密度 | Desktop Compact：按钮 26~30dp、表格行 24~28dp、正文 12sp、表格 11.5sp |
 
 ---
 
-## 三、M3 色板与 UI 布局规范
+## 三、界面主题与 UI 布局规范（Dark Ops / Slate Pro）
 
-### 3.1 色板
+界面规格的唯一视觉来源是 `doc/db_ops_studio_complete_suite.html`（Tailwind + 原型 DOM），
+所有取值必须在 Go 侧以常量落地，视图代码禁止出现裸色值与裸 `unit.Dp` 字面量。
 
-色板已在 `internal/ui/theme/colors.go` 落地，与 `index.html` CSS 变量一致：
+### 3.1 深色色板 Dark Palette（Dark Ops 工业曜黑）
 
-- Surface: `#141218`
-- SurfaceContainerLow: `#1D1B20`
-- SurfaceContainer: `#211F26`
-- SurfaceContainerHigh: `#2B2930`
-- SurfaceContainerHighest: `#36343B`
-- Primary: `#D0BCFF`
-- OnPrimary: `#381E72`
-- PrimaryContainer: `#4F378B`
-- OnPrimaryContainer: `#EADDFF`
-- SecondaryContainer: `#4A4458`
-- OnSecondaryContainer: `#E8DEF8`
-- Outline: `#938F99`
-- OutlineVariant: `#49454F`
-- OnSurface: `#E6E1E5`
-- OnSurfaceVariant: `#CAC4D0`
-- Success / Warning / Error / Info 及对应 Container 色已补齐
+定义于 `internal/ui/theme/palette.go`，对外以 `internal/ui/theme/colors.go` 的 `ColorXxx`
+常量暴露（这些常量是"当前生效主题"的别名，`ApplyMode` 切换时被重写）。
 
-### 3.2 窗口骨架
+| 用途 | Go Token | 色值 | 说明 |
+|---|---|---|---|
+| 窗口最底 | `ColorSurface` | `#08090D` | 编辑器/内容区铺底 |
+| 标题栏、侧边导航、模块工具栏 | `ColorSurfaceContainerLow` | `#0B0C12` | 一级容器 |
+| 卡片、表格容器、执行条 | `ColorSurfaceContainer` | `#12141C` | 二级容器 |
+| 表头、悬浮行 | `ColorSurfaceContainerHigh` | `#181B26` | 三级容器 |
+| 嵌套浮层 | `ColorSurfaceContainerHighest` | `#1F2430` | 下拉、Tooltip |
+| 品牌蓝 | `ColorPrimary` | `#3B82F6` | 图标强调、激活文字 |
+| 实心主按钮 | `ColorPrimarySolid` | `#2563EB` | 白字对比度 5.2:1 |
+| 品牌描边 | `ColorPrimaryBorder` | `#3B82F6` / 30% | 聚焦、激活边框 |
+| SelectBox 下拉选中项底 | `ColorPrimaryContainer` | `#1E3A5F` | 蓝 16% 合成；导航激活用的是 `ColorPrimarySubtle` |
+| 导航激活前景 | `ColorOnPrimaryContainer` | `#60A5FA` | 图标 + 文字 |
+| 1px 细线边框 | `ColorOutlineVariant` | `#202636` | 所有 `border-b`/`border-r` |
+| 聚焦/分隔加强线 | `ColorBorderLight` | `#2A3247` | 输入框、卡片描边 |
+| 弱化文字/占位符 | `ColorOutline` | `#475569` | 原型 `text-darkops-muted` |
+| 主要文字 | `ColorOnSurface` | `#F1F5F9` | 正文、单元格 |
+| 次要文字/表头 | `ColorOnSurfaceVariant` | `#94A3B8` | 面板小标题、标签 |
+| 成功/监听中 | `ColorSuccess` | `#10B981` | 状态徽章 |
+| 慢查询/高等待 | `ColorWarning` | `#F59E0B` | 热力告警档 |
+| 错误/死锁/高危 | `ColorError` | `#EF4444` | 错误文本、关闭按钮 |
+| 提示/链接 | `ColorInfo` | `#38BDF8` | 辅助信息 |
+| 图表辅助 | `ColorCyan` / `ColorPurple` | `#06B6D4` / `#8B5CF6` | 仅用于图表配色 |
+| 面板悬停 | `ColorHoverControl` | `#1A202E` | 控件 hover |
+| 终端表面 | `ColorTerminalSurface` | `#050608` | SSH 终端专用近黑色 |
+| 编辑器表面 | `ColorEditorSurface` | `#08090D` | SQL/API/格式化编辑器 |
+| 文本选区 | `ColorTextSelection` | `#2563EB` / 60% | gvcode、输入框选区 |
+| 模态遮罩 | `ColorScrimDialog` | `#000000` / 80% | `dialog` 背景 |
+| 非模态遮罩 | `ColorScrimOverlay` | `#000000` / 60% | 下拉、命令面板 |
 
-- 顶部标题栏：36dp，自绘，无边框窗口
-- 左侧导航栏：64dp，5 个业务模块 + 底部独立设置入口
-- 导航项间距：14dp
-- 激活导航 pill：48×28dp，圆角 14dp，背景 PrimaryContainer
-- 底部状态栏：26dp
-- 标题栏窗口按钮：44×36dp
-  - 最小化 / 最大化 / 关闭图标描边统一 0.4
-  - 普通按钮悬停：`rgba(255,255,255,0.08)`
-  - 关闭按钮悬停：`#C42B1C`，白色图标
-- 窗口最大化/还原已接通 `system.ActionMaximize` / `system.ActionUnmaximize`
-- 标题栏左侧空白区域支持拖动窗口（`widget.Decorations.LayoutMove`）
+热力与弱主色叠加层：`ColorPrimaryHeat`（蓝 30%，正常档热力条）、`ColorWarningHeat`
+（琥珀 35%，慢值档）、`ColorPrimaryHighlight`（16%，hover）、`ColorPrimarySubtle`
+（10%，树节点活动）、`ColorPrimarySelected`（24%，单元格选中）。
 
-### 3.3 通用组件
+### 3.2 浅色色板 Light Palette（Slate Pro 冷灰）
+
+与原型 `slatepro` 色阶一致：`ColorSurface` `#F8FAFC`、`ColorSurfaceContainerLow` `#FFFFFF`、
+`ColorSurfaceContainer` `#F1F5F9`、`ColorSurfaceContainerHigh` `#E8EDF3`、
+`ColorSurfaceContainerHighest` `#DFE7EF`、`ColorPrimary`/`ColorPrimarySolid` `#2563EB`、
+`ColorOutlineVariant` `#E2E8F0`、`ColorBorderLight` `#CBD5E1`、`ColorOutline` `#94A3B8`、
+`ColorOnSurface` `#0F172A`、`ColorOnSurfaceVariant` `#475569`、
+`Success` `#059669` / `Warning` `#B45309` / `Error` `#DC2626` / `Info` `#0284C7`、
+`ColorTerminalSurface` `#EFF2F7`（浅色终端刻意避开纯白）、`ColorEditorSurface` `#FFFFFF`。
+浅底上的叠加透明度整体下调一档（`PrimaryHeat` 20%、`WarningHeat` 24%、`TextSelection` 35%），
+否则热力条与选区会盖过 11.5sp 表格文字。
+
+### 3.3 原型 Tailwind 类 → Go Token 映射（权威对照）
+
+| 原型类 | Go Token | 色值一致性 |
+|---|---|---|
+| `bg-darkops-bg` | `ColorSurface` | 一致 `#08090D` |
+| `bg-darkops-surface`（标题栏/导航/工具栏） | `ColorSurfaceContainerLow` | 原型 `#0F1219`，Go 取任务书 `#0B0C12` |
+| `bg-darkops-card`（卡片/表头/执行条） | `ColorSurfaceContainer` | 原型 `#151923`，Go 取任务书 `#12141C` |
+| `bg-darkops-hover` | `ColorSurfaceContainerHigh` / `ColorHoverControl` | 一致 `#1A202E` |
+| `border-darkops-border` | `ColorOutlineVariant` | 一致 `#202636` |
+| `text-darkops-muted` | `ColorOutline` | 原型 `#64748B`，Go 取任务书 `#475569` |
+| 正文前景 | `ColorOnSurface` | 原型 `#E2E8F0`，Go 取任务书 `#F1F5F9` |
+| `bg-blue-500/30`（热力条正常档） | `ColorPrimaryHeat` | 一致 |
+| `bg-amber-500/35`（热力条告警档） | `ColorWarningHeat` | 一致 |
+| `text-red-500` / `text-emerald-500` / `text-blue-500` | `ColorError` / `ColorSuccess` / `ColorPrimary` | 一致 |
+
+带斜杠的 `bg-darkops-card/40`、`/50`、`/80`、`/90`（执行条、结果表头、浮层）在 Go 侧**不做逐层混合**，
+直接落到对应的不透明容器 token（通常是 `ColorSurfaceContainer`）——容器层级差一级已足以分区，
+省掉每帧 alpha 合成。真正保留半透明的只有叠加层：热力条填充、文本选区、hover 与选中背景，
+走带 alpha 的 `ColorPrimaryHeat` / `ColorWarningHeat` / `ColorTextSelection` /
+`ColorPrimaryHighlight` / `ColorPrimarySubtle` / `ColorPrimarySelected`，由 Gio 在合成时混合。
+
+**色阶取舍已确认（2026-09-21）**：任务书 token 清单与原型 Tailwind `darkops` 色阶仅在上述 5 处相差
+2~20 个色阶单位，本项目**以任务书 token 为准，不强制对齐原型**；`DarkPalette()` 保持现值，
+`cmd/themecheck` 也按这些值断言。后续若要改为逐像素对齐原型，改 `internal/ui/theme/palette.go`
+的 5 个字段并同步 `cmd/themecheck` 期望值，一次性改完，不逐模块试。
+
+### 3.4 尺寸与字号令牌（Desktop Compact）
+
+全部落在 `internal/ui/theme/size.go`，按原型 Tailwind 的 `1 单位 = 4dp` 换算：
+
+- 窗口骨架：`TitleBarHeight 40`、`NavRailWidth 52`、`NavItemSize 40`、`NavIconSize 16`、
+  `StatusBarHeight 24`、`TabBarHeight 36`、`ToolbarHeight 44`、`QuickBarHeight 40`、`ExecBarHeight 40`
+- 内容分区：`PaneHeaderHeight 36`、`PaneTabHeight 32`
+- 控件：`ButtonHeight 28`、`ButtonHeightMini 22`、`IconButtonSize 28`、`InputHeight 28`、
+  `RowHeight 26`、`RowHeightCompact 24`、`HeaderRowHeight 28`、`HeatBarWidth 112`、`HeatBarHeight 20`
+- 内边距：`Pad2/Pad4/Pad6/Pad8/Pad10/Pad12/Pad16`
+- 表格列宽：`ColumnMinWidth 56`（拖动下限，也是自适应列的最窄宽度）、`ColumnMaxWidth 280`（自适应列默认
+  上限，超出显示省略号）、`FlexMinWidth 140`（弹性列保底）——后两个值原先是散落在 `DataGrid` 里的裸字面量
+- 圆角：`RadiusSm 4`（热力条、徽章）、`RadiusMd 6`、`RadiusLg 8`（卡片）、`RadiusXl 12`（模态）
+- 描边：`BorderWidth 1`、`ActiveBarWidth 3`（选中行左侧品牌条）
+- 字号：`FontNavLabel 9`、`FontCaption 10`、`FontLabel 10.5`、`FontSmall 11`、`FontTable 11.5`、
+  `FontBody 12`、`FontSubtitle 13`、`FontTitle 16`、`FontMetric 20`
+
+按钮 26~30dp、表格行 24~28dp 是硬区间，任何新界面都不得回退到 Material 默认的 36/48dp。
+
+### 3.5 布局原语（`internal/ui/components/background.go`）
+
+原型是"平面分区 + 1px 细线"，不是"卡片堆叠"，因此统一使用这四个原语，各模块不得自行拼装：
+
+| 原语 | 对应原型 | 行为要点 |
+|---|---|---|
+| `Background(gtx, col, w)` | 任意纯色分区 | 先测内容再按最终尺寸铺底，不溢出 |
+| `Band(gtx, height, bg, content)` | `h-11/h-9/h-8 border-b bg-* px-3` | 固定高度整条铺底 + 底边 1px 细线 + `Pad12` 内缩 + 内容垂直居中 |
+| `VCenterLeft(gtx, w)` | flex 行内居中 | 保留交叉轴 `Min.Y`（色带高度）但清掉子项 `Min.Y` 后手动偏移；`gio.Center` 会清 `Min`，单行 Flex 会把 `Min` 传给子项，两者都会破坏色带 |
+| `FillRect(gtx, col, rect)` | `border-r` / `border-t` / 热力条填充 | 不参与测量、不改布局，纯 overlay 矩形 |
+| `RoundedBordered(gtx, bg, border, radius, w)` | `rounded border` | 两个 clip 必须在压入内容前弹出，否则内容被裁进描边环 |
+| `Card(gtx, bg, border, w)` | `rounded-lg border bg-darkops-card` | 仅用于 KPI 卡、模态、下拉浮层；列表/表格一律平面化 |
+
+### 3.6 窗口骨架
+
+- 顶部标题栏：40dp 自绘、无边框窗口，`ColorSurfaceContainerLow` 铺底 + 底边 `ColorOutlineVariant` 细线
+- 左侧导航栏：52dp 宽，`ColorSurfaceContainerLow` + 右边框细线；8 个入口（首页、SQL Server 跟踪、Oracle 跟踪、查询、API、SSH、格式化、设置），项间 6dp
+- 导航项：40×40dp，圆角 `RadiusSm`；激活态 `ColorPrimarySubtle`（蓝 10%）底 + `ColorPrimaryBorder`（蓝 30%）描边 + `ColorOnPrimaryContainer` 前景；hover 用 `ColorSurfaceContainer` 底、前景提到 `ColorOnSurface`
+- 模块内工具栏：44dp（`ToolbarHeight`）`Band`；页签栏 36dp；面板小标题条 32dp（`PaneTabHeight`）或 36dp（`PaneHeaderHeight`）
+- 底部状态栏：24dp，`FontCaption`，顶部 1px 细线
+- 标题栏窗口按钮：44×40dp，描边统一 0.4，hover `ColorHoverControl`，关闭 hover `#C42B1C` + 白图标
+- 窗口最大化/还原接通 `system.ActionMaximize` / `system.ActionUnmaximize`；标题栏空白区支持拖动（`widget.Decorations.LayoutMove`）
+
+### 3.7 表格与行内热力条
+
+- 表格一律平面：`divide-y` 横向细线，**没有**卡片外框、**没有**竖线、**没有**斑马纹；表头 28dp + `ColorSurfaceContainerHigh` + `FontCaption` 大写标签。
+- 耗时类数值列一律走 `components.HeatCell`（`heat_cell.go`），不得只渲染裸数字；新模块的 IO/行数列按同一规范接入（当前覆盖范围见 10.2）：
+  - 外观：`HeatBarWidth 112` × `HeatBarHeight 20`、圆角 `RadiusSm`、`ColorSurfaceContainer` 底 + 1px `ColorOutlineVariant` 描边，等宽数字（`tabular-nums`）压在填充之上，数值跳动时列宽与字符位不动。
+  - 归一：`DurationHeat` 固定量程 1500ms 满格、最小可见柱 6%（对应原型 `Math.max(6, pct)`）、`>800ms` 切 `ColorWarningHeat`。**按结果集最大值归一会让流式刷新的柱长每帧跳动，因此禁止。**
+  - 非数值文本（空串、`—`）由 `ParseHeatValue` 返回 false，退化为普通文本单元格。
+- 列宽三种模式（`Column`）：`Width > 0` 固定、`Flex > 0` 弹性分配剩余空间、两者皆 0 为**自适应**。
+  自适应列按「表头与采样单元格中最宽者 + `Pad8`×2」测量，夹在 `ColumnMinWidth 56` ~ `ColumnMaxWidth 280`
+  之间（可按列用 `Column.MaxWidth` 收紧），超出上限的部分由 `widget.Label` 的 `MaxLines=1` 省略号截断。
+  采样有两条预算：每列最多 `autoFitSampleRows 200` 行、单列一触顶即停止扫描，且 `autoFitBudget 4000` 次排版
+  由所有自适应列分摊（`SELECT *` 给出 100 列时每列只测 40 行，固定/弹性列不吃预算），结果再按内容指纹缓存，
+  因此整表文本排版只在结果集更换的那一帧发生；
+  拖动表头边界后该列写入 `Width` 转为固定宽度，不再随后续结果重排。
+  SQL 查询结果集走自适应模式；两张跟踪表的列仍按原型固定宽度——流式刷新逐帧改列宽会让视线丢失，与热力条
+  「固定量程」是同一条理由。
+
+### 3.8 皮肤代次与迁移
+
+`internal/config/appsettings.go` 的 `CurrentSkinVersion = 2`（1 = 旧 MD3 泛紫体系）。读到 `skinVersion < 2`
+时 `migrateSkinSettings` 只重置 `Theme`/`Accent`/`Density` 三项，字体、缩放、下载目录、收藏等偏好原样保留。
+迁移只作用于内存副本——`LoadAppSettings` 在渲染路径上被高频调用，读取路径禁止写盘；用户任一次保存偏好都会
+顺带写入当代次号，因此重置只发生一次。
+
+### 3.9 Gio 合成注意事项
+
+Gio 在线性空间合成，`color.NRGBA{...,A:0x4D}` 这类半透明 token 的实际落点与浏览器 sRGB 结果有 1~3 个色阶
+偏差。像素回归（`cmd/themecheck`）对叠加层只断言"与背景可区分且方向正确"，不断言精确十六进制；实心 token
+（底、边框、文字）才做精确值断言。
+
+`gio.Flex` 按子项**回报的尺寸**累加摆放位置，而不是按分配给它的空间。因此 `Flexed` 占位必须回报自己拿到
+的宽度：写成 `func(gtx) Dimensions { return Dimensions{} }` 会回报 0 宽，占位被分配的空间照样消失，后面的
+`Rigid` 子项贴回前一个子项后面——不报错、不改变整行尺寸，只有渲染出来才看得见。用 `gio.Spacer{}.Layout`
+（回报 `Constraints.Constrain`，即 Min=分配值）。同理，任何需要在 Flex 里撑开剩余空间的子项都要如实回报尺寸。
+
+### 3.10 通用组件
 
 | 组件 | 文件 | 说明 |
 |---|---|---|
-| Background | `components/background.go` | 先绘制背景，再回放内容 |
-| RoundedBackground | `components/background.go` | 圆角背景 |
-| Card | `components/background.go` | 圆角 8dp 卡片 + 1dp 描边 |
-| Button | `components/button.go` | Filled / Tonal 两种按钮，带 Lucide 图标 |
-| SelectBox | `components/select_box.go` | Iconized Select：图标 + 名称 + 下拉箭头 |
+| Background / Band / FillRect / VCenterLeft | `components/background.go` | 见 3.5 |
+| Card / RoundedBackground / RoundedBordered | `components/background.go` | 圆角容器与描边 |
+| HeatCell / Heat / DurationHeat | `components/heat_cell.go` | 数值 + 行内热力条 |
+| Button | `components/button.go` | Filled / Tonal / Outlined / Ghost，28dp，带 Lucide 图标 |
+| SelectBox | `components/select_box.go` | 图标 + 名称 + 下拉箭头，覆盖层菜单点击外部关闭 |
 | Chip | `components/chip.go` | 过滤条件 / Tab / 快捷命令 |
 | Badge | `components/badge.go` | Success / Warning / Error / Info 徽章 |
-| DataGrid | `components/datagrid.go` | 虚拟滚动表格，支持行点击 |
-| TextField | `components/textfield.go` | 单行输入框，可选前缀图标 |
+| DataGrid | `components/datagrid.go` | 虚拟滚动表格，固定/弹性/自适应列宽、行点击、横向滚动、表头拖动列宽、单元格/整行复制 |
+| TextField / SingleLineEditor | `components/textfield.go`、`single_line_editor.go` | 单行输入，可选前缀图标 |
 | IconButton | `components/icon_button.go` | 紧凑图标按钮、悬停背景与帧末 Tooltip |
-| IconText | `components/icon_text.go` | 基于文字 baseline 的图标+文本对齐组件 |
+| IconText | `components/icon_text.go` | 基于文字 baseline 的图标+文本对齐 |
+| Modal | `components/modal.go` | 遮罩 + 居中卡片 |
 
-### 3.4 图标系统
+### 3.11 图标系统
 
-- 从 `/doc/index.html` 的 Lucide SVG 符号库提取 26+ 图标。
-- SVG 的 M/L/C/A/Q 等命令统一转换为绝对坐标的 `M/L/C/Z`。
-- 渲染时使用 Gio `clip.Path` + `clip.Stroke`。
-- 修复过的关键问题：Gio `Move/Line` 是相对坐标，必须使用 `MoveTo/LineTo`。
+- 图标集从原型 `db_ops_studio_complete_suite.html` 使用的 Lucide 符号库提取，24×24 视口、线框、禁彩色 Emoji。
+- SVG 的 `M/L/C/A/Q` 命令统一转换为绝对坐标的 `M/L/C/Z`。
+- 渲染使用 Gio `clip.Path` + `clip.Stroke`；Gio 的 `Move/Line` 是相对坐标，必须用 `MoveTo/LineTo`（历史踩坑）。
+- 图标尺寸走 `unit.Dp` token（导航 16dp、面板标题 14dp），描边粗细随 `gtx.Metric` 缩放。
 
 ---
 
 ## 四、工程目录与文件说明
 
 ```
-db_ops_studio/
+db_ops_studio_ui/
 ├── bin/
 │   ├── DbOpsStudio.exe        # x64 GUI 产物
 │   └── DbOpsStudio-x86.exe    # x86 GUI 产物
@@ -134,11 +292,17 @@ db_ops_studio/
 │   │   │   └── local_folder_stub.go
 │   │   └── settings/          # 设置中心（已完整实现 CRUD）
 │   └── ui/
-│       ├── components/        # 通用组件库
+│       ├── components/        # 通用组件库（background.go 布局原语、heat_cell.go 热力条）
 │       ├── icons/             # Lucide 矢量图标
-│       ├── layout/            # 主窗口壳、导航路由、6 模块视图接口
-│       └── theme/             # M3 色板与主题
-├── cmd/themecheck/            # 深/浅主题离屏像素校验工具
+│       ├── layout/            # 主窗口壳、导航路由、模块视图接口
+│       └── theme/             # palette.go 双主题色板、colors.go 当前主题别名、
+│                              # size.go 密度令牌、accent.go/preferences.go/theme.go
+├── internal/version/version.go # 交付构建标记（副本为 `20260903a-ui`）
+├── cmd/themecheck/            # 深/浅主题离屏像素校验 + 8 模块截图工具（UI 回归闸门）
+├── doc/
+│   ├── DEVELOPMENT.md         # 本文档
+│   ├── AGENT.md               # 开发规范
+│   └── db_ops_studio_complete_suite.html  # 一比一复刻原型（视觉唯一来源）
 ├── build.ps1                  # Windows 构建脚本（x64 + x86）
 ├── build.sh                   # Linux 交叉编译脚本（x64 + x86）
 ├── go.mod                     # go 1.20 + Gio v0.6.0
@@ -153,8 +317,8 @@ db_ops_studio/
 |---|---|---|
 | Phase 1 | 工程目录、go.mod、构建脚本 | ✅ 完成 |
 | Phase 2 | AppData 路径、AES-256-GCM、Profile 加密存储 | ✅ 完成并有单测 |
-| Phase 3 | Gio D3D11 窗口、M3 色板、Lucide 图标、64px 导航 | ✅ 完成 |
-| Phase 4 | 6 大模块 UI 对标 `index.html` | ✅ UI 已完成 |
+| Phase 3 | Gio D3D11 窗口、MD3 色板、Lucide 图标、64px 导航 | ✅ 完成（色板/导航已在 Phase 6 全量替换） |
+| Phase 4 | 6 大模块 UI 对标 `index.html` | ✅ 完成（MD3 版，已由 Phase 6 覆盖） |
 | Phase 4 | 设置中心真实业务逻辑 | ✅ 已完成 |
 | Phase 4 | 其他模块真实会话联调 | ⏳ MSSQL/Oracle/SSH 核心链路已实现，待真实环境完整联调；API 核心请求链路已完成 |
 | Phase 4 | API 调试器核心功能 | ✅ 多 Tab、Params/Headers/Body/Auth、变量、发送/停止、响应分析、会话历史 |
@@ -164,6 +328,14 @@ db_ops_studio/
 | Phase 4 | 启动与窗口兼容性诊断 | ✅ 首帧/GPU/窗口状态日志、Win7 白屏缓解、最大化工作区修正 |
 | Phase 5 | Go 1.20 + `CGO_ENABLED=0` x64/x86 静态编译 | ✅ 编译验证通过 |
 | Phase 5 | Windows 7 裸机运行测试 | ⏳ 待实体机/虚拟机执行 |
+| Phase 6 | 建立 UI 重构副本，冻结发布基线 | ✅ 完成，见第〇节 |
+| Phase 6 | Dark Ops / Slate Pro 双主题 token 落地（色板 + 密度 + 字号） | ✅ 完成，泛紫/MD3 底色清零 |
+| Phase 6 | 布局原语 `Band`/`VCenterLeft`/`FillRect` + DataGrid 行内热力条 | ✅ 完成 |
+| Phase 6 | 原型 9 个分区中的 8 个 1:1 换肤（MSSQL/Oracle 跟踪、查询、API、SSH、格式化、凭据设置、全局设置），首页沿用同一视觉语言 | ✅ 已完成，业务逻辑零改动 |
+| Phase 6 | `cmd/themecheck` 26 项像素断言 + 12 张截图 | ✅ 全部 PASS |
+| Phase 6 | SQL 结果集列宽自适应（测量 + 上下限 + 省略号 + 拖动钉死） | ✅ 已完成，业务逻辑零改动 |
+| Phase 6 | 原型独有功能（格式化输出面板、执行计划图、锁等待时间线） | ⏸ 按约定搁置，待产品确认 |
+| Phase 6 | Win7 SP1 裸机视觉验收与回并基线 | ⏳ 未开始 |
 
 ---
 
@@ -172,17 +344,26 @@ db_ops_studio/
 ### 6.1 主窗口与导航
 
 - 无边框 D3D11 窗口。
-- 36dp 自绘标题栏。
+- 40dp 自绘标题栏（`ColorSurfaceContainerLow` + 底边 1px `ColorOutlineVariant`）。
 - 标题栏 Logo 与文字左对齐、垂直居中。
 - 窗口最小化 / 最大化 / 还原 / 关闭。
 - 标题栏拖动窗口。
-- 64dp Navigation Rail，6 个模块路由。
+- 52dp Navigation Rail，8 个入口（首页、SQL Server 跟踪、Oracle 跟踪、SQL 查询、API、SSH、格式化、底部设置），项间 6dp，激活态 40×40dp 圆角 `ColorPrimarySubtle` 底 + 30% 品牌描边。
 - 导航点击处理已提前到 Shell 布局前，切换后激活背景立即更新。
 - 底部状态栏随模块切换更新。
 - 启动阶段写入 `%APPDATA%\DBOpsStudio2026\startup.log`（失败时回退到 `%TEMP%`），记录首帧、GPU 上下文、交换链刷新和窗口状态，便于 Win7 白屏/卡顿定位。
 - 本地目录选择链路启动时即创建 `%APPDATA%\DBOpsStudio2026\picker.log`，每行包含进程号与构建标记，记录设置按钮、后台任务、选择器子进程、STA/COM 初始化、原生对话框和结果回填阶段；实际首选路径同时写入 `startup.log`，无权限时回退到 `%TEMP%`。
 - 首帧 GPU 提交完成前保持原生 HWND 隐藏，首次绘制使用应用深色底色，避免 D3D 初始化阶段露出白屏；最大化时按 monitor work area 计算客户区，避免覆盖任务栏。
 - 当前窗口切换不再使用逐帧修改原生窗口矩形的动画路径，以避免 D3D11 `ResizeBuffers` 高频重建造成闪烁；动画与 Win7 裸机表现仍列入待验证。
+
+#### 2026-09-09：Windows 原生最大化 / 最小化 / 还原
+
+- 自绘标题栏保留 `WS_CAPTION`、`WS_THICKFRAME` 和系统窗口按钮样式，仅通过 `WM_NCCALCSIZE` 移除可见系统边框，恢复 Windows 原生动画所需的窗口能力。
+- 纯模式切换使用 `WM_SYSCOMMAND` 的 `SC_MAXIMIZE` / `SC_MINIMIZE` / `SC_RESTORE`，不再在还原前调用 `SetWindowPos` 改写过渡起始矩形。首次显示、显式尺寸设置、全屏和装饰变更仍走配置路径。
+- 标题栏双击交给 `DefWindowProc`；最大化后最小化再恢复保持最大化状态；客户区计算读取原生 `WS_MAXIMIZE`，避免还原时使用上一帧状态。动画遵循 Windows 的系统设置，不添加强制动画或逐帧缩放窗口。
+- 单元测试：`go test gioui.org/app -run 'TestCustomWindow|TestWindowMode' -count=1`。该依赖是本地独立模块，不包含在根模块 `go test ./...` 中，需单独运行。
+- 实机烟测：设置 `DBOPS_WINDOW_TEST_EXE` 为待测程序的绝对路径，再运行 `go test ./cmd/studio -run '^TestNativeWindowTransitions$' -count=1 -v`。测试启动独立实例并隔离配置，覆盖标题栏按钮、任务栏恢复、标题栏双击和多次还原后的窗口/客户区尺寸，结束后关闭测试实例。未设置环境变量时跳过，不操作现有用户窗口。
+- 旧产物在窗口样式断言处失败；使用本机 Go 1.20、`CGO_ENABLED=0` 和 `build.ps1` 生成的 x64 / x86 产物均通过上述状态与几何回归，测试机器的最小化/还原动画设置处于开启状态。`go test ./... gioui.org/app -count=1` 和项目 `go vet ./...` 通过；单独 `go vet gioui.org/app` 仍报告既有 Win32 回调的两处 `unsafe.Pointer` 转换和一处未命名字段的 `Margins` 字面量警告。动画观感、Windows 7 裸机和不同 DPI / 多显示器环境仍需人工验收。
 
 ### 6.2 设置中心（当前开发重点）
 
@@ -353,6 +534,45 @@ API 调试器当前定位为 DB & Ops Studio 内置的轻量 REST 调试器，�
 - 结果区支持滚动、暂停、自动跟随、详情页签（SQL/错误/I/O/上下文/执行计划）、复制、Kill Session、10046/DBMS_MONITOR Trace 和 JSON/CSV/TRC 导出。
 - `%APPDATA%\DBOpsStudio2026\oracle_profiler.log` 单独记录启动、轮询、过滤前后行数、停止和异常堆栈，便于远程 Oracle 环境诊断。
 
+### 6.7 Phase 6：按原型 1:1 换肤明细（仅存在于副本）
+
+原型 `db_ops_studio_complete_suite.html` 共 9 个 `view-*` 分区，与副本模块的对应关系：
+
+| 原型分区 | 副本模块 | 落地要点 |
+|---|---|---|
+| `view-config` | `internal/modules/settings`（凭据配置页） | 44dp 工具栏 `Band`；左侧 Profile 列表 36dp 小标题 + 右边框细线；右侧表单 `Inset{Pad16}` + `Card` |
+| `view-settings` | `internal/modules/settings/global_settings.go` | `ColorSurface` 铺底；顶部 36dp 标题带；左树 `ColorSurfaceContainerLow`（`Min.X=settingsSectionWidthMin`）+ `FillRect` 右边线；右详情 `ColorSurface`；底部 24dp 状态带 |
+| （原型无此分区） | `internal/modules/home` | 副本独有的首页总览，原型只有 9 个 `view-*`（无 home）。仅同步视觉语言：44dp 标题带 → `Inset{Pad16}` 内 KPI 行（`metricCard`：`ColorSurfaceContainer` + `RadiusLg` + `FontMetric 20` 等宽大数字）→ 面板（`Band(PaneTabHeight)` 标题带 + `Inset{Pad12}` 主体） |
+| `view-sql` | `internal/modules/mssql_profiler` | 44dp 工具栏 `Band`、筛选条 `Band(ButtonHeightMini+Pad12)`、32dp 详情页签带 `Band`；事件表平面化；「耗时(ms)」列 `DurationHeat` |
+| `view-ora` | `internal/modules/oracle_profiler` | 44dp 工具栏 `Band` + 32dp 详情页签带 `Band`；会话表平面化；「耗时(ms)」列 `DurationHeat`（1500ms 满格、>800ms 琥珀档） |
+| `view-query` | `internal/modules/sql_query` | 36dp 页签栏 `Band(TabBarHeight)`（溢出菜单弹出点 `Offset(x=宽, y=36dp)`）；40dp SQL 执行条 `Band(ExecBarHeight, ColorSurfaceContainer)`；左侧对象树 `ColorSurfaceContainerLow` + 搜索行 + `border-r`；编辑器 `ColorEditorSurface`；结果区 32dp 页签带 + 平面 Grid + 24dp 状态带 |
+| `view-api` | `internal/modules/api_client` | 44dp 工具栏 `Band` + 3 处分区小标题 `Band`；请求/响应分栏平面化；状态码走徽章语义色 |
+| `view-ssh` | `internal/modules/ssh_terminal` | 44dp 主机/连接工具栏 `Band`；终端表面 `ColorTerminalSurface`；底部快捷命令条用 `Min.Y=QuickBarHeight` + `FillRect` **顶**边细线（原型是 `border-t`，不能套自带 `border-b` 的 `Band`）；SFTP 列表平面化 |
+| `view-format` | `internal/modules/format` | 44dp 工具栏 `Band` → 32dp 面板小标题带（右端"N 字符"或状态文字，错误态 `ColorError`）→ `ColorEditorSurface` + `Inset{Pad12}` 编辑器，占位符 `ColorOutline` |
+| `view-bench` | ❌ 无对应模块 | 原型独有，按约定搁置（见下） |
+
+**刻意未做（遵循"设计图中没有的功能先放置"）**：
+
+- `view-bench` 的集群态势大盘（环境切换器、健康度脉冲、QPS/等待趋势线）——代码侧无数据源，不造假数据；首页因此只沿用原型的卡片语言，不加趋势线。
+- 原型格式化页的"输入 / 输出"双只读编辑器——新增第二个 editor 需要新的状态与数据流，属功能改动而非换肤。
+- 图形化执行计划、阻塞关系图——保留既有文本/树形实现，只同步配色与密度。
+
+**零侵入校验**：本次换肤未改动任何 channel 收发（`drainLoadResults`、`drainExportResults`、
+`drainAliasResults`、`drainSSHFolderResults` 等）、goroutine 生命周期、互斥锁与数据库访问；
+`gtx.Execute(op.InvalidateCmd{})` 的调用点、按钮回调与 `switchCategory`/`applyTheme` 流程逐行保持原义，
+改动全部落在 `Layout` 包装层与常量引用上。
+
+**像素级回归**：`cmd/themecheck` 用离屏窗口渲染全部模块（含全局设置独立视图），输出
+`%TEMP%\module-<name>.png` 共 8 张模块截图，另有 `themecheck-dark/light`、`grid-heat`、`grid-autofit`
+四张整窗/局部图供人工比对，并对 26 个采样点做断言（深/浅双主题的窗口底、一级/二级容器、品牌色、
+边框细线、状态色、终端与编辑器表面、自适应列宽的分隔线右端落点，以及对象浏览器标题行动作按钮与面板右边界
+的间距——`gio.Flex` 占位回报 0 宽会让按钮静默左移，见 3.9）。半透明叠加层按 3.9 的说明只断言
+"与背景可区分"。命令：
+
+```bash
+go run ./cmd/themecheck      # 输出 26/26 PASS + 12 张截图
+```
+
 ---
 
 ## 七、设置中心使用说明
@@ -381,7 +601,8 @@ API 调试器当前定位为 DB & Ops Studio 内置的轻量 REST 调试器，�
 
 ### 8.1 构建环境
 
-- Go 1.20.14
+- Go 1.20.14（本机路径示例 `~/sdk/go1.20/bin`）
+- `build.ps1` 会拒绝非 1.20 工具链；若系统默认 Go 更高，需前置 PATH 并设 `GOTOOLCHAIN=local`，否则会自动下载 1.21+ 破坏 Win7 基线
 - 依赖代理：`GOPROXY=https://goproxy.cn,direct`
 - Windows 交叉编译：`GOOS=windows CGO_ENABLED=0`
 
@@ -409,23 +630,49 @@ Bash（Linux / macOS 交叉编译）：
 ### 8.3 验证命令
 
 ```bash
-go test ./internal/...
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
-GOOS=windows GOARCH=386 CGO_ENABLED=0 go vet ./...
+gofmt -l .                                   # 应无输出（vendor 除外）
+go test ./internal/... -count=1
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./internal/... ./cmd/...
+GOOS=windows GOARCH=386  CGO_ENABLED=0 go vet ./internal/... ./cmd/...
+go run ./cmd/themecheck                      # UI 像素回归闸门，见 6.7
 ```
 
-当前结果（2026-09-02）：`go1.20.14` 下 `go test ./... -count=1` 全部通过；`go vet ./...` 通过；x64/x86 构建通过。新增 SFTP 本地路径焦点/文本接收、文件/目录选择、下载目录自动创建/目标冲突改名、SSH 设置目录选择和原生选择器非阻塞、设置详情滚动溢出回归测试；本次全仓审查同时覆盖构建脚本、配置、终端/SFTP、设置、UI 组件和 gvcode 修改。
+当前结果（2026-09-21，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发）：
+`go1.20` 下 `gofmt -l` 无输出；
+`go test ./internal/... -count=1`
+全部 `ok`（config / api_client / home / mssql_profiler / oracle_profiler / settings / sql_query /
+ssh_terminal / textformat / components / layout / theme）；amd64 与 386 的 `go vet` 零告警；
+`cmd/themecheck` 26 项像素断言全 PASS、0 FAIL，输出 12 张截图。窗口切换的原生几何回归
+（`go test gioui.org/app`、`TestNativeWindowTransitions`）仍按第 6.1 节说明单独执行。
+`internal/ui/layout/shell_nav_test.go` 用真实 `input.Router` 注入指针事件，回归「点击导航必切换模块」
+与「任一模块激活时 8 个导航项均可命中」，是交互层缺陷（命中区遮挡）的唯一自动闸门。
+`internal/ui/components/select_box_focus_test.go` 同样走真实路由器，回归「展开下拉框必须从编辑器手里
+接管键盘焦点」，是输入法残留（B 项修复）的闸门。
+`internal/ui/components/button_key_activation_test.go` 回归「鼠标点过一次动作控件后，回车不得再触发它」
+（Chip/Button 各一条），并反向锁住「焦点经 `FocusCmd` 落到控件时回车仍要触发」，防止修复顺手废掉键盘激活；
+SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点落在该页编辑器上」。
+`internal/ui/components/router_harness_test.go` 是上述交互用例与列宽拖动用例共用的逐帧事件夹具（`frame`/`click`/
+`dragHorizontal`）。自适应列宽的闸门在 `datagrid_autofit_test.go`：测量、上下限夹取、指纹重算、
+热力条列、内容宽度、采样预算分摊与拖拽钉死宽度各一条，另加 `cmd/themecheck` 的 `af-edge`——按表头分隔线右端像素
+核对「固定 40 + 下限 56 + 上限 280」的落位，不依赖字体度量。
+
+基线遗留结果（2026-09-02，属于 `db_ops_studio` 发布线，仅作历史保留）：`go1.20.14` 下
+`go test ./... -count=1` 全部通过；`go vet ./...` 通过；x64/x86 构建通过。新增 SFTP 本地路径
+焦点/文本接收、文件/目录选择、下载目录自动创建/目标冲突改名、SSH 设置目录选择和原生选择器
+非阻塞、设置详情滚动溢出回归测试。
 
 ---
 
-## 九、最新构建产物
+## 九、最新构建产物（副本）
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 30,923,264 字节 | `066278B03DF28B09FE9BCCE8D6C504F9F3A8312EA8B75F28D3CBD0D663825AE4` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,390,208 字节 | `C19E28746FAAC8DB309939DB6D81F246C2AB8404C94E1A105F6C41FEE6D90370` |
+| `bin/DbOpsStudio.exe` | x64 | 30,990,848 字节 | `89480A74FBD9C830DB9339AE733EB466BA0E7F47893FF4A4EF9C9432D21285C9` |
+| `bin/DbOpsStudio-x86.exe` | x86 | 23,449,600 字节 | `9BC21B7598818BE4784C7B328059D559345C6F9E98AFC530BEA912762C011541` |
 
-> 窗口标题末尾带构建标记（当前 `20260903a`），用于确认运行的是最新产物。程序文件名统一为 `DbOpsStudio`，构建产物使用 Windows GUI 子系统，不会额外弹出 CMD 窗口。
+> 窗口标题末尾带构建标记（副本为 `20260903a-ui`，冻结基线为 `20260903a`），用于确认运行的是哪一份产物。
+> 程序文件名统一为 `DbOpsStudio`，构建产物使用 Windows GUI 子系统，不会额外弹出 CMD 窗口。
+> 基线的两份产物哈希以 `d:\Codes\DevTools\db_ops_studio\doc\DEVELOPMENT.md` 为准，副本不覆盖、不重签基线产物。
 
 ---
 
@@ -439,16 +686,39 @@ GOOS=windows GOARCH=386 CGO_ENABLED=0 go vet ./...
 - API 模块真实业务接口联调；核心 HTTP 请求链路已完成，仍需使用实际环境验证鉴权、代理、自签名证书和大响应接口。
 - SSH/SFTP 已完成引擎与仿真层并通过本地回显服务器端到端测试；待真实 Linux 主机联调（top/vim 全屏程序、CJK 输入、大文件传输）。
 - 设置中心 Profile 与各模块 `SelectBox` 已接入；仍需验证新增/删除/改名 Profile 后各模块在运行中的边界状态。
+  SQL 查询侧已按「资产列表指纹」重建对象浏览器（当前资产的切换不再重建，见第十一节 09-21），新增/删除/改名
+  三种列表变化仍需在真实运行时确认。
 
 ### 10.2 UI 待完善
 
 - API 请求收藏的加密持久化暂未实现；当前仅保留本次会话最近 50 条请求。
 - API 脚本测试、OAuth 浏览器授权、WebSocket、GraphQL、gRPC、Postman Collection 暂未实现。
-- SelectBox 已支持点击展开的覆盖层下拉菜单，并在点击外部区域时自动关闭；后续继续优化键盘导航和边界定位。
-- DataGrid 已支持垂直虚拟列表、横向滚动、表头拖动列宽、单元格/整行复制；列排序、列筛选和分页尚未实现。
+- SelectBox 已支持点击展开的覆盖层下拉菜单，点击外部区域时自动关闭；展开期间接管键盘焦点（避免输入法把字写回上一个编辑器）。
+  真实中文输入法下的组合/候选行为已于 2026-09-21 实机验收通过（含游离字符残留与下拉框吞字两类），A/B/C 三项修复关闭。
+  仍待完善：下拉的键盘导航和边界定位。
+- 动作控件被鼠标点击后是「放弃」键盘焦点而不是「还给原持有者」（回车重复触发页签的问题已实机验收关闭，
+  这里是修好之后剩下的次优行为）：点过执行/停止/导出等按钮后焦点无处可去，
+  F5 与 Ctrl+Space 要再点一次编辑器才生效（「新建页签」「切换页签」两条路径已由 `pendingEditorFocus` 直接聚焦编辑器）。
+  要做到自动归还原持有者，需要 Gio 暴露上一焦点标签，或改 vendored `Clickable` 的按下抢焦点行为——后者会连带
+  改变指针派发（见第十一节 09-21 那条），暂未采用。
+- DataGrid 已支持垂直虚拟列表、横向滚动、固定/弹性/自适应三种列宽、表头拖动列宽、单元格/整行复制；
+  SQL 查询结果集已走自适应列宽（见 3.7）。列排序、列筛选和分页尚未实现。
 - SQL 编辑器已支持真彩语法高亮、补全、SQL/JSON 格式化和上下/左右滚动条；后续可继续优化大文本渲染和异步元数据刷新。
 - 内置 JetBrains Mono / Segoe UI / CJK 字体资源尚未嵌入，当前依赖 Gio 系统字体扫描。
 - SSH 终端：选区列宽按 rune 数近似（CJK 双宽字符选区边界有偏差）；终端暂无 256 色以外的真彩降级策略；SFTP 目录选择器仍需在 Windows 7 SP1 裸机验证显示层级与取消行为。
+
+副本 Phase 6 换肤后的 UI 欠账：
+
+- 原型 `view-bench` 集群态势大盘（环境切换器、健康度脉冲、QPS/等待趋势线）无对应模块与数据源，按约定整块搁置。
+- 原型格式化页是"输入 / 输出"双只读面板，副本仍为单编辑器：加第二个 editor 需要新增状态与数据流，属功能改动而非换肤。
+- 热力条目前只有 `DurationHeat` 一个预设，且只挂在 MSSQL / Oracle 跟踪的「耗时(ms)」列；API 响应耗时、
+  Oracle 等待事件、结果集行数等数值列仍需按各自量级补量程/告警常量（同一把尺子量所有指标会失真）。
+- 弹窗类（关闭确认、页签溢出、对象树右键、补全浮层）刻意保留 `Card`（圆角 + 描边）：Gio 没有原生
+  投影，原型的 `shadow-lg` 层次只能靠边框与更高一档容器色表达，未与主界面的平面分区强行统一。
+- 自适应列宽只测采样窗口内的行（默认前 200 行；列多时按 4000 次排版预算摊薄，100 列即每列 40 行），
+  且内容指纹只感知单元格**长度**：等长替换（例如把 8 位数字换成 8 位汉字）
+  不会触发重测，列宽可能偏窄一档，文本仍按省略号正常截断。要精确就得在每次刷新时对整个结果集排版
+  文本，代价与行数成正比。
 
 ### 10.3 待验证
 
@@ -458,9 +728,18 @@ GOOS=windows GOARCH=386 CGO_ENABLED=0 go vet ./...
 - 不同 DPI 缩放下的布局。
 - 非管理员 / 低权限用户下的 `%APPDATA%` 写入。
 
+副本 Phase 6 换肤独有的待验收项：
+
+- Windows 7 SP1 裸机上复核 Desktop Compact 密度：26dp 表格行与 28dp 按钮在 100%/125%/150% DPI 下是否仍可读、可点。
+- 12 张 `cmd/themecheck` 截图与原型逐分区人工比对（尤其结果区 24dp 状态带、执行条 40dp、对象树 `border-r`）。
+- `skinVersion` 从 1 升到 2 的真实迁移：用基线跑过的 `%APPDATA%\DBOpsStudio2026\app_settings.json` 启动副本，确认只重置主题/强调色/密度，字体、下载目录、收藏不动。
+- 回并基线前确认两份产物不同时写 `history.db`（见第〇节）。
+
 ---
 
 ## 十一、重要修复记录
+
+09-21 起带 **【副本】** 前缀的条目只存在于 `db_ops_studio_ui`，发布基线不含这些改动。
 
 | 日期 | 修复 |
 |---|---|
@@ -537,6 +816,23 @@ GOOS=windows GOARCH=386 CGO_ENABLED=0 go vet ./...
 | 09-02 | 终端背景视觉优化：深色 / 浅色终端改用主题 `SurfaceContainer` 色阶，设置页背景选项改为统一容器卡片 + 终端预览色块；底栏右侧由 Go 运行时版本改为应用版本 `20260902f`，并统一窗口标题与诊断日志版本标记 |
 | 09-02 | 全仓代码审查完成：构建脚本、Go Modules 配置、配置存储、设置与 UI、SSH/SFTP、终端输入与渲染、gvcode 修改均通过 `go test` / `go vet`；修正 SSH 终端主题测试对用户本机 `APPDATA` 的隐式依赖，保证测试隔离 |
 | 09-03 | 优化 SFTP 大视图展开/收起：切换仅修改本地状态并主动重绘；SFTP 行点击状态按路径懒加载，目录排序移出 Gio 帧循环；终端渲染改为锁内快照、锁外排版，终端网格扩缩容复用已有行内存；新增 `ssh-terminal.log` 切换耗时诊断与回归测试；构建标记更新为 `20260903a` |
+| 09-21 | **【副本】** 建立 UI 重构副本 `db_ops_studio_ui`（整体复制，排除 `bin/` 与编译缓存），发布基线 `db_ops_studio` 冻结不再改动；副本构建标记改为 `20260903a-ui`，两份产物靠窗口标题即可区分 |
+| 09-21 | **【副本】** 落地 Dark Ops / Slate Pro 双主题 token：`theme/palette.go` 双 Palette、`theme/colors.go` 语义别名、`theme/size.go` 密度与字号令牌；MD3 泛紫/粉色底（`#141218`/`#D0BCFF`/`#4F378B`）全仓清零；`config.CurrentSkinVersion=2`，`migrateSkinSettings` 只在内存重置 Theme/Accent/Density，读取路径不写盘 |
+| 09-21 | **【副本】** 新增布局原语 `Band` / `VCenterLeft` / `FillRect`：`gio.Center` 会把交叉轴 `Min` 清零（色带被压到文字高度），单行 Flex 又会把 `Min` 传给子项（文字变顶对齐），`VCenterLeft` 改为保留色带 `Min.Y`、清掉子项 `Min.Y` 后手动偏移；1px 分隔线统一走不测量的 `FillRect` overlay |
+| 09-21 | **【副本】** DataGrid 数值列接入 `components.HeatCell` 行内热力条：固定 1500ms 量程、6% 最小可见柱、>800ms 切琥珀档、`tabular-nums` 等宽数字；按结果集最大值归一会让流式刷新柱长每帧跳动，故刻意不采用 |
+| 09-21 | **【副本】** 9 个原型分区逐模块换肤（标题栏 40dp、导航 52dp、工具栏 44dp `Band`、执行条 40dp、面板小标题 32/36dp、状态栏 24dp、表格平面化）；channel/goroutine/mutex/数据链路零改动，见 6.7 |
+| 09-21 | **【副本】** 修复 `TestTabOverflowItemClickIsNotBlockedByDismissTarget`：页签栏由 30dp 改为 36dp `Band` 后浮层锚点随之下移，探针点击 y=85→100（浮层首行起点 y≈36、行高≈27dp） |
+| 09-21 | **【副本】** `cmd/themecheck` 的 `card` 采样点由 (200,300) 移到 (250,160)：首页重排后旧坐标落在字形抗锯齿像素上，造成与主题无关的假失败；24 项断言恢复全绿 |
+| 09-21 | **【副本】** 修复「点 SQL跟踪后再点 Oracle跟踪就卡死」：`DataGrid.Layout` 开头的 `event.Op(gtx.Ops, &g.gridTag)` 外层没有任何裁剪，命中区因此落在整窗根区域上。它比导航栏更晚注册、又不是 pass-through，会截断 Gio 的命中测试，使任何含表格的视图一旦激活就吞掉导航栏/标题栏的全部指针事件——进程与帧循环完全正常（`SendMessageTimeout` 判定未假死、每帧布局 <400ms），用户看到的就是「点不动的卡死」。现把该焦点标签的命中区裁剪到表格自身范围（它只需要键盘事件）。新增 `internal/ui/layout/shell_nav_test.go`：用真实 `input.Router` 逐帧注入 Move/Press/Release，覆盖 8 个导航项在 8 个模块激活时的可达性与往返切换；离屏 `layout.Context` 无事件源，抓不到这类遮挡缺陷。该缺陷由基线提交 59185c0 引入、基线导航/工作区同为「导航在前」的 z 序，故发布线同样可复现；按冻结约定未改动 `db_ops_studio`，是否回补需另行决策 |
+| 09-21 | **【副本】** 更正 `DarkPalette` 注释与 3.3 对照表：任务书 token 与原型 Tailwind `darkops` 色阶存在 5 处差异（surface `#0B0C12`/`#0F1219`、card `#12141C`/`#151923`、borderLight、text、muted），此前"取值与原型一致"的表述不准确；现明确以任务书 token 为准并给出切换方法 |
+| 09-21 | **【副本】** 修复中文输入法残留（编辑器出现游离字符、下拉框输入落回编辑器），三处：① `third_party/gioui/app/os_windows.go` 增加 `imeComposing` 标志，组合期间的 `WM_KEYDOWN` 不再派发 `key.Event`（否则补全接受/自动缩进会与 IME 自己的插入互相踩踏，把字符写到错行），`WM_CHAR` 过滤 `VK_PROCESSKEY`(`0xE5`)占位符，`WM_KILLFOCUS` 与 `EditorStateChanged` 在组合会话已结束、组合串仍留在缓冲时回滚组合区（仅发 `CPS_CANCEL` 收不回正文，拼音会沉淀成残留），组合进行中不触发回滚以免打断正常输入；② `components/select_box.go` 展开期间用 `focusTag` 接管键盘焦点（`key.FocusFilter` + 借用 click 已有命中区的 `event.Op`，二者必须同帧，否则 `keyQueue.Frame` 判定不可见立刻收回），收起后不再注册、焦点由路由器收回；③ 删除 `sql_query/view.go` 里 Shift 释放时 `SetText`+光标强推文末的旧兜底及其 `hasNonASCII` 辅助函数。新增闸门 `internal/ui/components/select_box_focus_test.go`。基线 `db_ops_studio` 同源存在该缺陷，按冻结约定未改动 |
+| 09-21 | **【副本】** SQL 查询结果集列宽改为自适应：`Column` 新增第三种模式（`Width`/`Flex` 皆 0），按「表头与采样单元格中最宽者 + `Pad8`×2」测量并夹在新增 token `ColumnMinWidth 56`~`ColumnMaxWidth 280`（可按列用 `Column.MaxWidth` 收紧，弹性列保底的 140 一并 token 化为 `FlexMinWidth`），超出上限的部分由 `widget.Label` 的 `MaxLines=1` 省略号截断。测量代价用三道闸门收住：每列最多测 200 行（列多时按 4000 次排版预算在自适应列之间摊薄，100 列即每列 40 行）、单列一触顶即停止扫描、结果按内容指纹缓存，故整表文本排版只在结果集更换的那一帧发生。`gridContentWidth`/`columnPixelWidths`/`layoutCells` 统一走 `resolvedWidth`；表头拖动起点改取测量宽度（旧代码读 `Column.Width`，自适应列拿到 0 后回退到 140，会让列宽在按下瞬间跳变），拖动后写入 `Width` 即转为固定列，不再随后续结果重排；px→dp 换算改用 `Metric.PxToDp`，避免离屏渲染 `PxPerDp=0` 时除零得 Inf。新增 `datagrid_autofit_test.go` 13 条闸门与 `cmd/themecheck` 的 `af-edge` 像素断言（表头分隔线右端 = 40+56+280，不依赖字体度量），并把 `select_box_focus_test.go` 的逐帧事件夹具抽成共用的 `router_harness_test.go`（新增 `dragHorizontal`）。两张跟踪表的列仍按原型固定宽度：流式刷新逐帧改列宽会让视线丢失，与热力条「固定量程」同因 |
+| 09-21 | **【副本】** 修复对象浏览器标题行的刷新/收起按钮没有靠右：`layoutSchemaTree` 用 `gio.Flexed(1, …return gio.Dimensions{})` 作占位，而 `gio.Flex` 按子项**回报的尺寸**累加摆放位置（`flex.go` 末尾的 `mainSize += dims.Size.X`），回报 0 宽的占位等于把分配到的空间吞掉，按钮于是贴回标题后面——整行尺寸不变、无任何报错，只有渲染出来才看得见。改为 `gio.Flexed(1, gio.Spacer{}.Layout)`（`Spacer` 回报 `Constraints.Constrain`，即拿到的宽度），并把该不变量写进 3.9。新增 `cmd/themecheck` 的 `panel-act` 像素断言：在标题行从面板右边界往左找最右笔画像素，间距须 ≤30px（实测 23；旧写法为 117，可稳定复现失败），断言数 25→26 |
+| 09-21 | **【副本】** 修复「展开连接 A、再展开 B，选中 B 的库点新建查询后所有连接自动收起」：`syncProfiles` 由 `Layout` 每帧调用，旧门禁比较的是**当前选中资产名**（`current != v.lastProfileName`），而新建页签后 `syncEnvironmentSelection` 会把工具栏联动到该页签的连接，当前资产名于是变化并触发 `loadSchema()`；该函数第一步是 `closeSchemaDBs()`，关掉全部池化连接并重建 `schemaRoot`，用户的展开状态连同已打开的连接一起丢掉。现改为按**资产列表指纹**判断（真实名 + 带引擎后缀的显示串；只比名字会漏掉「同名改引擎类型」这类编辑），列表本身变化才重建——对象树列的是全部资产，与「当前选中哪个」无关，工具栏切换资产仍由 `Instance.OnChange` 自己调 `loadSchema()`，语义不变。该缺陷与引擎无关（MSSQL/MySQL 同样触发，并非 Oracle 特有），基线自提交 e141646 起同源存在，按冻结约定未改动 `db_ops_studio`。新增 `TestObjectTreeSurvivesNewPageOnOtherProfile`：两个 Oracle 资产各自展开到「表」，为 B 的库新建页签后断言 A/B 的展开状态与页签绑定全部保留（旧实现在该断言处必失败） |
+| 09-21 | **【副本】** 修复「点新建标签页后每按一次回车多建一个页签」：Gio 的 `widget.Clickable` 在鼠标**按下**时执行 `key.FocusCmd` 把键盘焦点从编辑器抢到自己身上，而它自己的键盘分支又把落在焦点上的 `Return`/`Space` 折算成一次点击（Windows 主键盘回车上报 `key.NameReturn`，见 `app/os_windows.go` 的 `VK_RETURN`）。两者合起来使「点一下动作控件再按回车」重复触发该控件——不止新建页签，工具栏执行/停止/美化/格式化/导出、页签 Chip、弹窗按钮、输入框尾部图标同属一类。改为在组件层收口：`Button`/`IconButton`/`Chip` 消费点击的同一帧调用新增的 `releaseClickFocus`（`key.FocusCmd{Tag: nil}`）放弃焦点，且**先放弃焦点再回调 OnClick**，好让处理器自己抢焦点时不被覆盖；`TextField` 的尾部图标把焦点直接还给自身 `Editor`。SQL 查询侧新增 `pendingEditorFocus`：`addPage` 置位、`Layout` 在帧末（编辑器已注册焦点过滤器之后）把焦点交给新页编辑器，因此点完新建可直接打字、回车换行、F5/Ctrl+Space 立即生效。没有改 vendored Gio：试过删掉 `KindPress` 分支里那次 `FocusCmd`，`TestSchemaTreeDoubleClickExpandsCategory`/`TestSchemaTreeDoubleClickStartsLoad` 随即失败——去掉它连带改变了指针派发（对象树逐 2px 扫描时相邻的一次点击从被吞掉变成生效），影响面远超本问题，故 `third_party/gioui/widget/` 保持与基线一致。新增闸门 `internal/ui/components/button_key_activation_test.go`（Chip/Button 点一次后回车不再触发；焦点经 `FocusCmd` 落到控件时回车仍要触发）与 `TestNewPageHandsFocusToEditor`。基线同源存在该缺陷（同一份 vendored Gio 与同类控件），按冻结约定未改动 |
+| 09-21 | **【副本】** 实机验收关闭两项：中文输入法残留（A/B/C 三处修复）与「点新建标签页后回车重复建页签」在真实环境确认不再复现；§10.2 对应的「真实 IME 待验证」条目随之结清。交互层四缺陷（导航命中区遮挡、输入法残留、对象树展开被重置、回车重复触发）均已实机确认，按决策全部回补发布基线 `db_ops_studio`（只挑缺陷相关改动，不带 Phase 6 换肤文件） |
+| 09-21 | **【副本】** 切换到已有页签同样把键盘焦点交给该页编辑器（`switchPage` 复用 `pendingEditorFocus`）：此前只有「新建」会聚焦，点已有页签后 F5/Ctrl+Space/补全仍需再点一次编辑器。页签 Chip 与溢出菜单两条入口都覆盖。`TestNewPageHandsFocusToEditor` 增加切换断言（去掉该行为时该断言必失败，已验证） |
+| 09-21 | **【副本】** 清理残留：删除未跟踪的 `internal/modules/sql_query/view.go.backup`（107,600 字节，先归档到 `%TEMP%\view.go.backup.20260921-224901`）与零调用者的死代码 `collapseSchema()`（标题行「收起」按钮走的是整面板折叠 `toggleSchemaPanel`，与全树折叠无关） |
 
 ---
 
@@ -547,6 +843,7 @@ GOOS=windows GOARCH=386 CGO_ENABLED=0 go vet ./...
 3. 在真实 Linux 主机联调 SSH/SFTP（全屏程序、CJK 输入、大文件传输和断线重连）。
 4. 补齐字体资源嵌入，继续验证不同 DPI 与高对比度主题布局。
 5. 在 Windows 7 SP1 x86/x64 虚拟机执行启动、最大化/还原、D3D11 后端和任务栏边界验证。
+6. 副本：完成第 10.3 节的视觉与密度验收后，按第〇节的回并流程把 `internal/ui/**` 与 `internal/modules/**/view.go` 逐文件同步回基线，再在基线内构建交付；验收不通过则副本继续迭代，基线产物不动。色板取值已确认以任务书 token 为准（3.3），不再是待决项。
 
 ---
 

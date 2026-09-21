@@ -2,6 +2,7 @@ package theme
 
 import (
 	"image/color"
+	"math"
 	"testing"
 )
 
@@ -44,18 +45,72 @@ func TestSetModeSwitchesPalette(t *testing.T) {
 	}
 }
 
-func TestTerminalSurfaceUsesThemeContainerTones(t *testing.T) {
+func TestTerminalSurfaceIsIndustrialBlack(t *testing.T) {
 	dark := DarkPalette()
 	light := LightPalette()
-	if dark.TerminalSurface != dark.SurfaceContainer {
-		t.Fatalf("深色 TerminalSurface=%v，期望使用 SurfaceContainer=%v", dark.TerminalSurface, dark.SurfaceContainer)
+
+	wantDark := color.NRGBA{R: 0x05, G: 0x06, B: 0x08, A: 0xFF}
+	if dark.TerminalSurface != wantDark {
+		t.Fatalf("深色 TerminalSurface=%v，期望工业黑 %v", dark.TerminalSurface, wantDark)
 	}
-	if light.TerminalSurface != light.SurfaceContainer {
-		t.Fatalf("浅色 TerminalSurface=%v，期望使用 SurfaceContainer=%v", light.TerminalSurface, light.SurfaceContainer)
+	if dark.TerminalSurface.R >= dark.Surface.R {
+		t.Fatalf("终端表面应比窗口底色更暗一档，避免与编辑器同色: terminal=%v surface=%v", dark.TerminalSurface, dark.Surface)
 	}
-	if dark.TerminalSurface == (color.NRGBA{A: 0xFF}) || light.TerminalSurface == (color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}) {
-		t.Fatalf("终端表面不应退化为纯黑或纯白")
+	// 浅色模式下的终端使用冷灰表面，不退化为纯白刺眼底。
+	if light.TerminalSurface.A != 0xFF || light.TerminalSurface == (color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}) {
+		t.Fatalf("浅色模式 TerminalSurface=%v，应为冷灰而非纯白", light.TerminalSurface)
 	}
+	if r := contrastRatio(light.OnSurface, light.TerminalSurface); r < 7 {
+		t.Fatalf("浅色终端正文对比度 %.2f < 7", r)
+	}
+	if r := contrastRatio(dark.OnSurface, dark.TerminalSurface); r < 7 {
+		t.Fatalf("深色终端正文对比度 %.2f < 7", r)
+	}
+}
+
+// TestDefaultAccentKeepsBasePalette 锁定品牌基线：默认强调色 blue 必须与
+// DarkPalette()/LightPalette() 逐字段一致，防止 accent.go 派生逻辑重新引入
+// 旧版泛紫或让原型色值漂移。
+func TestDefaultAccentKeepsBasePalette(t *testing.T) {
+	if got := paletteOf(ModeDark, defaultAccent); got != DarkPalette() {
+		t.Fatalf("深色默认色板被强调色派生改写:\ngot  %+v\nwant %+v", got, DarkPalette())
+	}
+	if got := paletteOf(ModeLight, defaultAccent); got != LightPalette() {
+		t.Fatalf("浅色默认色板被强调色派生改写:\ngot  %+v\nwant %+v", got, LightPalette())
+	}
+}
+
+// TestAccentSolidButtonsKeepReadableText 要求每个强调色的实心按钮底与
+// OnPrimary 文字对比度不低于 WCAG AA 4.5:1。
+func TestAccentSolidButtonsKeepReadableText(t *testing.T) {
+	for name := range accentTones {
+		for _, mode := range []Mode{ModeDark, ModeLight} {
+			p := paletteOf(mode, name)
+			if r := contrastRatio(p.OnPrimary, p.PrimarySolid); r < 4.5 {
+				t.Fatalf("强调色 %s/%v 实心按钮对比度 %.2f < 4.5 (bg=%v fg=%v)",
+					name, mode, r, p.PrimarySolid, p.OnPrimary)
+			}
+		}
+	}
+}
+
+func contrastRatio(fg, bg color.NRGBA) float64 {
+	r := (lum(fg) + 0.05) / (lum(bg) + 0.05)
+	if r < 1 {
+		r = 1 / r
+	}
+	return r
+}
+
+func lum(c color.NRGBA) float64 {
+	lin := func(v uint8) float64 {
+		s := float64(v) / 255
+		if s <= 0.03928 {
+			return s / 12.92
+		}
+		return math.Pow((s+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(c.R) + 0.7152*lin(c.G) + 0.0722*lin(c.B)
 }
 
 func TestDerivedColorsFollowMode(t *testing.T) {

@@ -118,11 +118,11 @@ func TestTabOverflowItemClickIsNotBlockedByDismissTarget(t *testing.T) {
 	}
 
 	frame()
-	// The overflow card is anchored to the right side of the query pane;
-	// this point is inside its second row for the test viewport above. The
-	// first row is the currently active page and would correctly leave the
-	// active index unchanged.
-	pt := f32.Pt(970, 85)
+	// The overflow card hangs below the 36dp tab band, so its rows start at
+	// y≈36 and each is ~27dp tall: the second row spans roughly 90..117 for
+	// this viewport. The first row is the currently active page and would
+	// correctly leave the active index unchanged.
+	pt := f32.Pt(970, 100)
 	r.Queue(
 		pointer.Event{Kind: pointer.Press, Position: pt, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary},
 		pointer.Event{Kind: pointer.Release, Position: pt, Source: pointer.Mouse},

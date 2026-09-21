@@ -11,6 +11,7 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"image"
+	"image/color"
 	"io"
 	"strings"
 
@@ -22,11 +23,34 @@ import (
 	"db_ops_studio/internal/ui/theme"
 )
 
-// Column 定义 DataGrid 列。Width > 0 为固定列宽，Flex > 0 为弹性列。
+// Column 定义 DataGrid 列。Width > 0 为固定列宽，Flex > 0 为弹性列，
+// 两者都不设时为自适应列：宽度按内容测量，落在
+// [theme.ColumnMinWidth, MaxWidth] 区间，超出上限的部分由单元格省略号呈现，
+// 用户拖动表头边界后即把该列改写为固定宽度。
 type Column struct {
 	Title string
 	Width unit.Dp
 	Flex  float32
+	// MaxWidth 覆盖自适应列的宽度上限，0 表示取 theme.ColumnMaxWidth。
+	// 仅对自适应列有意义。
+	MaxWidth unit.Dp
+	// Mono 为 true 时该列用等宽字体渲染，保证数值逐位对齐。
+	Mono bool
+	// Heat 非空时该列渲染为"数值 + 行内热力条"（原型 .metric-bar）。
+	Heat *Heat
+}
+
+// autoFit 报告该列是否处于自适应宽度模式。
+func (c Column) autoFit() bool {
+	return c.Width <= 0 && c.Flex <= 0
+}
+
+// maxAutoWidth 返回自适应列的上限宽度。
+func (c Column) maxAutoWidth() unit.Dp {
+	if c.MaxWidth > 0 {
+		return c.MaxWidth
+	}
+	return theme.ColumnMaxWidth
 }
 
 // Row 是 DataGrid 的一行。Cells 数量应与列数一致。
@@ -63,6 +87,10 @@ type DataGrid struct {
 	resizeStartW     unit.Dp
 	scrollEndPending bool
 	lastRowCount     int
+	// autoWidths 缓存自适应列本帧的列宽（含单元格内边距），下标与 Columns 对齐。
+	autoWidths []unit.Dp
+	// autoSig 是上次测量时的输入指纹，用于跳过重复的整表文本测量。
+	autoSig uint64
 }
 
 // centeredCell keeps the full grid-cell bounds while laying out its content
@@ -103,6 +131,8 @@ func NewDataGrid(columns []Column, rows []Row) *DataGrid {
 func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// DataGrid 必须是垂直滚动列表；默认 gio.List.Axis 是 Horizontal。
 	g.list.Axis = gio.Vertical
+	// 自适应列宽必须先于内容宽度确定：表头、行与拖动命中区共用同一份测量结果。
+	g.refreshAutoWidths(gtx, th)
 	g.syncRowPosition()
 
 	// 点击处理必须先于行布局，保证同帧内选中态一致。
@@ -120,7 +150,12 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			}
 		}
 	}
+	// gridTag 只服务于键盘焦点。裸 event.Op 会把命中区绑定到当前的根区域（整窗），
+	// 而它比导航栏更晚注册、又不是 pass-through，会截断命中测试，使视图一旦包含
+	// 表格就吞掉导航栏/标题栏的全部指针事件。限定在表格自身范围内才与视觉一致。
+	focusArea := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
 	event.Op(gtx.Ops, &g.gridTag)
+	focusArea.Pop()
 	g.processKeyboard(gtx)
 
 	listStyle := material.List(th.Theme, &g.list)
@@ -171,9 +206,9 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			if g.scrollEndPending {
 				// Keep short result sets anchored at the top. Only enable the
 				// end anchor once rows exceed the visible viewport.
-				rowHeight := gtx.Dp(28)
+				rowHeight := gtx.Dp(theme.RowHeight)
 				if rowHeight <= 0 {
-					rowHeight = 28
+					rowHeight = int(theme.RowHeight)
 				}
 				if len(g.Rows)*rowHeight > gtx.Constraints.Max.Y {
 					g.list.ScrollToEnd = true
@@ -209,6 +244,168 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		}
 	}
 	return dims
+}
+
+// 自适应列宽最多测量前 autoFitSampleRows 行：更长的值一律以省略号呈现，
+// 抽样足以定出宽度档位，而整表文本排版的代价会随结果集线性增长。
+const autoFitSampleRows = 200
+
+// autoFitBudget 限制一轮测量的总排版次数。SELECT * 可能一次给出上百列，
+// 逐列扫满 200 行会让结果集落地那一帧明显卡顿，因此列数越多每列分到的行越少。
+const autoFitBudget = 4000
+
+// measureUnbounded 是文本测量用的"无限宽"上限。Gio 把约束 Max 为 0 解释成
+// 零宽裁剪，因此不能直接传空约束，否则所有测量结果都是 0。
+const measureUnbounded = 1 << 20
+
+// refreshAutoWidths 在影响自适应列宽的输入发生变化时重新测量，避免每帧重排文本。
+func (g *DataGrid) refreshAutoWidths(gtx gio.Context, th *theme.Theme) {
+	sig := g.autoSignature()
+	if sig == g.autoSig && len(g.autoWidths) == len(g.Columns) {
+		return
+	}
+	g.autoSig = sig
+	g.autoWidths = make([]unit.Dp, len(g.Columns))
+	sample := g.autoFitSample()
+	var scratch op.Ops
+	for i := range g.Columns {
+		if !g.Columns[i].autoFit() {
+			continue
+		}
+		scratch.Reset()
+		g.autoWidths[i] = g.measureColumn(gtx, th, i, &scratch, sample)
+	}
+}
+
+// autoSignature 汇总所有影响自适应列宽的输入：列定义与采样单元格的长度。
+// 指纹只感知长度，等长的内容替换不会触发重新测量——最坏情况是列宽偏离新内容
+// 的自然宽度一档，文本照常按省略号截断，而逐帧重测整表的代价是真实的。
+func (g *DataGrid) autoSignature() uint64 {
+	const (
+		offset64 = uint64(14695981039346656037)
+		prime64  = uint64(1099511628211)
+	)
+	var h uint64 = offset64
+	mix := func(v uint64) { h = (h ^ v) * prime64 }
+	mix(uint64(len(g.Columns)))
+	mix(uint64(len(g.Rows)))
+	sample := g.autoFitSample()
+	for i := range g.Columns {
+		col := g.Columns[i]
+		if !col.autoFit() {
+			continue
+		}
+		for b := 0; b < len(col.Title); b++ {
+			mix(uint64(col.Title[b]))
+		}
+		mix(uint64(col.MaxWidth))
+		if col.Mono {
+			mix(1)
+		}
+		if col.Heat != nil {
+			mix(2)
+		}
+		for r := 0; r < sample; r++ {
+			mix(uint64(len(g.Rows[r].Cell(i))))
+		}
+	}
+	return h
+}
+
+// autoFitSample 给出本轮每列最多采样的行数。测量与指纹必须共用它，否则指纹
+// 覆盖不到的行改动会被漏掉。
+func (g *DataGrid) autoFitSample() int {
+	rows := autoFitSampleRows
+	auto := 0
+	for i := range g.Columns {
+		if g.Columns[i].autoFit() {
+			auto++
+		}
+	}
+	if auto > 0 && autoFitBudget/auto < rows {
+		rows = autoFitBudget / auto
+	}
+	if rows < 1 {
+		rows = 1
+	}
+	if len(g.Rows) < rows {
+		rows = len(g.Rows)
+	}
+	return rows
+}
+
+// measureColumn 按"表头与采样单元格中最宽者 + 左右内边距"给出列宽，
+// 并夹在 [ColumnMinWidth, MaxWidth] 内。sample 是本轮采样的行数。
+func (g *DataGrid) measureColumn(gtx gio.Context, th *theme.Theme, index int, ops *op.Ops, sample int) unit.Dp {
+	col := g.Columns[index]
+	pad := gtx.Dp(theme.Pad8) * 2
+	textPx := g.measureTextPx(gtx, th, ops, col, col.Title, true)
+	if col.Heat != nil {
+		// 热力条列的宽度由条本身决定，与数值文本长度无关；条宽之外仍留单元格内边距，
+		// 否则 112dp 的条会在 8dp 内缩后压到相邻列上。
+		if w := gtx.Dp(theme.HeatBarWidth); w > textPx {
+			textPx = w
+		}
+	}
+	limit := gtx.Dp(col.maxAutoWidth())
+	for r := 0; r < sample; r++ {
+		if w := g.measureTextPx(gtx, th, ops, col, g.Rows[r].Cell(index), false); w > textPx {
+			textPx = w
+		}
+		// 已经顶到上限：继续扫描只会得到同一个结果。
+		if textPx+pad >= limit {
+			break
+		}
+	}
+	width := textPx + pad
+	if min := gtx.Dp(theme.ColumnMinWidth); width < min {
+		width = min
+	}
+	if width > limit {
+		width = limit
+	}
+	// 用 PxToDp 而不是除以 PxPerDp：离屏渲染的 Metric 允许为零，直接除会得到 Inf 宽度。
+	return gtx.Metric.PxToDp(width)
+}
+
+// measureTextPx 在一条独立的 op 流上按自然宽度排版一次文本，只取像素宽度。
+// 上限必须是有限大值：Gio 把 Max 为 0 当作零宽裁剪，会让所有测量返回 0。
+func (g *DataGrid) measureTextPx(gtx gio.Context, th *theme.Theme, ops *op.Ops, col Column, text string, header bool) int {
+	mgtx := gtx
+	mgtx.Ops = ops
+	mgtx.Constraints = gio.Constraints{Max: image.Pt(measureUnbounded, measureUnbounded)}
+	lbl := material.Body1(th.Theme, text)
+	lbl.MaxLines = 1
+	if header {
+		// 表头比正文小一号并加粗，宽度需按表头自己的字体测量。
+		lbl.TextSize = theme.FontLabel
+		lbl.Font.Weight = font.SemiBold
+	} else {
+		lbl.TextSize = theme.FontTable
+		if col.Mono {
+			lbl.Font = theme.CurrentEditorFont()
+		}
+	}
+	return lbl.Layout(mgtx).Size.X
+}
+
+// resolvedWidth 返回某列本帧占用的宽度（dp）；弹性列返回 0，由 Flex 分配剩余空间。
+func (g *DataGrid) resolvedWidth(index int) unit.Dp {
+	if index < 0 || index >= len(g.Columns) {
+		return 0
+	}
+	col := g.Columns[index]
+	if col.Width > 0 {
+		return col.Width
+	}
+	if !col.autoFit() {
+		return 0
+	}
+	if index < len(g.autoWidths) && g.autoWidths[index] > 0 {
+		return g.autoWidths[index]
+	}
+	// 尚未测量（例如直接调用宽度函数的测试）：按下限保底，避免出现 0 宽列。
+	return theme.ColumnMinWidth
 }
 
 // syncRowPosition repairs the persistent list state when a filtered result
@@ -247,22 +444,25 @@ func (g *DataGrid) syncRowPosition() {
 }
 
 func (g *DataGrid) layoutHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			g.processHeaderResize(gtx)
-			// 不能用 gio.Center 包裹整行，否则 Flex 列会按自然宽度布局，
-			// 结果集的弹性列会被压成 0，只剩固定的序号列可见。
-			if gtx.Constraints.Max.X > 0 {
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			}
-			return g.layoutCells(gtx, th, func(gtx gio.Context, i int) gio.Dimensions {
-				lbl := material.Body1(th.Theme, g.Columns[i].Title)
-				lbl.Color = theme.ColorOnSurfaceVariant
-				lbl.TextSize = unit.Sp(11)
-				lbl.Font.Weight = font.SemiBold
-				lbl.MaxLines = 1
-				return g.gridCell(gtx, i, gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, lbl.Layout))
-			})
+	gtx.Constraints.Min.Y = gtx.Dp(theme.HeaderRowHeight)
+	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
+	return Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+		g.processHeaderResize(gtx)
+		// 不能用 gio.Center 包裹整行，否则 Flex 列会按自然宽度布局，
+		// 结果集弹性列会被压成 0，只剩固定的序号列可见。
+		if gtx.Constraints.Max.X > 0 {
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		}
+		return g.layoutCells(gtx, th, func(gtx gio.Context, i int) gio.Dimensions {
+			lbl := material.Body1(th.Theme, g.Columns[i].Title)
+			lbl.Color = theme.ColorOutline
+			lbl.TextSize = theme.FontLabel
+			lbl.Font.Weight = font.SemiBold
+			lbl.MaxLines = 1
+			inset := gio.Inset{Left: unit.Dp(theme.Pad8), Right: unit.Dp(theme.Pad8)}
+			return g.gridCell(gtx, centeredCell(gtx, func(gtx gio.Context) gio.Dimensions {
+				return inset.Layout(gtx, lbl.Layout)
+			}), theme.ColorOutlineVariant)
 		})
 	})
 }
@@ -275,24 +475,15 @@ func (g *DataGrid) processHeaderResize(gtx gio.Context) {
 		}
 		switch e.Kind {
 		case pointer.Press:
-			col, ok := g.boundaryAt(gtx, e.Position.X)
-			if ok {
-				g.resizeCol = col
-				g.resizeStartX = e.Position.X
-				g.resizeStartW = g.Columns[col].Width
-				if g.resizeStartW <= 0 {
-					g.resizeStartW = unit.Dp(140)
-				}
-			}
+			g.beginHeaderResize(gtx, e.Position.X)
 		case pointer.Drag:
 			if g.resizeCol >= 0 && g.resizeCol < len(g.Columns) {
 				width := float32(gtx.Dp(g.resizeStartW)) + e.Position.X - g.resizeStartX
-				minWidth := float32(gtx.Dp(56))
+				minWidth := float32(gtx.Dp(theme.ColumnMinWidth))
 				if width < minWidth {
 					width = minWidth
 				}
-				g.Columns[g.resizeCol].Width = unit.Dp(width / gtx.Metric.PxPerDp)
-				g.Columns[g.resizeCol].Flex = 0
+				g.Columns[g.resizeCol].Width = gtx.Metric.PxToDp(int(width))
 			}
 		case pointer.Release, pointer.Cancel:
 			g.resizeCol = -1
@@ -302,6 +493,22 @@ func (g *DataGrid) processHeaderResize(gtx gio.Context) {
 	g.headerDrag.Add(gtx.Ops)
 	if g.resizeCol >= 0 {
 		pointer.CursorEastWestResize.Add(gtx.Ops)
+	}
+}
+
+// beginHeaderResize 命中列边界后进入拖拽，并把当前宽度记为拖拽起点。
+// 自适应列的宽度不写在 Column.Width 里，必须从测量缓存取值，否则一拖就会
+// 从保底宽度重新开始，列宽在按下瞬间跳变。
+func (g *DataGrid) beginHeaderResize(gtx gio.Context, x float32) {
+	col, ok := g.boundaryAt(gtx, x)
+	if !ok {
+		return
+	}
+	g.resizeCol = col
+	g.resizeStartX = x
+	g.resizeStartW = g.resolvedWidth(col)
+	if g.resizeStartW <= 0 {
+		g.resizeStartW = theme.FlexMinWidth
 	}
 }
 
@@ -365,22 +572,17 @@ func (g *DataGrid) layoutHorizontal(gtx gio.Context, w gio.Widget, viewportWidth
 
 func (g *DataGrid) gridContentWidth(gtx gio.Context) int {
 	width := 0
-	hasFlex := false
-	for _, col := range g.Columns {
-		if col.Width > 0 {
-			width += gtx.Dp(col.Width)
+	for i, col := range g.Columns {
+		if fixed := gtx.Dp(g.resolvedWidth(i)); fixed > 0 {
+			width += fixed
 			continue
 		}
 		if col.Flex > 0 {
-			hasFlex = true
 			// Flex columns need a real minimum width. Without this, a wide
 			// result set (for example SELECT *) compresses every field into
 			// the row-number column's remaining pixels.
-			width += gtx.Dp(unit.Dp(140))
+			width += gtx.Dp(theme.FlexMinWidth)
 		}
-	}
-	if hasFlex && width == 0 {
-		return gtx.Constraints.Max.X
 	}
 	if width == 0 {
 		return gtx.Constraints.Max.X
@@ -393,9 +595,9 @@ func (g *DataGrid) columnPixelWidths(gtx gio.Context) []int {
 	totalFixed := 0
 	totalFlex := float32(0)
 	for i, col := range g.Columns {
-		if col.Width > 0 {
-			widths[i] = gtx.Dp(col.Width)
-			totalFixed += widths[i]
+		if fixed := gtx.Dp(g.resolvedWidth(i)); fixed > 0 {
+			widths[i] = fixed
+			totalFixed += fixed
 		} else if col.Flex > 0 {
 			totalFlex += col.Flex
 		}
@@ -414,19 +616,16 @@ func (g *DataGrid) columnPixelWidths(gtx gio.Context) []int {
 
 func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, index int) gio.Dimensions {
 	row := g.Rows[index]
-	gtx.Constraints.Min.Y = gtx.Dp(28)
+	gtx.Constraints.Min.Y = gtx.Dp(theme.RowHeight)
 	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
-
-	bg := theme.ColorSurfaceContainer
-	if row.Selected {
-		bg = theme.ColorPrimaryHighlight
-	}
 
 	rowWidget := func(gtx gio.Context) gio.Dimensions {
 		if g.OnRowClick == nil {
 			g.ensureCellGestures(len(g.Rows), len(g.Columns))
 		}
-		return Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
+		divider := theme.ColorOutlineVariant
+		divider.A = 0x80 // 原型 divide-darkops-border/50：行分隔线只用五成强度
+		body := func(gtx gio.Context) gio.Dimensions {
 			// 与表头保持同一横向约束，让每个结果列参与剩余空间分配。
 			if gtx.Constraints.Max.X > 0 {
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
@@ -437,26 +636,50 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, index int) gio.Di
 				}
 				cell := func(gtx gio.Context) gio.Dimensions {
 					return centeredCell(gtx, func(gtx gio.Context) gio.Dimensions {
-						return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+						return gio.Inset{Left: unit.Dp(theme.Pad8), Right: unit.Dp(theme.Pad8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 							if len(row.BadgeKind) > i && row.BadgeKind[i] != BadgeNone {
 								return gio.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 									return (Badge{Text: row.Cell(i), Kind: row.BadgeKind[i]}).Layout(gtx, th)
 								})
 							}
+							if i < len(g.Columns) && g.Columns[i].Heat != nil {
+								if v, isNum := ParseHeatValue(row.Cell(i)); isNum {
+									return HeatCell(gtx, th, v, *g.Columns[i].Heat)
+								}
+							}
 							lbl := material.Body1(th.Theme, row.Cell(i))
 							lbl.Color = theme.ColorOnSurface
-							lbl.TextSize = unit.Sp(11.5)
+							lbl.TextSize = theme.FontTable
+							if i < len(g.Columns) && g.Columns[i].Mono {
+								lbl.Font = theme.CurrentEditorFont()
+							}
 							lbl.MaxLines = 1
 							return lbl.Layout(gtx)
 						})
 					})
 				}
 				if g.selectedRow == index && (g.selectedWholeRow || g.selectedCol == i) {
-					return g.gridCell(gtx, i, Background(gtx, theme.ColorPrimarySelected, cell))
+					return g.gridCell(gtx, Background(gtx, theme.ColorPrimarySelected, cell), divider)
 				}
-				return g.gridCell(gtx, i, cell(gtx))
+				return g.gridCell(gtx, cell(gtx), divider)
 			})
-		})
+		}
+		// 原型 tbody 不画行底色，直接落在父容器表面上，只用 divide-y 分隔；
+		// 只有悬停与选中行才需要填充，普通行留空可让表格嵌在任何容器中。
+		var dims gio.Dimensions
+		switch {
+		case row.Selected:
+			dims = Background(gtx, theme.ColorPrimaryHighlight, body)
+		case index < len(g.rowClicks) && g.rowClicks[index].Hovered():
+			dims = Background(gtx, theme.ColorHoverControl, body)
+		default:
+			dims = body(gtx)
+		}
+		if row.Selected {
+			// 原型 .row-selected 的 border-left: 3px solid #3b82f6。
+			FillRect(gtx, theme.ColorPrimary, image.Rect(0, 0, gtx.Dp(theme.ActiveBarWidth), dims.Size.Y))
+		}
+		return dims
 	}
 
 	if g.OnRowClick == nil {
@@ -466,18 +689,10 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, index int) gio.Di
 	return g.rowClicks[index].Layout(gtx, rowWidget)
 }
 
-// gridCell adds the restrained separators used by SSMS-style result grids.
-// The content is already laid out before the lines are painted, so the lines
-// never affect column sizing or text alignment.
-func (g *DataGrid) gridCell(gtx gio.Context, column int, dims gio.Dimensions) gio.Dimensions {
-	line := theme.ColorOutlineVariant
-	line.A = 0x58
-	if column < len(g.Columns)-1 && dims.Size.X > 0 {
-		paint.FillShape(gtx.Ops, line, clip.Rect{
-			Min: image.Pt(dims.Size.X-1, 0),
-			Max: image.Pt(dims.Size.X, dims.Size.Y),
-		}.Op())
-	}
+// gridCell 画原型表格的分隔线：divide-y 只在单元格底边落 1px，不画竖线。
+// 列之间靠留白与对齐分隔，竖线会把界面切回 SSMS 式的密集网格。
+// 线在内容布局完成后绘制，不影响列宽测量与文字对齐。
+func (g *DataGrid) gridCell(gtx gio.Context, dims gio.Dimensions, line color.NRGBA) gio.Dimensions {
 	if dims.Size.Y > 0 {
 		paint.FillShape(gtx.Ops, line, clip.Rect{
 			Min: image.Pt(0, dims.Size.Y-1),
@@ -560,7 +775,7 @@ func (g *DataGrid) layoutCells(gtx gio.Context, th *theme.Theme, cell func(gio.C
 	children := make([]gio.FlexChild, 0, len(g.Columns))
 	for i, col := range g.Columns {
 		idx := i
-		widthDp := col.Width
+		widthDp := g.resolvedWidth(i)
 		cellWidget := func(gtx gio.Context) gio.Dimensions { return cell(gtx, idx) }
 		if col.Flex > 0 {
 			children = append(children, gio.Flexed(col.Flex, cellWidget))
@@ -569,8 +784,10 @@ func (g *DataGrid) layoutCells(gtx gio.Context, th *theme.Theme, cell func(gio.C
 				// widthDp 必须在循环体内复制，避免闭包捕获最后一个列定义。
 				width := gtx.Dp(widthDp)
 				if width > 0 {
+					// 自适应与固定列都把单元格钉死在该宽度，超出部分由
+					// widget.Label 的 MaxLines=1 + 省略号截断。
 					gtx.Constraints.Min.X = width
-					gtx.Constraints.Max.X = gtx.Constraints.Min.X
+					gtx.Constraints.Max.X = width
 				}
 				return cellWidget(gtx)
 			}))

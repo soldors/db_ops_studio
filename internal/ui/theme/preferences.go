@@ -20,7 +20,7 @@ const (
 )
 
 var (
-	currentAccent           = "purple"
+	currentAccent           = defaultAccent
 	currentUIScale          = defaultUIScale
 	currentDensity          = defaultDensity
 	currentEditorTypeface   = defaultEditorTypeface

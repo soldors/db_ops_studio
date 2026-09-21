@@ -17,52 +17,47 @@ import (
 // above the text surface and remain available for the active page.
 func (v *View) layoutSQLToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	page := v.currentPage()
-	return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+	return components.Band(gtx, theme.ExecBarHeight, theme.ColorSurfaceContainer, func(gtx gio.Context) gio.Dimensions {
+		return v.layoutSQLToolbarContent(gtx, th, page)
+	})
+}
+
+func (v *View) layoutSQLToolbarContent(gtx gio.Context, th *theme.Theme, page *QueryPage) gio.Dimensions {
+	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Execute.Layout(gtx, th) }),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							lbl := material.Body1(th.Theme, "SQL 编辑器")
-							lbl.Color = theme.ColorOnSurfaceVariant
-							lbl.TextSize = unit.Sp(10.5)
-							return lbl.Layout(gtx)
-						}),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Execute.Layout(gtx, th) }),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							v.CancelQuery.Disabled = !v.queryRunning
-							return v.CancelQuery.Layout(gtx, th)
-						}),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Format.Layout(gtx, th) }),
-					)
+					v.CancelQuery.Disabled = !v.queryRunning
+					return v.CancelQuery.Layout(gtx, th)
 				}),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Format.Layout(gtx, th) }),
+			)
+		}),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							v.Instance.Width = unit.Dp(150)
-							return v.Instance.Layout(gtx, th)
-						}),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							v.Schema.Width = unit.Dp(100)
-							return v.Schema.Layout(gtx, th)
-						}),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							text := fmt.Sprintf("%s | UTF-8 | %s", cursorPosition(page), dialectLabel(page.Editor.Text()))
-							lbl := material.Body1(th.Theme, text)
-							lbl.Color = theme.ColorOutline
-							lbl.TextSize = unit.Sp(10)
-							return lbl.Layout(gtx)
-						}),
-					)
+					v.Instance.Width = unit.Dp(150)
+					return v.Instance.Layout(gtx, th)
+				}),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					v.Schema.Width = unit.Dp(100)
+					return v.Schema.Layout(gtx, th)
+				}),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					text := fmt.Sprintf("%s | UTF-8 | %s", cursorPosition(page), dialectLabel(page.Editor.Text()))
+					lbl := material.Body1(th.Theme, text)
+					lbl.Color = theme.ColorOutline
+					lbl.TextSize = unit.Sp(10)
+					return lbl.Layout(gtx)
 				}),
 			)
-		})
-	})
+		}),
+	)
 }
 
 func cursorPosition(page *QueryPage) string {

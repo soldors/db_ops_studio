@@ -32,8 +32,8 @@ func TestDataGridKeepsFlexColumnsVisible(t *testing.T) {
 	if dims := grid.layoutHeader(gtx, th); dims.Size.X != 800 {
 		t.Fatalf("header width = %d, want 800", dims.Size.X)
 	}
-	if dims := grid.layoutRow(gtx, th, 0); dims.Size.X != 800 || dims.Size.Y != 28 {
-		t.Fatalf("row size = %v, want (800, 28)", dims.Size)
+	if dims := grid.layoutRow(gtx, th, 0); dims.Size.X != 800 || dims.Size.Y != gtx.Dp(theme.RowHeight) {
+		t.Fatalf("row size = %v, want (800, %d)", dims.Size, int(theme.RowHeight))
 	}
 
 	cellWidths := make([]int, len(grid.Columns))
@@ -105,5 +105,42 @@ func TestDataGridPositionAfterRowsChange(t *testing.T) {
 	}
 	if grid.list.Position.First < 0 || grid.list.Position.First >= len(grid.Rows) {
 		t.Fatalf("refilled row is outside the list position: %+v", grid.list.Position)
+	}
+}
+
+func TestParseHeatValue(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want float64
+		ok   bool
+	}{
+		{"18", 18, true},
+		{"1,240", 1240, true},
+		{"812.5", 812.5, true},
+		{"", 0, false},
+		{"—", 0, false},
+	} {
+		v, ok := ParseHeatValue(tc.text)
+		if ok != tc.ok || (ok && v != tc.want) {
+			t.Fatalf("ParseHeatValue(%q) = (%v, %v), want (%v, %v)", tc.text, v, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestFormatHeatValue(t *testing.T) {
+	for _, tc := range []struct {
+		value float64
+		want  string
+	}{
+		{18, "18"},
+		{812.5, "812.5"},
+		{1240, "1,240"},
+		{32400, "32,400"},
+		{0.7, "0.7"},
+		{-5, "-5"},
+	} {
+		if got := formatHeatValue(tc.value); got != tc.want {
+			t.Fatalf("formatHeatValue(%v) = %q, want %q", tc.value, got, tc.want)
+		}
 	}
 }

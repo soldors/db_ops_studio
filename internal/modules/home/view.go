@@ -96,47 +96,49 @@ func (v *View) StatusText() string {
 
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Top: unit.Dp(18), Bottom: unit.Dp(18), Left: unit.Dp(20), Right: unit.Dp(20)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTitle(gtx, th) }),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(16)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutMetrics(gtx, th) }),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(16)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutMainPanels(gtx, th) }),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(16)}.Layout),
-				gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutHistory(gtx, th) }),
-			)
-		})
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTitle(gtx, th) }),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return gio.Inset{Top: theme.Pad16, Bottom: theme.Pad16, Left: theme.Pad16, Right: theme.Pad16}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutMetrics(gtx, th) }),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(16)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutMainPanels(gtx, th) }),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(16)}.Layout),
+						gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutHistory(gtx, th) }),
+					)
+				})
+			}),
+		)
 	})
 }
 
+// layoutTitle 是原型工作台顶栏：border-b bg-darkops-surface p-3。
 func (v *View) layoutTitle(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					return components.IconText(gtx, th, icons.IconHome, unit.Dp(15), theme.ColorPrimary, "工作台", unit.Sp(13.5), theme.ColorOnSurface, unit.Dp(8))
-				}),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(16)}.Layout),
-				gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-					lbl := material.Body1(th.Theme, "从常用功能一键开始，或前往各功能模块")
-					lbl.Color = theme.ColorOutline
-					lbl.TextSize = unit.Sp(10.5)
-					lbl.MaxLines = 1
-					return lbl.Layout(gtx)
-				}),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.newQueryBtn.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sshBtn.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.settingsBtn.Layout(gtx, th) }),
-			)
-		})
+	return components.Band(gtx, theme.ToolbarHeight, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+		return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return components.IconText(gtx, th, icons.IconHome, unit.Dp(15), theme.ColorPrimary, "工作台", unit.Sp(13.5), theme.ColorOnSurface, unit.Dp(8))
+			}),
+			gio.Rigid(gio.Spacer{Width: unit.Dp(16)}.Layout),
+			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+				lbl := material.Body1(th.Theme, "从常用功能一键开始，或前往各功能模块")
+				lbl.Color = theme.ColorOutline
+				lbl.TextSize = theme.FontLabel
+				lbl.MaxLines = 1
+				return lbl.Layout(gtx)
+			}),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.newQueryBtn.Layout(gtx, th) }),
+			gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sshBtn.Layout(gtx, th) }),
+			gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.settingsBtn.Layout(gtx, th) }),
+		)
 	})
 }
 
 func (v *View) layoutMetrics(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	setMinHeight(&gtx, gtx.Dp(100))
+	setMinHeight(&gtx, gtx.Dp(84))
 	profiles := config.LoadProfiles()
 	drivers := map[config.ProfileType]bool{}
 	for _, p := range profiles {
@@ -154,17 +156,22 @@ func (v *View) layoutMetrics(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx, children...)
 }
 
+// metricCard 对应原型 KPI 卡：bg-darkops-card rounded-lg p-2.5，
+// 上方 10.5sp 弱色标签、下方 20sp 粗体数值。
 func (v *View) metricCard(gtx gio.Context, th *theme.Theme, icon, label, value string) gio.Dimensions {
-	return components.Card(gtx, theme.ColorSurfaceContainerLow, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Left: unit.Dp(18), Right: unit.Dp(18), Top: unit.Dp(14), Bottom: unit.Dp(14)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return gio.Flex{Axis: gio.Vertical}.Layout(gtx, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return components.IconText(gtx, th, icon, unit.Dp(15), theme.ColorOnSurfaceVariant, label, unit.Sp(11), theme.ColorOnSurfaceVariant, unit.Dp(7))
-			}), gio.Rigid(gio.Spacer{Height: unit.Dp(9)}.Layout), gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				lbl := material.H4(th.Theme, value)
-				lbl.Color = theme.ColorOnSurface
-				lbl.TextSize = unit.Sp(25)
-				return lbl.Layout(gtx)
-			}))
+	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: theme.Pad10, Right: theme.Pad10, Top: theme.Pad10, Bottom: theme.Pad10}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					return components.IconText(gtx, th, icon, unit.Dp(14), theme.ColorOutline, label, theme.FontLabel, theme.ColorOutline, unit.Dp(6))
+				}),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(6)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					lbl := material.H4(th.Theme, value)
+					lbl.Color = theme.ColorOnSurface
+					lbl.TextSize = theme.FontMetric
+					return lbl.Layout(gtx)
+				}))
 		})
 	})
 }
@@ -187,13 +194,20 @@ func (v *View) layoutMainPanels(gtx gio.Context, th *theme.Theme) gio.Dimensions
 	)
 }
 
+// panel 对应原型的分区卡：bg-darkops-surface border rounded-xl，
+// 顶部 h-9 px-3 border-b 标题条，正文 p-3。
 func (v *View) panel(gtx gio.Context, th *theme.Theme, icon, title string, body gio.Widget) gio.Dimensions {
 	return components.Card(gtx, theme.ColorSurfaceContainerLow, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Left: unit.Dp(18), Right: unit.Dp(18), Top: unit.Dp(16), Bottom: unit.Dp(16)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return gio.Flex{Axis: gio.Vertical}.Layout(gtx, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return components.IconText(gtx, th, icon, unit.Dp(16), theme.ColorPrimary, title, unit.Sp(13), theme.ColorOnSurface, unit.Dp(8))
-			}), gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout), gio.Flexed(1, body))
-		})
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return components.Band(gtx, theme.TabBarHeight, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+					return components.IconText(gtx, th, icon, unit.Dp(14), theme.ColorPrimary, title, theme.FontSmall, theme.ColorOnSurface, unit.Dp(7))
+				})
+			}),
+			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+				return gio.Inset{Left: theme.Pad12, Right: theme.Pad12, Top: theme.Pad12, Bottom: theme.Pad12}.Layout(gtx, body)
+			}),
+		)
 	})
 }
 

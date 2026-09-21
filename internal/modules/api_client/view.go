@@ -3,6 +3,7 @@ package api_client
 import (
 	"context"
 	"fmt"
+	"image"
 	"io"
 	"net/http"
 	"strconv"
@@ -416,29 +417,25 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.syncToolbar()
 	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTabs(gtx, th) }),
-		gio.Rigid(gio.Spacer{Height: unit.Dp(6)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutToolbar(gtx, th) }),
-		gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
 		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutMain(gtx, th) }),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutStatus(gtx, th) }),
 	)
 }
 
 func (v *View) layoutTabs(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			children := make([]gio.FlexChild, 0, len(v.requestTabs)+1)
-			for _, page := range v.requestTabs {
-				chip := v.tabChips[page.ID]
-				if chip == nil {
-					continue
-				}
-				children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return chip.Layout(gtx, th) }))
-				children = append(children, gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout))
+	return components.Band(gtx, theme.TabBarHeight, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+		children := make([]gio.FlexChild, 0, len(v.requestTabs)*2+1)
+		for _, page := range v.requestTabs {
+			chip := v.tabChips[page.ID]
+			if chip == nil {
+				continue
 			}
-			children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.NewTab.Layout(gtx, th) }))
-			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx, children...)
-		})
+			children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return chip.Layout(gtx, th) }))
+			children = append(children, gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad4)}.Layout))
+		}
+		children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.NewTab.Layout(gtx, th) }))
+		return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx, children...)
 	})
 }
 
@@ -447,6 +444,12 @@ func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	if page == nil {
 		return gio.Dimensions{}
 	}
+	return components.Band(gtx, theme.ToolbarHeight, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+		return v.layoutToolbarContent(gtx, th, page)
+	})
+}
+
+func (v *View) layoutToolbarContent(gtx gio.Context, th *theme.Theme, page *requestTab) gio.Dimensions {
 	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { v.Env.Width = unit.Dp(190); return v.Env.Layout(gtx, th) }),
 		gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
@@ -492,7 +495,6 @@ func (v *View) layoutMainContent(gtx gio.Context, th *theme.Theme) gio.Dimension
 	}
 	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
 		gio.Flexed(v.requestSplitter, func(gtx gio.Context) gio.Dimensions { return v.layoutRequest(gtx, th) }),
-		gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
 		gio.Flexed(1-v.requestSplitter, func(gtx gio.Context) gio.Dimensions { return v.layoutResponse(gtx, th) }),
 	)
 }
@@ -578,35 +580,40 @@ func (v *View) layoutRequest(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	if page == nil {
 		return gio.Dimensions{}
 	}
-	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+	dims := components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return components.Band(gtx, theme.TabBarHeight, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
 					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ParamsTab.Layout(gtx, th) }),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad4)}.Layout),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.HeadersTab.Layout(gtx, th) }),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad4)}.Layout),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.BodyTab.Layout(gtx, th) }),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+						gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad4)}.Layout),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.AuthTab.Layout(gtx, th) }),
 					)
 				})
 			}),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-				switch page.requestSection {
-				case 1:
-					return v.layoutKV(gtx, th, page.Headers, v.AddHeader, "请求头", "Accept", "application/json")
-				case 2:
-					return v.layoutKV(gtx, th, page.Params, v.AddParam, "查询参数", "page", "1")
-				case 3:
-					return v.layoutAuth(gtx, th, page)
-				default:
-					return v.layoutBody(gtx, th, page)
-				}
+				return gio.Inset{Left: unit.Dp(theme.Pad12), Right: unit.Dp(theme.Pad12), Top: unit.Dp(theme.Pad12), Bottom: unit.Dp(theme.Pad12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					switch page.requestSection {
+					case 1:
+						return v.layoutKV(gtx, th, page.Headers, v.AddHeader, "请求头", "Accept", "application/json")
+					case 2:
+						return v.layoutKV(gtx, th, page.Params, v.AddParam, "查询参数", "page", "1")
+					case 3:
+						return v.layoutAuth(gtx, th, page)
+					default:
+						return v.layoutBody(gtx, th, page)
+					}
+				})
 			}),
 		)
 	})
+	// 原型左栏用 border-r 分隔两栏，而不是卡片描边。
+	components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(dims.Size.X-1, 0, dims.Size.X, dims.Size.Y))
+	return dims
 }
 
 func (v *View) layoutKV(gtx gio.Context, th *theme.Theme, rows []*kvEditorRow, add *components.IconButton, title, keyHint, valueHint string) gio.Dimensions {
@@ -667,8 +674,8 @@ func (v *View) layoutBody(gtx gio.Context, th *theme.Theme, page *requestTab) gi
 			})
 		}),
 		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-			return components.Background(gtx, theme.ColorEditorSurface, func(gtx gio.Context) gio.Dimensions {
-				return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return components.RoundedBordered(gtx, theme.ColorEditorSurface, theme.ColorOutlineVariant, gtx.Dp(theme.RadiusSm), func(gtx gio.Context) gio.Dimensions {
+				return gio.Inset{Left: unit.Dp(theme.Pad10), Right: unit.Dp(theme.Pad10), Top: unit.Dp(theme.Pad8), Bottom: unit.Dp(theme.Pad8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 					// Keep the editor's event surface equal to the whole body pane.
 					// Without this, Gio sizes an empty/narrow editor to its natural
 					// text width, so clicks and Ctrl+V can miss the input target.
@@ -739,32 +746,45 @@ func (v *View) layoutResponse(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	if page == nil {
 		return gio.Dimensions{}
 	}
-	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+	return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutResponseHeader(gtx, th, page) }),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(5), Bottom: unit.Dp(5)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.PrettyTab.Layout(gtx, th) }),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(3)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.RawTab.Layout(gtx, th) }),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(3)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ResponseHead.Layout(gtx, th) }),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(3)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.CookiesTab.Layout(gtx, th) }),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(3)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.TimingTab.Layout(gtx, th) }),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(3)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.RequestTab.Layout(gtx, th) }),
-						gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return gio.Dimensions{} }),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.copyButton.Layout(gtx, th) }),
+				return components.Band(gtx, theme.TabBarHeight, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.PrettyTab.Layout(gtx, th) }),
+								gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad4)}.Layout),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.RawTab.Layout(gtx, th) }),
+								gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad4)}.Layout),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ResponseHead.Layout(gtx, th) }),
+								gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad4)}.Layout),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.CookiesTab.Layout(gtx, th) }),
+								gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad4)}.Layout),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.TimingTab.Layout(gtx, th) }),
+								gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad4)}.Layout),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.RequestTab.Layout(gtx, th) }),
+							)
+						}),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutResponseStatus(gtx, th, page) }),
+								gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad8)}.Layout),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.copyButton.Layout(gtx, th) }),
+							)
+						}),
 					)
 				})
 			}),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-				return components.Background(gtx, theme.ColorEditorSurface, func(gtx gio.Context) gio.Dimensions {
-					return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						return v.layoutResponseContent(gtx, th, page)
+				return gio.Inset{Left: unit.Dp(theme.Pad12), Right: unit.Dp(theme.Pad12), Top: unit.Dp(theme.Pad12), Bottom: unit.Dp(theme.Pad12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					return components.RoundedBordered(gtx, theme.ColorSurfaceContainerLow, theme.ColorOutlineVariant, gtx.Dp(theme.RadiusSm), func(gtx gio.Context) gio.Dimensions {
+						return gio.Inset{Left: unit.Dp(theme.Pad10), Right: unit.Dp(theme.Pad10), Top: unit.Dp(theme.Pad8), Bottom: unit.Dp(theme.Pad8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+							if gtx.Constraints.Max.X > 0 && gtx.Constraints.Max.Y > 0 {
+								gtx.Constraints.Min = gtx.Constraints.Max
+							}
+							return v.layoutResponseContent(gtx, th, page)
+						})
 					})
 				})
 			}),
@@ -772,58 +792,40 @@ func (v *View) layoutResponse(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	})
 }
 
-func (v *View) layoutResponseHeader(gtx gio.Context, th *theme.Theme, page *requestTab) gio.Dimensions {
-	return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			status := "未发送"
-			statusColor := theme.ColorOnSurfaceVariant
-			if page.running {
-				status, statusColor = "请求中", theme.ColorWarning
-			} else if page.response.Error != "" {
-				status, statusColor = "错误", theme.ColorError
-			} else if page.response.StatusCode != 0 {
-				status = fmt.Sprintf("%d %s", page.response.StatusCode, http.StatusText(page.response.StatusCode))
-				if page.response.OK() {
-					statusColor = theme.ColorSuccess
-				} else {
-					statusColor = theme.ColorError
-				}
-			}
-			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					lbl := material.Body1(th.Theme, "响应")
-					lbl.Color = theme.ColorOnSurface
-					lbl.TextSize = unit.Sp(12)
-					lbl.Font.Weight = font.SemiBold
-					return lbl.Layout(gtx)
-				}),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							lbl := material.Body1(th.Theme, status)
-							lbl.Color = statusColor
-							lbl.TextSize = unit.Sp(11)
-							return lbl.Layout(gtx)
-						}),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							lbl := material.Body1(th.Theme, fmt.Sprintf("%d bytes", page.response.Size))
-							lbl.Color = theme.ColorOnSurfaceVariant
-							lbl.TextSize = unit.Sp(10.5)
-							return lbl.Layout(gtx)
-						}),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							lbl := material.Body1(th.Theme, fmt.Sprintf("%d ms", page.response.Timing.Total.Milliseconds()))
-							lbl.Color = theme.ColorOnSurfaceVariant
-							lbl.TextSize = unit.Sp(10.5)
-							return lbl.Layout(gtx)
-						}),
-					)
-				}),
-			)
+// layoutResponseStatus 绘制原型响应头右侧的状态码 Pill 与时延指标。
+func (v *View) layoutResponseStatus(gtx gio.Context, th *theme.Theme, page *requestTab) gio.Dimensions {
+	status := "未发送"
+	kind := components.BadgeNone
+	if page.running {
+		status, kind = "请求中", components.BadgeWarning
+	} else if page.response.Error != "" {
+		status, kind = "错误", components.BadgeError
+	} else if page.response.StatusCode != 0 {
+		status = fmt.Sprintf("%d %s", page.response.StatusCode, http.StatusText(page.response.StatusCode))
+		if page.response.OK() {
+			kind = components.BadgeSuccess
+		} else {
+			kind = components.BadgeError
+		}
+	}
+	metric := func(text string) gio.FlexChild {
+		return gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Body1(th.Theme, text)
+			lbl.Color = theme.ColorOnSurfaceVariant
+			lbl.TextSize = theme.FontSmall
+			lbl.MaxLines = 1
+			return lbl.Layout(gtx)
 		})
-	})
+	}
+	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return (components.Badge{Text: status, Kind: kind}).Layout(gtx, th)
+		}),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad10)}.Layout),
+		metric(fmt.Sprintf("%d bytes", page.response.Size)),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad10)}.Layout),
+		metric(fmt.Sprintf("%d ms", page.response.Timing.Total.Milliseconds())),
+	)
 }
 
 func (v *View) layoutResponseContent(gtx gio.Context, th *theme.Theme, page *requestTab) gio.Dimensions {
@@ -886,8 +888,8 @@ func redactHeader(headers http.Header) http.Header {
 func (v *View) layoutEditorBox(gtx gio.Context, th *theme.Theme, editor *widget.Editor, hint string, height int, readonly bool) gio.Dimensions {
 	gtx.Constraints.Min.Y = gtx.Dp(unit.Dp(height))
 	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
-	return components.Card(gtx, theme.ColorSurfaceContainerLow, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Top: unit.Dp(6), Right: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+	return components.RoundedBordered(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, gtx.Dp(theme.RadiusSm), func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Top: unit.Dp(theme.Pad6), Right: unit.Dp(theme.Pad6), Bottom: unit.Dp(theme.Pad6), Left: unit.Dp(theme.Pad6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			editor.SingleLine = height <= 30
 			editor.ReadOnly = readonly
 			if editor.SingleLine {
@@ -927,8 +929,9 @@ func (v *View) layoutStatus(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	}
 	lbl := material.Body1(th.Theme, v.status)
 	lbl.Color = theme.ColorInfo
-	lbl.TextSize = unit.Sp(10.5)
-	return gio.Inset{Left: unit.Dp(4), Top: unit.Dp(4)}.Layout(gtx, lbl.Layout)
+	lbl.TextSize = theme.FontCaption
+	lbl.MaxLines = 1
+	return gio.Inset{Left: unit.Dp(theme.Pad12), Top: unit.Dp(theme.Pad4), Bottom: unit.Dp(theme.Pad4)}.Layout(gtx, lbl.Layout)
 }
 
 func (v *View) buildSpec(page *requestTab) RequestSpec {

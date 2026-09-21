@@ -39,6 +39,8 @@ type AppSettings struct {
 	SSHTerminalFontSize float32 `json:"ssh_terminal_font_size,omitempty"`
 	// SSHTerminalBackground SSH 终端背景模式：follow、dark 或 light。
 	SSHTerminalBackground string `json:"ssh_terminal_background,omitempty"`
+	// SkinVersion 界面皮肤基线代次，见 CurrentSkinVersion。
+	SkinVersion int `json:"skin_version,omitempty"`
 }
 
 // IsFavorite 返回资产是否已收藏。
@@ -78,7 +80,7 @@ func (s AppSettings) WithDefaults() AppSettings {
 		s.Theme = ThemeDark
 	}
 	if s.Accent == "" {
-		s.Accent = AccentPurple
+		s.Accent = AccentBlue
 	}
 	if s.UIScale <= 0 {
 		s.UIScale = 1
@@ -118,7 +120,7 @@ func (s AppSettings) EffectiveTheme() string {
 // EffectiveAccent 返回当前应生效的强调色标识。
 func (s AppSettings) EffectiveAccent() string {
 	if s.Accent == "" {
-		return AccentPurple
+		return AccentBlue
 	}
 	return s.Accent
 }
@@ -205,6 +207,25 @@ func (s AppSettings) EffectiveSSHDownloadPath() string {
 
 const AppSettingsFileName = "app_settings.json"
 
+// CurrentSkinVersion 界面皮肤基线代次：1 = MD3 泛紫体系（原始发布线），
+// 2 = Dark Ops / Slate Pro 重构体系。读到更早代次时只重置外观相关偏好
+// （主题、强调色、密度），字体、缩放、下载目录、收藏等其他偏好原样保留；
+// 用户在下一次保存偏好时会写入当代次号，因此重置只发生一次。
+const CurrentSkinVersion = 2
+
+// migrateSkinSettings 把旧代次的外观偏好提升到当前皮肤基线。
+// 只在内存副本上生效：LoadAppSettings 会被高频调用（含每帧读取下载目录），
+// 不能在读取路径上写盘；用户任一次保存偏好都会顺带写入当前代次号。
+func migrateSkinSettings(s *AppSettings) {
+	if s.SkinVersion >= CurrentSkinVersion {
+		return
+	}
+	s.SkinVersion = CurrentSkinVersion
+	s.Theme = ThemeDark
+	s.Accent = AccentBlue
+	s.Density = DensityCompact
+}
+
 // Theme 常量取值。
 const (
 	ThemeDark  = "dark"
@@ -246,6 +267,7 @@ func LoadAppSettings() AppSettings {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return AppSettings{}
 	}
+	migrateSkinSettings(&s)
 	return s
 }
 
@@ -255,6 +277,7 @@ func SaveAppSettings(s AppSettings) error {
 	if err != nil {
 		return err
 	}
+	s.SkinVersion = CurrentSkinVersion
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err

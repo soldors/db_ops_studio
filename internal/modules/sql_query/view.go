@@ -159,11 +159,12 @@ type View struct {
 	treeClicks              map[string]*widget.Clickable
 	schemaRightClicks       map[string]*schemaRightClickTarget
 	schemaRowH              map[string]int // path → 最近一次渲染的行高（像素），菜单纵向定位用实测值
-	lastProfileName         string
-	instanceReal            []string // 与 Instance.Options 平行的真实资产名（菜单项带引擎类型后缀）
+	profileSig              string         // 资产列表指纹（名字+显示串），变化才重建对象浏览器
+	instanceReal            []string       // 与 Instance.Options 平行的真实资产名（菜单项带引擎类型后缀）
 	refreshing              bool
 	queryRunning            bool
 	exportRunning           bool
+	pendingEditorFocus      bool // 新建/切换页签后把键盘焦点交给该页编辑器，本帧消费
 	queryCancel             context.CancelFunc
 	selectedTreePath        string
 	schemaLastClickPath     string
@@ -519,23 +520,6 @@ func (v *View) processButtons(gtx gio.Context) {
 	}
 }
 
-func (v *View) collapseSchema() {
-	var walk func(*SchemaNode)
-	walk = func(node *SchemaNode) {
-		if node == nil {
-			return
-		}
-		if node != v.schemaRoot {
-			node.Expanded = false
-		}
-		for _, child := range node.Children {
-			walk(child)
-		}
-	}
-	walk(v.schemaRoot)
-	v.invalidateSchemaRows()
-}
-
 func (v *View) toggleSchemaPanel() {
 	v.schemaCollapsed = !v.schemaCollapsed
 	if v.schemaCollapsed {
@@ -738,9 +722,11 @@ func isOracleNonSchemaTarget(dbName string, p *config.ConnectionProfile) bool {
 func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 	rs = normalizeResultSet(rs)
 	cols := make([]components.Column, 0, len(rs.Columns)+1)
-	cols = append(cols, components.Column{Title: "#", Width: unit.Dp(40)})
+	cols = append(cols, components.Column{Title: "#", Width: unit.Dp(40), Mono: true})
 	for _, c := range rs.Columns {
-		cols = append(cols, components.Column{Title: c.Name, Flex: 1})
+		// 不设 Width/Flex 即自适应列：按结果内容测量宽度，超过上限显示省略号，
+		// 表头边界拖动后转为固定宽度。
+		cols = append(cols, components.Column{Title: c.Name})
 	}
 	rows := make([]components.Row, 0, len(rs.Rows))
 	for i, line := range rs.Rows {
@@ -1788,6 +1774,7 @@ func (v *View) addPage() {
 		v.activeScope = activeScope{}
 		v.selectedTreePath = ""
 	}
+	v.pendingEditorFocus = true
 }
 
 func (v *View) switchPage(id string) {
@@ -1797,6 +1784,7 @@ func (v *View) switchPage(id string) {
 			v.syncPageSelection()
 			v.syncDatabaseOptions()
 			v.syncEnvironmentSelection()
+			v.pendingEditorFocus = true
 			return
 		}
 	}
@@ -2166,7 +2154,11 @@ func (v *View) syncProfiles() {
 		reals[i] = p.Name
 		displays[i] = profileDisplayLabel(p)
 	}
-	if strings.Join(reals, "|") != strings.Join(v.instanceReal, "|") {
+	// 指纹含显示串：只比名字会漏掉「同名改引擎类型」这类编辑。
+	sig := strings.Join(reals, "|") + "\n" + strings.Join(displays, "|")
+	listChanged := sig != v.profileSig
+	if listChanged {
+		v.profileSig = sig
 		cur := v.currentProfileName()
 		v.instanceReal = reals
 		v.Instance.Options = displays
@@ -2186,11 +2178,12 @@ func (v *View) syncProfiles() {
 	if v.Instance.Selected >= len(v.Instance.Options) {
 		v.Instance.Selected = 0
 	}
-	// 切换资产后自动刷新对象浏览器，无需手动点刷新。
-	current := v.currentProfileName()
-	if current != v.lastProfileName {
-		v.lastProfileName = current
-		v.activeScope.Connection = current
+	// 只有资产列表本身变化才重建对象浏览器：它列的是全部资产，与「当前选中哪个」无关。
+	// 为某个库新建页签、切换页签同样会改变当前资产，那时重建会把用户的展开状态连同
+	// 已打开的连接一起丢掉（症状：展开 A、展开 B，选 B 的库点「新建」，A/B 全部收起）。
+	// 工具栏切换资产由 Instance.OnChange 自己刷新，不依赖这里。
+	if listChanged {
+		v.activeScope.Connection = v.currentProfileName()
 		v.loadSchema()
 	}
 }
@@ -2273,6 +2266,14 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	if !modalVisible {
 		v.processTabOverflowDismiss(gtx, tabOverflowWasOpen)
 	}
+	// 新建/切换页签后把键盘焦点交给该页编辑器：本帧编辑器已注册焦点过滤器，命令在其
+	// 之后入队才不会被判定为「目标不可见」。
+	if v.pendingEditorFocus && !modalVisible {
+		v.pendingEditorFocus = false
+		if page := v.currentPage(); page != nil {
+			gtx.Execute(key.FocusCmd{Tag: &page.Editor})
+		}
+	}
 	if v.confirmClose {
 		v.closeConfirmModal.Visible = true
 		return v.closeConfirmModal.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
@@ -2338,22 +2339,9 @@ func (v *View) processEditorShortcuts(gtx gio.Context, page *QueryPage) {
 		}
 	}
 	// Shift 切换输入法可能残留半提交的 IME 组合状态，表现为
-	// 「文字卡在界面上且无法删除」。Shift 释放时若文本含非 ASCII
-	//（说明确有中文输入场景），以当前文本重建编辑器内部缓冲并把
-	// 光标归位到文末，彻底清掉残留。
-	for {
-		e, ok := gtx.Event(key.Filter{Focus: &page.Editor, Name: key.NameShift})
-		if !ok {
-			break
-		}
-		if ke, isKey := e.(key.Event); isKey && ke.State == key.Release &&
-			hasNonASCII(page.Editor.Text()) {
-			txt := page.Editor.Text()
-			page.Editor.SetText(txt)
-			n := len([]rune(txt))
-			page.Editor.SetCaret(n, n)
-		}
-	}
+	// 「文字卡在界面上且无法删除」。组合态的收尾现在由平台层统一处理
+	// （third_party/gioui/app/os_windows.go：组合期不派发按键、会话结束
+	// 后回滚组合区），这里不再兜底——旧兜底会把光标强推到文档末尾。
 	if theme.CurrentEditorAutoIndent() && !page.Completion.visible {
 		for _, name := range []key.Name{key.NameEnter, key.NameReturn} {
 			for {
@@ -2420,15 +2408,6 @@ func minInt(a, b int) int {
 	return b
 }
 
-func hasNonASCII(s string) bool {
-	for _, r := range s {
-		if r >= 0x80 {
-			return true
-		}
-	}
-	return false
-}
-
 func (v *View) layoutCloseConfirm(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 		return components.Card(gtx, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
@@ -2479,7 +2458,7 @@ func (v *View) layoutPageTabs(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return gio.Stack{}.Layout(gtx,
 		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
-			return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
+			return components.Band(gtx, theme.TabBarHeight, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
 				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.NewTab.Layout(gtx, th) }),
 					gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
@@ -2553,7 +2532,7 @@ func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimension
 	var deferred op.CallOp
 	func() {
 		m := op.Record(gtx.Ops)
-		trans := op.Offset(image.Pt(gtx.Constraints.Max.X-width, gtx.Dp(30))).Push(gtx.Ops)
+		trans := op.Offset(image.Pt(gtx.Constraints.Max.X-width, gtx.Dp(theme.TabBarHeight))).Push(gtx.Ops)
 		call.Add(gtx.Ops)
 		trans.Pop()
 		deferred = m.Stop()
@@ -2582,9 +2561,7 @@ func (v *View) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	children = append(children, gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutToolbar(gtx, th) }),
-			gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSQLToolbar(gtx, th) }),
-			gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutEditorAndResult(gtx, th) }),
 		)
 	}))
@@ -2710,7 +2687,7 @@ func (v *View) drawAnimatedRefresh(gtx gio.Context, col color.NRGBA) gio.Dimensi
 }
 
 func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return components.Card(gtx, theme.ColorSurfaceContainerLow, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+	return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
 		if v.schemaCollapsed {
 			width := gtx.Dp(26)
 			height := gtx.Constraints.Max.Y
@@ -2740,31 +2717,37 @@ func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions
 		listOriginY := 0
 		main := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				dims := components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
-					return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-							gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-								lbl := material.Body1(th.Theme, "连接")
-								lbl.Color = theme.ColorOnSurface
-								lbl.TextSize = unit.Sp(12)
-								return lbl.Layout(gtx)
-							}),
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-								return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-									gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.schemaRefresh.Layout(gtx, th) }),
-									gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.schemaCollapse.Layout(gtx, th) }),
-								)
-							}),
-						)
-					})
+				dims := components.Band(gtx, theme.TabBarHeight, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return components.IconText(gtx, th,
+								icons.IconDatabase, unit.Dp(14), theme.ColorPrimary,
+								"数据库对象", theme.FontSmall, theme.ColorOnSurfaceVariant,
+								unit.Dp(6),
+							)
+						}),
+						// 占位必须回报它拿到的宽度：Flex 按子项「回报的尺寸」累加摆放位置，
+						// 返回空 Dimensions 的占位会把分配到的空间吞掉，右侧按钮于是贴回标题后面。
+						gio.Flexed(1, gio.Spacer{}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.schemaRefresh.Layout(gtx, th) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.schemaCollapse.Layout(gtx, th) }),
+							)
+						}),
+					)
 				})
 				listOriginY += dims.Size.Y
 				return dims
 			}),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				dims := gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(8), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-					return v.schemaSearch.Layout(gtx, th)
+				// 筛选框一行：p-2 border-b，输入框本身是 bg-darkops-card 圆角小盒。
+				dims := components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+					return gio.Inset{Left: theme.Pad8, Right: theme.Pad8, Top: theme.Pad8, Bottom: theme.Pad8}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+						return v.schemaSearch.Layout(gtx, th)
+					})
 				})
+				components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(0, dims.Size.Y-1, dims.Size.X, dims.Size.Y))
 				listOriginY += dims.Size.Y
 				return dims
 			}),
@@ -2864,6 +2847,7 @@ func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions
 
 			}),
 		)
+		components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(main.Size.X-1, 0, main.Size.X, main.Size.Y))
 		return main
 	})
 }
@@ -4539,7 +4523,7 @@ func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) (dims gio.Dimensio
 		page.Completion.visible = false
 		page.Completion.count = 0
 	}
-	return components.Card(gtx, theme.ColorEditorSurface, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+	return components.Background(gtx, theme.ColorEditorSurface, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 				// Put the gutter and editor inside the same vertical insets. Their
@@ -4709,31 +4693,29 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	}
 	page := v.currentPage()
 	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", len(page.Result.Rows))
-	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+	return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
-					return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-								return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-									gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ResultTab.Layout(gtx, th) }),
-									gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
-									gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.MessageTab.Layout(gtx, th) }),
-								)
-							}),
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-								return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-										v.ExportFormat.Width = unit.Dp(64)
-										return v.ExportFormat.Layout(gtx, th)
-									}),
-									gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-									gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ExportResult.Layout(gtx, th) }),
-								)
-							}),
-						)
-					})
+				return components.Band(gtx, theme.PaneTabHeight, theme.ColorSurfaceContainer, func(gtx gio.Context) gio.Dimensions {
+					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ResultTab.Layout(gtx, th) }),
+								gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.MessageTab.Layout(gtx, th) }),
+							)
+						}),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+									v.ExportFormat.Width = unit.Dp(64)
+									return v.ExportFormat.Layout(gtx, th)
+								}),
+								gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ExportResult.Layout(gtx, th) }),
+							)
+						}),
+					)
 				})
 			}),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
@@ -4748,18 +4730,23 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				return v.currentPage().Grid.Layout(gtx, th)
 			}),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
-					return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(3), Bottom: unit.Dp(3)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						text := fmt.Sprintf("共 %d 行 | 耗时: %dms", len(page.Result.Rows), page.Duration.Milliseconds())
-						if page.Status != "" && len(page.Result.Rows) == 0 {
-							text = page.Status
-						}
-						lbl := material.Body1(th.Theme, text)
-						lbl.Color = theme.ColorOnSurfaceVariant
-						lbl.TextSize = unit.Sp(10)
-						return lbl.Layout(gtx)
+				text := fmt.Sprintf("共 %d 行 | 耗时: %dms", len(page.Result.Rows), page.Duration.Milliseconds())
+				if page.Status != "" && len(page.Result.Rows) == 0 {
+					text = page.Status
+				}
+				dims := components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+					gtx.Constraints.Min.Y = gtx.Dp(theme.StatusBarHeight)
+					return components.VCenterLeft(gtx, func(gtx gio.Context) gio.Dimensions {
+						return gio.Inset{Left: theme.Pad8, Right: theme.Pad8}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+							lbl := material.Body1(th.Theme, text)
+							lbl.Color = theme.ColorOnSurfaceVariant
+							lbl.TextSize = theme.FontCaption
+							return lbl.Layout(gtx)
+						})
 					})
 				})
+				components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(0, 0, dims.Size.X, 1))
+				return dims
 			}),
 		)
 	})

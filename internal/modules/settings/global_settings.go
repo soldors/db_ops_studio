@@ -2,6 +2,7 @@ package settings
 
 import (
 	"fmt"
+	"image"
 	"image/color"
 	"strings"
 	"time"
@@ -291,12 +292,12 @@ func sliderActual(value, min, max float32) float32 {
 
 func newAccentOptions() []accentChoice {
 	return []accentChoice{
-		{value: config.AccentPurple, label: "紫"},
-		{value: config.AccentBlue, label: "蓝"},
+		{value: config.AccentBlue, label: "品牌蓝"},
 		{value: config.AccentTeal, label: "青"},
 		{value: config.AccentGreen, label: "绿"},
 		{value: config.AccentOrange, label: "橙"},
-		{value: config.AccentRose, label: "玫红"},
+		{value: config.AccentRose, label: "红"},
+		{value: config.AccentPurple, label: "紫"},
 	}
 }
 
@@ -406,74 +407,83 @@ func (v *View) layoutSettingsTree(gtx gio.Context, th *theme.Theme) gio.Dimensio
 		gtx.Constraints.Max.X = sidebarWidth
 	}
 	return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(14), Bottom: unit.Dp(14)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					lbl := material.Body1(th.Theme, "设置")
-					lbl.Color = theme.ColorOnSurface
-					lbl.TextSize = unit.Sp(12)
-					lbl.Font.Weight = font.SemiBold
-					return lbl.Layout(gtx)
-				}),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					return v.layoutTreeGroup(gtx, th, nodeAppearance, icons.IconSun, "外观", v.settingsNav.appearanceOpen)
-				}),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					if !v.settingsNav.appearanceOpen {
-						return gio.Dimensions{}
-					}
+		flex := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				// 原型 aside 顶部：p-3 border-b + 图标 + 标题。
+				head := components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+					return gio.Inset{Left: theme.Pad12, Right: theme.Pad12, Top: theme.Pad10, Bottom: theme.Pad10}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+						return components.IconText(gtx, th, icons.IconNavSettings, unit.Dp(14), theme.ColorPrimary,
+							"系统首选项", theme.FontSmall, theme.ColorOnSurfaceVariant, unit.Dp(6))
+					})
+				})
+				components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(0, head.Size.Y-1, head.Size.X, head.Size.Y))
+				return head
+			}),
+			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+				return gio.Inset{Left: theme.Pad8, Right: theme.Pad8, Top: theme.Pad8, Bottom: theme.Pad8}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 					return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeTheme) }),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeAccent) }),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeUIScale) }),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeDensity) }),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutTreeGroup(gtx, th, nodeAppearance, icons.IconSun, "外观", v.settingsNav.appearanceOpen)
+						}),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							if !v.settingsNav.appearanceOpen {
+								return gio.Dimensions{}
+							}
+							return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeTheme) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeAccent) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeUIScale) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeDensity) }),
+							)
+						}),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutTreeGroup(gtx, th, nodeEditor, icons.IconCode, "编辑器", v.settingsNav.editorOpen)
+						}),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							if !v.settingsNav.editorOpen {
+								return gio.Dimensions{}
+							}
+							return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeFont) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeFontSize) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeAutoIndent) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeWordWrap) }),
+							)
+						}),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutTreeGroup(gtx, th, nodeGeneral, icons.IconNavSettings, "通用", v.settingsNav.generalOpen)
+						}),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							if !v.settingsNav.generalOpen {
+								return gio.Dimensions{}
+							}
+							return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeExitConfirm) }),
+							)
+						}),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutTreeGroup(gtx, th, nodeSSH, icons.IconNavSsh, "SSH", v.settingsNav.sshOpen)
+						}),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							if !v.settingsNav.sshOpen {
+								return gio.Dimensions{}
+							}
+							return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalFont) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalFontSize) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalBackground) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHDownloadPath) }),
+							)
+						}),
 					)
-				}),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					return v.layoutTreeGroup(gtx, th, nodeEditor, icons.IconCode, "编辑器", v.settingsNav.editorOpen)
-				}),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					if !v.settingsNav.editorOpen {
-						return gio.Dimensions{}
-					}
-					return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeFont) }),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeFontSize) }),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeAutoIndent) }),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeWordWrap) }),
-					)
-				}),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					return v.layoutTreeGroup(gtx, th, nodeGeneral, icons.IconNavSettings, "通用", v.settingsNav.generalOpen)
-				}),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					if !v.settingsNav.generalOpen {
-						return gio.Dimensions{}
-					}
-					return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeExitConfirm) }),
-					)
-				}),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					return v.layoutTreeGroup(gtx, th, nodeSSH, icons.IconNavSsh, "SSH", v.settingsNav.sshOpen)
-				}),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					if !v.settingsNav.sshOpen {
-						return gio.Dimensions{}
-					}
-					return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalFont) }),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalFontSize) }),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalBackground) }),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHDownloadPath) }),
-					)
-				}),
-			)
-		})
+				})
+			}),
+		)
+		components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(flex.Size.X-1, 0, flex.Size.X, flex.Size.Y))
+		return flex
 	})
 }
 
@@ -579,7 +589,8 @@ func (v *View) layoutTreeLeaf(gtx gio.Context, th *theme.Theme, id settingsNodeI
 }
 
 func (v *View) layoutSettingsDetail(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return components.Background(gtx, theme.ColorSurfaceContainer, func(gtx gio.Context) gio.Dimensions {
+	// 原型 main：bg-darkops-bg 的滚动主区，靠左侧 aside 的边框与色阶分区。
+	return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
 		// Keep padding on the content's leading/top edges. The scroll lists
 		// themselves must reach the trailing/bottom edges so their overlay
 		// scrollbars are anchored to the detail panel boundary.

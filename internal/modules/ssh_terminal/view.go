@@ -789,11 +789,8 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			}
 			return gio.Dimensions{}
 		}),
-		gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
 		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutBody(gtx, th) }),
-		gio.Rigid(gio.Spacer{Height: unit.Dp(6)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutMacros(gtx, th) }),
-		gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutStatus(gtx, th) }),
 	)
 	if !v.sftpActionModal.Visible {
@@ -866,22 +863,38 @@ func (v *View) drainLocalPathResults() {
 
 // layoutMacros 底部快捷宏命令栏（对标 Xshell 快捷命令条）。
 func (v *View) layoutMacros(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	gtx.Constraints.Min.Y = gtx.Dp(theme.QuickBarHeight)
+	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
+	dims := components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: unit.Dp(theme.Pad12), Right: unit.Dp(theme.Pad12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return components.VCenterLeft(gtx, func(gtx gio.Context) gio.Dimensions {
+				return v.layoutMacroContent(gtx, th)
+			})
+		})
+	})
+	// 原型快捷条贴在终端下方，用 border-t 分隔。
+	components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(0, 0, dims.Size.X, 1))
+	return dims
+}
+
+func (v *View) layoutMacroContent(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	children := make([]gio.FlexChild, 0, len(v.macros)+2)
 	children = append(children,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			lbl := material.Body1(th.Theme, "快捷执行:")
 			lbl.Color = theme.ColorOutline
-			lbl.TextSize = unit.Sp(11)
+			lbl.TextSize = theme.FontSmall
+			lbl.MaxLines = 1
 			return lbl.Layout(gtx)
 		}),
-		gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad8)}.Layout),
 	)
 	for i := range v.macros {
 		m := &v.macros[i]
 		children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			return m.chip.Layout(gtx, th)
 		}))
-		children = append(children, gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout))
+		children = append(children, gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad8)}.Layout))
 	}
 	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx, children...)
 }
@@ -905,6 +918,12 @@ func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		v.NodeChip.Selected = false
 	}
 
+	return components.Band(gtx, theme.ToolbarHeight, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+		return v.layoutToolbarContent(gtx, th)
+	})
+}
+
+func (v *View) layoutToolbarContent(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
@@ -927,7 +946,7 @@ func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 
 // layoutScriptMenu 快捷脚本扩展菜单行。
 func (v *View) layoutScriptMenu(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return components.Card(gtx, theme.ColorSurfaceContainerLow, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			children := make([]gio.FlexChild, 0, len(v.extraMacros)+1)
 			children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -976,8 +995,8 @@ func (v *View) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 
 func (v *View) layoutTerminal(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.syncTerminalTheme()
-	return components.Card(gtx, v.terminalBackgroundColor(), theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(10), Bottom: unit.Dp(10)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+	return components.Background(gtx, v.terminalBackgroundColor(), func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: unit.Dp(theme.Pad16), Right: unit.Dp(theme.Pad16), Top: unit.Dp(theme.Pad16), Bottom: unit.Dp(theme.Pad16)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			v.measureCell(gtx, th)
 			v.syncGridSize(gtx)
 			v.handleInput(gtx)
@@ -1007,7 +1026,8 @@ func (v *View) syncTerminalTheme() {
 }
 
 // terminalColors 返回当前 SSH 终端背景模式对应的默认前景/背景色。
-// follow 使用当前全局主题，dark/light 使用固定的 MD3 深浅色终端色板。
+// follow 使用当前全局主题，dark/light 使用固定的深浅终端色板；
+// 两者都刻意避开纯黑/纯白，保证长时间读屏不刺眼。
 func (v *View) terminalColors() (fg, bg color.NRGBA) {
 	switch v.terminalBackground {
 	case config.SSHTerminalBackgroundDark:
@@ -2129,11 +2149,25 @@ func (v *View) layoutStatus(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		}
 	}
 
+	dims := components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+		gtx.Constraints.Min.Y = gtx.Dp(theme.StatusBarHeight)
+		gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
+		return gio.Inset{Left: unit.Dp(theme.Pad12), Right: unit.Dp(theme.Pad12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return components.VCenterLeft(gtx, func(gtx gio.Context) gio.Dimensions {
+				return v.layoutStatusContent(gtx, th, left, right, rightCol)
+			})
+		})
+	})
+	components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(0, 0, dims.Size.X, 1))
+	return dims
+}
+
+func (v *View) layoutStatusContent(gtx gio.Context, th *theme.Theme, left, right string, rightCol color.NRGBA) gio.Dimensions {
 	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			lbl := material.Body1(th.Theme, left)
 			lbl.Color = theme.ColorOutline
-			lbl.TextSize = unit.Sp(11)
+			lbl.TextSize = theme.FontSmall
 			lbl.MaxLines = 1
 			return lbl.Layout(gtx)
 		}),
@@ -2143,7 +2177,7 @@ func (v *View) layoutStatus(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			}
 			lbl := material.Body1(th.Theme, right)
 			lbl.Color = rightCol
-			lbl.TextSize = unit.Sp(11)
+			lbl.TextSize = theme.FontSmall
 			lbl.MaxLines = 1
 			return lbl.Layout(gtx)
 		}),

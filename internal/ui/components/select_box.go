@@ -2,6 +2,7 @@ package components
 
 import (
 	"gioui.org/io/event"
+	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/op"
 	"image"
@@ -32,6 +33,11 @@ type SelectBox struct {
 	open         bool
 	optionClicks []widget.Clickable
 	dismissTag   int
+	// focusTag 在下拉展开期间持有键盘焦点。不接管的话焦点会留在上一个编辑器
+	// 里，输入法也仍是中文模式，用户点着下拉框敲的字（含 IME 组合串和候选
+	// 提交）会全部落回那个编辑器，表现为「下拉框里打字，字跑到 SQL 文档里」。
+	// 收起后不再注册该过滤器，路由器会自动收回焦点（keyQueue.Frame）。
+	focusTag int
 }
 
 func NewSelectBox(options []string, icon string) *SelectBox {
@@ -85,6 +91,17 @@ func (s *SelectBox) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		}
 	}
 
+	// 展开期间持有键盘焦点。必须与 FocusCmd 同帧注册，否则路由器在
+	// keyQueue.Frame 里发现该 tag 没有可聚焦处理器，会立刻把焦点收回。
+	if s.open {
+		for {
+			if _, ok := gtx.Event(key.FocusFilter{Target: &s.focusTag}); !ok {
+				break
+			}
+		}
+		gtx.Execute(key.FocusCmd{Tag: &s.focusTag})
+	}
+
 	// 使用 Stack：主选择框决定组件高度；下拉列表以 overlay 方式绘制，
 	// 不会把下方字段挤走。
 	var mainDims gio.Dimensions
@@ -101,7 +118,13 @@ func (s *SelectBox) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 
 func (s *SelectBox) layoutMain(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return s.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-		gtx.Constraints.Min.Y = gtx.Dp(30)
+		if s.open {
+			// 持有焦点的 tag 必须本帧既有可聚焦过滤器、又有输入区，否则
+			// keyQueue.Frame 会判定它不可见并收回焦点。这里借用 click 已经
+			// 建立的那块命中区，不额外新增区域。
+			event.Op(gtx.Ops, &s.focusTag)
+		}
+		gtx.Constraints.Min.Y = gtx.Dp(theme.InputHeight)
 		gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
 		if s.Width > 0 {
 			gtx.Constraints.Min.X = gtx.Dp(s.Width)
@@ -245,5 +268,5 @@ func (s *SelectBox) SelectBoxSize(gtx gio.Context) image.Point {
 	if s.Width <= 0 {
 		return image.Point{}
 	}
-	return image.Pt(gtx.Dp(s.Width), gtx.Dp(30))
+	return image.Pt(gtx.Dp(s.Width), gtx.Dp(theme.InputHeight))
 }

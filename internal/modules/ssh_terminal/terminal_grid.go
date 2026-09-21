@@ -5,11 +5,12 @@ import (
 	"strings"
 )
 
-// 终端网格的初始配色：与 /doc/index.html 原型的深色终端卡片一致。
-// View 在首帧和设置变化时会按 SSH 终端背景模式同步默认前景/背景色。
+// 终端网格的初始配色：与 Dark Ops 重构原型的工业黑终端一致
+// （bg #050608 / 正文 zinc-300）。View 在首帧和设置变化时会按
+// SSH 终端背景模式同步默认前景/背景色。
 var (
-	termDefaultFg = color.NRGBA{R: 0xCD, G: 0xD6, B: 0xF4, A: 0xFF} // #CDD6F4
-	termDefaultBg = color.NRGBA{R: 0x0A, G: 0x09, B: 0x0D, A: 0xFF} // #0A090D
+	termDefaultFg = color.NRGBA{R: 0xD4, G: 0xD4, B: 0xD8, A: 0xFF} // #D4D4D8
+	termDefaultBg = color.NRGBA{R: 0x05, G: 0x06, B: 0x08, A: 0xFF} // #050608
 )
 
 // 单元格属性位。

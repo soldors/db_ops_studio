@@ -51,6 +51,11 @@ type window struct {
 	// 此时需要清除编辑缓冲中残留的组合文本。
 	imeCommitted bool
 
+	// imeComposing 标记 IME 组合会话正在进行。期间按键由 IME 消费，
+	// 不能再作为 key.Event 派发给应用，否则补全/自动缩进等快捷动作会
+	// 与 IME 自己的插入互相踩踏，把字符写错位置。
+	imeComposing bool
+
 	// placement saves the previous window position when in full screen mode.
 	placement *windows.WindowPlacement
 
@@ -110,6 +115,10 @@ func (w *window) showInitial() {
 }
 
 const _WM_WAKEUP = windows.WM_USER + iota
+
+// vkProcessKey 是 IME 消费某个按键后，Windows 仍在 WM_CHAR 里投递的占位值。
+// 它落在可打印区（U+00E5 'å'），不过滤就会被当作正文写进编辑缓冲。
+const vkProcessKey = 0xE5
 
 type gpuAPI struct {
 	priority    int
@@ -291,6 +300,10 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 		}
 		fallthrough
 	case windows.WM_CHAR:
+		if wParam == vkProcessKey {
+			// 按键已被 IME 消费，占位字符不是正文。
+			return windows.TRUE
+		}
 		if r := rune(wParam); unicode.IsPrint(r) {
 			w.w.EditorInsert(string(r))
 		}
@@ -321,33 +334,33 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 			// 若组合仍处于活跃状态，主动取消并清理。
 			w.cancelIMEComposition()
 		}
-		if n, ok := convertKeyCode(wParam); ok {
-			e := key.Event{
-				Name:      n,
-				Modifiers: getModifiers(),
-				State:     key.Press,
-			}
-			if msg == windows.WM_KEYUP || msg == windows.WM_SYSKEYUP {
-				e.State = key.Release
-			}
+		if !w.imeComposing {
+			// 组合期间的按键属于 IME，派发给上层会触发补全接受、自动缩进等
+			// 动作，与随后的 GCS_COMPSTR/GCS_RESULTSTR 互相踩踏。
+			if n, ok := convertKeyCode(wParam); ok {
+				e := key.Event{
+					Name:      n,
+					Modifiers: getModifiers(),
+					State:     key.Press,
+				}
+				if msg == windows.WM_KEYUP || msg == windows.WM_SYSKEYUP {
+					e.State = key.Release
+				}
 
-			w.ProcessEvent(e)
+				w.ProcessEvent(e)
 
-			if (wParam == windows.VK_F10) && (msg == windows.WM_SYSKEYDOWN || msg == windows.WM_SYSKEYUP) {
-				// Reserve F10 for ourselves, and don't let it open the system menu. Other Windows programs
-				// such as cmd.exe and graphical debuggers also reserve F10.
-				return 0
+				if (wParam == windows.VK_F10) && (msg == windows.WM_SYSKEYDOWN || msg == windows.WM_SYSKEYUP) {
+					// Reserve F10 for ourselves, and don't let it open the system menu. Other Windows programs
+					// such as cmd.exe and graphical debuggers also reserve F10.
+					return 0
+				}
 			}
 		}
-	case windows.WM_NCLBUTTONDBLCLK:
-		if !w.config.Decorated && wParam == windows.HTCAPTION && w.config.Mode != Fullscreen {
-			target := Maximized
-			if w.config.Mode == Maximized {
-				target = Windowed
-			}
-			windowLogf("nclbuttondblclk hwnd=%#x current=%s target=%s rect=%s", w.hwnd, w.config.Mode, target, formatWindowRect(windows.GetWindowRect(w.hwnd)))
-			w.Configure([]Option{target.Option()})
-			return 0
+	case windows.WM_NCACTIVATE:
+		if !w.config.Decorated {
+			// Keep native activation without repainting a system caption over
+			// our client area, including when DWM composition is unavailable.
+			return windows.DefWindowProc(hwnd, msg, wParam, ^uintptr(0))
 		}
 	case windows.WM_LBUTTONDOWN:
 		w.pointerButton(pointer.ButtonPrimary, true, lParam, getModifiers())
@@ -369,6 +382,10 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 		w.config.Focused = true
 		w.ProcessEvent(ConfigEvent{Config: w.config})
 	case windows.WM_KILLFOCUS:
+		if w.imeComposing {
+			// 组合中途失去焦点：IME 不会自己收尾，组合串会留在缓冲里。
+			w.cancelIMEComposition()
+		}
 		w.config.Focused = false
 		w.ProcessEvent(ConfigEvent{Config: w.config})
 	case windows.WM_NCHITTEST:
@@ -412,11 +429,13 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 			// Let Windows handle decorations.
 			break
 		}
-		// No client areas; we draw decorations ourselves.
-		if wParam != 1 {
+		// Use the full window as the client area; the system styles stay intact.
+		if wParam != 1 || w.config.Mode == Fullscreen {
 			return 0
 		}
-		maximized := w.config.Mode == Maximized || windows.GetWindowPlacement(w.hwnd).IsMaximized()
+		// WM_NCCALCSIZE precedes WM_SIZE. The cached Gio mode can still be
+		// Maximized during restore, so use the native style for this transition.
+		maximized := windows.GetWindowLong(w.hwnd, windows.GWL_STYLE)&windows.WS_MAXIMIZE != 0
 		if !maximized {
 			return 0
 		}
@@ -494,6 +513,7 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 		w.loop.FlushEvents()
 	case windows.WM_IME_STARTCOMPOSITION:
 		w.imeCommitted = false
+		w.imeComposing = true
 		imc := windows.ImmGetContext(w.hwnd)
 		if imc == 0 {
 			return windows.TRUE
@@ -522,8 +542,11 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 		switch {
 		case lParam&windows.GCS_RESULTSTR != 0:
 			w.imeCommitted = true
+			// 候选已确定，后续按键不再属于组合会话。
+			w.imeComposing = false
 			replacement = windows.ImmGetCompositionString(imc, windows.GCS_RESULTSTR)
 		case lParam&windows.GCS_COMPSTR != 0:
+			w.imeComposing = true
 			replacement = windows.ImmGetCompositionString(imc, windows.GCS_COMPSTR)
 		}
 		end := rng.Start + utf8.RuneCountInString(replacement)
@@ -546,6 +569,7 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 		w.w.SetEditorSelection(key.Range{Start: pos, End: pos})
 		return windows.TRUE
 	case windows.WM_IME_ENDCOMPOSITION:
+		w.imeComposing = false
 		if !w.imeCommitted {
 			// 组合被取消或中断（如 Shift 切换中英文模式且 IME 未发送
 			// 清除消息）：通知 IME 关闭组合窗口，并清除编辑缓冲中残留
@@ -740,6 +764,8 @@ loop:
 // 清除编辑缓冲中残留的组合文本。用于组合态被外部中断（如 Shift 切换
 // 中英文模式）时清理候选窗/组合窗残留。
 func (w *window) cancelIMEComposition() {
+	w.imeComposing = false
+	w.imeCommitted = false
 	// 无论组合区是否仍活跃，都显式要求 IME 取消组合串并关闭候选窗：
 	// 部分 IME 在组合会话被中断后不会自行收起候选窗。
 	if imc := windows.ImmGetContext(w.hwnd); imc != 0 {
@@ -759,12 +785,20 @@ func (w *window) cancelIMEComposition() {
 }
 
 func (w *window) EditorStateChanged(old, new editorState) {
+	selectionMoved := old.Selection.Range != new.Selection.Range || old.Snippet != new.Snippet
+	if selectionMoved && !w.imeComposing && new.compose.Start != -1 {
+		// 上层挪动了光标，而组合会话已经结束、组合串却仍留在缓冲里：仅发
+		// CPS_CANCEL 收不回它，拼音会沉淀成正文。这里回滚组合区。
+		// 组合仍在进行时不走这条路，避免把正常的逐字组合打断。
+		w.cancelIMEComposition()
+		return
+	}
 	imc := windows.ImmGetContext(w.hwnd)
 	if imc == 0 {
 		return
 	}
 	defer windows.ImmReleaseContext(w.hwnd, imc)
-	if old.Selection.Range != new.Selection.Range || old.Snippet != new.Snippet {
+	if selectionMoved {
 		windows.ImmNotifyIME(imc, windows.NI_COMPOSITIONSTR, windows.CPS_CANCEL, 0)
 	}
 }
@@ -882,47 +916,49 @@ func (w *window) readClipboard() error {
 func (w *window) Configure(options []Option) {
 	dpi := windows.GetSystemDPI()
 	metric := configForDPI(dpi)
+	previous := w.config
 	previousMode := w.config.Mode
 	w.config.apply(metric, options)
-	windows.SetWindowText(w.hwnd, w.config.Title)
+	requested := w.config
+	if previous.Title != requested.Title {
+		windows.SetWindowText(w.hwnd, requested.Title)
+	}
 	windowLogf("configure.request hwnd=%#x previous=%s requested=%s configured=%t rect=%s", w.hwnd, previousMode, w.config.Mode, w.configured, formatWindowRect(windows.GetWindowRect(w.hwnd)))
+
+	if command := windowModeCommand(previous, requested, w.shown); command != 0 {
+		// WM_SIZE will publish the actual mode. In particular, restoring a
+		// minimized maximized window must preserve Windows' restore-to-max flag.
+		w.config.Mode = previous.Mode
+		windows.SendMessage(w.hwnd, windows.WM_SYSCOMMAND, command, 0)
+		w.update()
+		w.Invalidate()
+		windowLogf("configure.native hwnd=%#x command=%#x mode=%s rect=%s", w.hwnd, command, w.config.Mode, formatWindowRect(windows.GetWindowRect(w.hwnd)))
+		return
+	}
 
 	style := windows.GetWindowLong(w.hwnd, windows.GWL_STYLE)
 	oldStyle := style
 	var showMode int32
 	var x, y, width, height int32
 	swpStyle := uintptr(windows.SWP_NOZORDER)
-	winStyle := uintptr(windows.WS_OVERLAPPEDWINDOW)
-	customStyle := uintptr(windows.WS_OVERLAPPED | windows.WS_SYSMENU | windows.WS_THICKFRAME | windows.WS_MINIMIZEBOX | windows.WS_MAXIMIZEBOX)
-	style &^= winStyle
+	style &^= windowStyle(Windowed)
+	style |= windowStyle(requested.Mode)
 	switch w.config.Mode {
 	case Minimized:
-		if w.config.Decorated {
-			style |= winStyle
-		} else {
-			style |= customStyle
-		}
 		swpStyle |= windows.SWP_NOMOVE | windows.SWP_NOSIZE
 		showMode = windows.SW_MINIMIZE
 
 	case Maximized:
-		if w.config.Decorated {
-			style |= winStyle
-		} else {
-			style |= customStyle
-		}
 		swpStyle |= windows.SWP_NOMOVE | windows.SWP_NOSIZE
 		showMode = windows.SW_SHOWMAXIMIZED
 
 	case Windowed:
-		if w.config.Decorated {
-			style |= winStyle
-		} else {
-			style |= customStyle
-		}
 		showMode = windows.SW_SHOWNORMAL
 		if previousMode == Maximized || previousMode == Minimized {
 			showMode = windows.SW_RESTORE
+			if previous.Size == requested.Size {
+				swpStyle |= windows.SWP_NOMOVE | windows.SWP_NOSIZE
+			}
 		}
 		// Get target for client area size.
 		width = int32(w.config.Size.X)
@@ -955,10 +991,12 @@ func (w *window) Configure(options []Option) {
 		height = mi.Monitor.Bottom - mi.Monitor.Top
 		showMode = windows.SW_SHOWMAXIMIZED
 	}
-	if style != oldStyle {
+	if style != oldStyle || previous.Decorated != requested.Decorated || !w.configured {
 		swpStyle |= windows.SWP_FRAMECHANGED
 	}
-	windows.SetWindowLong(w.hwnd, windows.GWL_STYLE, style)
+	if style != oldStyle {
+		windows.SetWindowLong(w.hwnd, windows.GWL_STYLE, style)
+	}
 	windows.SetWindowPos(w.hwnd, 0, x, y, width, height, swpStyle)
 	if !w.shown {
 		// Keep the native window hidden until the first GPU frame has been

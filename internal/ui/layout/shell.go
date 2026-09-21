@@ -13,7 +13,6 @@ import (
 
 	"gioui.org/font"
 	gio "gioui.org/layout"
-	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -65,7 +64,8 @@ var moduleMetas = [...]moduleMeta{
 	{label: "设置配置", title: "全局连接与凭据配置中心", icon: icons.IconNavSettings, status: "配置中心 | 凭据存储状态: 本地加密已生效 (AES-GCM)"},
 }
 
-// Shell 是应用主窗口骨架：标题栏 + 64px 导航栏 + 模块工作区 + 底部状态栏。
+// Shell 是应用主窗口骨架：40dp 标题栏 + 52dp 导航栏 + 模块工作区 + 24dp 状态栏。
+// 所有尺寸引用 theme 的 Desktop Compact 令牌（见 internal/ui/theme/size.go）。
 type Shell struct {
 	Active ModuleID
 
@@ -258,49 +258,18 @@ func (s *Shell) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	)
 }
 
-// vCenterLeft 清除子项的高度约束后，按原始 bounds 将内容垂直居中；
-// 水平方向不做任何偏移，保持左对齐。
-func vCenterLeft(gtx gio.Context, w gio.Widget) gio.Dimensions {
-	bounds := gtx.Constraints.Min
-	childGtx := gtx
-	childGtx.Constraints.Min.Y = 0
-
-	macro := op.Record(gtx.Ops)
-	dims := w(childGtx)
-	call := macro.Stop()
-
-	offY := (bounds.Y - dims.Size.Y) / 2
-	if offY < 0 {
-		offY = 0
-	}
-	if offY != 0 {
-		defer op.Offset(image.Pt(0, offY)).Push(gtx.Ops).Pop()
-	}
-	call.Add(gtx.Ops)
-
-	width := bounds.X
-	if dims.Size.X > width {
-		width = dims.Size.X
-	}
-	height := bounds.Y
-	if dims.Size.Y > height {
-		height = dims.Size.Y
-	}
-	return gio.Dimensions{Size: image.Pt(width, height), Baseline: dims.Baseline}
-}
-
-// ---------- 顶部标题栏 (36px) ----------
+// ---------- 顶部标题栏 (40dp) ----------
 
 func (s *Shell) layoutTitleBar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	gtx.Constraints.Min.Y = gtx.Dp(36)
+	gtx.Constraints.Min.Y = gtx.Dp(theme.TitleBarHeight)
 	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
-	return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+	dims := components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 				// 仅左侧标题区参与系统窗口拖动，避免与右侧窗口按钮冲突。
 				return s.deco.LayoutMove(gtx, func(gtx gio.Context) gio.Dimensions {
-					// 水平保持左对齐，仅在 36dp 高度内做真正的垂直居中。
-					return vCenterLeft(gtx, func(gtx gio.Context) gio.Dimensions {
+					// 水平保持左对齐，仅在标题栏高度内做真正的垂直居中。
+					return components.VCenterLeft(gtx, func(gtx gio.Context) gio.Dimensions {
 						return s.layoutTitle(gtx, th)
 					})
 				})
@@ -308,6 +277,8 @@ func (s *Shell) layoutTitleBar(gtx gio.Context, th *theme.Theme) gio.Dimensions 
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutWindowControls(gtx, th) }),
 		)
 	})
+	components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(0, dims.Size.Y-1, dims.Size.X, dims.Size.Y))
+	return dims
 }
 
 func (s *Shell) layoutTitle(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -363,7 +334,7 @@ func (s *Shell) layoutWindowButton(gtx gio.Context, th *theme.Theme, btn *widget
 		}
 	}
 	return btn.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-		width, height := gtx.Dp(44), gtx.Dp(36)
+		width, height := gtx.Dp(44), gtx.Dp(theme.TitleBarHeight)
 		gtx.Constraints.Min = image.Pt(width, height)
 		gtx.Constraints.Max = gtx.Constraints.Min
 
@@ -430,7 +401,7 @@ func drawWindowControlIcon(gtx gio.Context, kind string, col color.NRGBA) gio.Di
 	return icons.Draw(gtx, icon, col, unit.Dp(16))
 }
 
-// ---------- 主体：64px 导航栏 + 工作区 ----------
+// ---------- 主体：52dp 导航栏 + 工作区 ----------
 
 func (s *Shell) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
@@ -440,127 +411,129 @@ func (s *Shell) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 }
 
 func (s *Shell) layoutNavRail(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	gtx.Constraints.Min.X = gtx.Dp(64)
+	gtx.Constraints.Min.X = gtx.Dp(theme.NavRailWidth)
 	gtx.Constraints.Max.X = gtx.Constraints.Min.X
-	return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
-		return gio.Flex{Axis: gio.Vertical, Spacing: gio.SpaceBetween}.Layout(gtx,
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return gio.Inset{Top: unit.Dp(12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-					return gio.Flex{Axis: gio.Vertical, Alignment: gio.Middle}.Layout(gtx,
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleHome) }),
-						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleMSSQL) }),
-						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleOracle) }),
-						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleQuery) }),
-						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleAPI) }),
-						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleSSH) }),
-						gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavItem(gtx, th, ModuleFormat) }),
-					)
-				})
-			}),
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return gio.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-					return s.layoutNavItem(gtx, th, ModuleSettings)
-				})
-			}),
-		)
+	dims := components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Top: unit.Dp(theme.Pad8), Bottom: unit.Dp(theme.Pad8)}.Layout(gtx,
+			func(gtx gio.Context) gio.Dimensions {
+				return gio.Flex{Axis: gio.Vertical, Spacing: gio.SpaceBetween}.Layout(gtx,
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						return s.layoutNavGroup(gtx, th, ModuleHome, ModuleMSSQL, ModuleOracle,
+							ModuleQuery, ModuleAPI, ModuleSSH, ModuleFormat)
+					}),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						return s.layoutNavGroup(gtx, th, ModuleSettings)
+					}),
+				)
+			})
 	})
+	components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(dims.Size.X-1, 0, dims.Size.X, dims.Size.Y))
+	return dims
 }
 
+// layoutNavGroup 纵向排列一组导航项，项间距 6dp（原型 space-y-1.5）。
+func (s *Shell) layoutNavGroup(gtx gio.Context, th *theme.Theme, ids ...ModuleID) gio.Dimensions {
+	children := make([]gio.FlexChild, 0, len(ids)*2)
+	for i, id := range ids {
+		moduleID := id
+		children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return s.layoutNavItem(gtx, th, moduleID)
+		}))
+		if i != len(ids)-1 {
+			children = append(children, gio.Rigid(gio.Spacer{Height: unit.Dp(6)}.Layout))
+		}
+	}
+	return gio.Flex{Axis: gio.Vertical, Alignment: gio.Middle}.Layout(gtx, children...)
+}
+
+// layoutNavItem 单个导航项：40x40 图标+文字方块，激活项带品牌底色与 30% 品牌描边。
 func (s *Shell) layoutNavItem(gtx gio.Context, th *theme.Theme, id ModuleID) gio.Dimensions {
 	meta := moduleMetas[id]
 	btn := &s.navClicks[id]
 	return btn.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-		// 每个导航项固定 64dp 宽；gio.Center 负责整组居中，避免文字左偏。
-		gtx.Constraints.Min.X = gtx.Dp(64)
-		gtx.Constraints.Max.X = gtx.Constraints.Min.X
-		return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return gio.Flex{Axis: gio.Vertical, Alignment: gio.Middle}.Layout(gtx,
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return s.layoutNavPill(gtx, th, id, meta) }),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					lbl := material.Body1(th.Theme, meta.label)
-					lbl.TextSize = unit.Sp(10.5)
-					lbl.MaxLines = 1
-					if s.Active == id {
-						lbl.Color = theme.ColorOnSurface
-					} else {
-						lbl.Color = theme.ColorOnSurfaceVariant
-					}
-					return lbl.Layout(gtx)
-				}),
-			)
-		})
+		size := gtx.Dp(theme.NavItemSize)
+		gtx.Constraints.Min = image.Pt(size, size)
+		gtx.Constraints.Max = gtx.Constraints.Min
+
+		active := s.Active == id
+		fg := theme.ColorOutline
+		switch {
+		case active:
+			fg = theme.ColorOnPrimaryContainer
+		case btn.Hovered():
+			fg = theme.ColorOnSurface
+		}
+
+		content := func(gtx gio.Context) gio.Dimensions {
+			return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return gio.Flex{Axis: gio.Vertical, Alignment: gio.Middle}.Layout(gtx,
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						return icons.Draw(gtx, meta.icon, fg, unit.Dp(theme.NavIconSize))
+					}),
+					gio.Rigid(gio.Spacer{Height: unit.Dp(2)}.Layout),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						lbl := material.Body1(th.Theme, meta.label)
+						lbl.TextSize = theme.FontNavLabel
+						lbl.MaxLines = 1
+						lbl.Color = fg
+						return lbl.Layout(gtx)
+					}),
+				)
+			})
+		}
+
+		radius := gtx.Dp(theme.RadiusSm)
+		switch {
+		case active:
+			return components.RoundedBordered(gtx, theme.ColorPrimarySubtle, theme.ColorPrimaryBorder, radius, content)
+		case btn.Hovered():
+			return components.RoundedBackground(gtx, theme.ColorSurfaceContainer, radius, content)
+		default:
+			return content(gtx)
+		}
 	})
-}
-
-func (s *Shell) layoutNavPill(gtx gio.Context, th *theme.Theme, id ModuleID, meta moduleMeta) gio.Dimensions {
-	width, height := gtx.Dp(48), gtx.Dp(28)
-	gtx.Constraints.Min = image.Pt(width, height)
-	gtx.Constraints.Max = gtx.Constraints.Min
-
-	draw := func(gtx gio.Context) gio.Dimensions {
-		return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			if s.Active == id {
-				return icons.Draw(gtx, meta.icon, theme.ColorOnPrimaryContainer, unit.Dp(18))
-			}
-			return icons.Draw(gtx, meta.icon, theme.ColorOnSurfaceVariant, unit.Dp(18))
-		})
-	}
-
-	if s.Active == id {
-		// 与原型 .nav-item.active .nav-pill 一致：仅图标 pill 带背景。
-		return components.RoundedBackground(gtx, theme.ColorPrimaryContainer, gtx.Dp(14), draw)
-	}
-	return draw(gtx)
 }
 
 func (s *Shell) layoutWorkspace(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return gio.Inset{Top: unit.Dp(12), Right: unit.Dp(16), Bottom: unit.Dp(10), Left: unit.Dp(16)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-		return s.layoutActiveModule(gtx, th)
-	})
+	return s.layoutActiveModule(gtx, th)
 }
 
 func (s *Shell) layoutActiveModule(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return s.views[s.Active].Layout(gtx, th)
 }
 
-// ---------- 底部状态栏 (26px) ----------
+// ---------- 底部状态栏 (24dp) ----------
 
 func (s *Shell) layoutStatusBar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	gtx.Constraints.Min.Y = gtx.Dp(26)
+	gtx.Constraints.Min.Y = gtx.Dp(theme.StatusBarHeight)
 	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
-	return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
-		return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return gio.Inset{Left: unit.Dp(14), Right: unit.Dp(14)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+	dims := components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+		// components.VCenterLeft 保留整条 24dp 高度（gio.Center 会把背景压到文字高度），
+		// 同时把文字垂直居中。
+		return components.VCenterLeft(gtx, func(gtx gio.Context) gio.Dimensions {
+			return gio.Inset{Left: unit.Dp(theme.Pad12), Right: unit.Dp(theme.Pad12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 				return s.layoutStatusBarRow(gtx, th)
 			})
 		})
 	})
+	components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(0, 0, dims.Size.X, 1))
+	return dims
 }
 
-// layoutStatusBarRow 布局状态栏内容行。左侧状态占满剩余宽度：外层 gio.Center
-// 会清空 Min.X，而 Flex 的 SpaceBetween 依赖 mainMin 计算间距（恒为 0），
-// 两个 Rigid 子项会粘在中间，因此用 layoutBarRow 的 Flexed(1) 结构把右侧
-// 运行信息推到最右。
+// layoutStatusBarRow 布局状态栏内容行：左侧状态占满剩余宽度，右侧运行信息贴右边缘。
 func (s *Shell) layoutStatusBarRow(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return layoutBarRow(gtx,
 		func(gtx gio.Context) gio.Dimensions {
 			lbl := material.Body1(th.Theme, s.activeStatusText())
-			lbl.Color = theme.ColorOutline
-			lbl.TextSize = unit.Sp(11)
+			lbl.Color = theme.ColorOnSurfaceVariant
+			lbl.TextSize = theme.FontLabel
 			lbl.MaxLines = 1
 			return lbl.Layout(gtx)
 		},
 		func(gtx gio.Context) gio.Dimensions {
 			lbl := material.Body1(th.Theme, s.runtimeInfoText(gtx.Now))
 			lbl.Color = theme.ColorOutline
-			lbl.TextSize = unit.Sp(11)
+			lbl.TextSize = theme.FontLabel
 			lbl.MaxLines = 1
 			return lbl.Layout(gtx)
 		},

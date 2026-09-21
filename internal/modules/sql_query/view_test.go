@@ -397,6 +397,9 @@ func TestSchemaRightClickKeepsTargetAndBodyCoordinates(t *testing.T) {
 		r.Frame(gtx.Ops)
 	}
 
+	// 先让资产同步落定：此后 profile 列表未变，syncProfiles 不再重建对象树。
+	v.syncProfiles()
+
 	// Replace the initial profile tree with enough rows to exercise a non-zero
 	// List.First/Offset position, while keeping the target inside the viewport.
 	leaves := make([]*SchemaNode, 24)
@@ -413,7 +416,6 @@ func TestSchemaRightClickKeepsTargetAndBodyCoordinates(t *testing.T) {
 	db := &SchemaNode{Name: "DB", Kind: SchemaFolder, NodeType: "database", Loaded: true, Expanded: true, Children: []*SchemaNode{category}}
 	conn := &SchemaNode{Name: "测试连接", Kind: SchemaFolder, NodeType: "connection", Connection: "测试连接", Loaded: true, Expanded: true, Children: []*SchemaNode{db}}
 	v.schemaRoot = &SchemaNode{Name: "连接", Kind: SchemaFolder, Loaded: true, Expanded: true, Children: []*SchemaNode{conn}}
-	v.lastProfileName = "测试连接"
 	v.schemaList.Position.First = 8
 	v.schemaList.Position.Offset = 3
 	frame()
@@ -533,7 +535,7 @@ func TestSchemaTreeDoubleClickExpandsCategory(t *testing.T) {
 	frame()
 
 	// 合成对象树：连接 → 数据库 → 「表」分类（已加载、未展开、带两个表）。
-	// 在首帧之后播种，并锁定当前 profile，避免后续帧的 syncProfiles 覆盖。
+	// 在首帧之后播种：资产列表没变，后续帧的 syncProfiles 不会再重建对象树。
 	table := &SchemaNode{Name: "dbo.orders", Kind: SchemaTable, NodeType: "table"}
 	category := &SchemaNode{Name: "表", Kind: SchemaFolder, Loaded: true, Expanded: false,
 		NodeType: "tables", Children: []*SchemaNode{table}}
@@ -542,7 +544,6 @@ func TestSchemaTreeDoubleClickExpandsCategory(t *testing.T) {
 	conn := &SchemaNode{Name: "生产-ERP主库", Kind: SchemaFolder, Loaded: true, Expanded: true,
 		NodeType: "connection", Connection: "生产-ERP主库", Children: []*SchemaNode{dbNode}}
 	v.schemaRoot = &SchemaNode{Name: "连接", Kind: SchemaFolder, Loaded: true, Expanded: true, Children: []*SchemaNode{conn}}
-	v.lastProfileName = v.currentProfileName()
 	categoryPath := "root/生产-ERP主库/ERP/表"
 
 	click := func(x, y int, t0 time.Duration) {
@@ -746,9 +747,8 @@ func TestSchemaTreeDoubleClickStartsLoad(t *testing.T) {
 
 	th := theme.New()
 	v := NewView()
-	// 预置 lastProfileName，避免 syncProfiles 首帧用新连接树覆盖下面
-	// 的合成树（无 profile 变更时对象树应保持原样）。
-	v.lastProfileName = "生产-ERP主库"
+	// 先让资产同步落定：此后 profile 列表未变，syncProfiles 不再重建下面播种的对象树。
+	v.syncProfiles()
 
 	category := &SchemaNode{Name: "表", Kind: SchemaFolder, Loaded: false, Expanded: false,
 		NodeType: "tables", Connection: "生产-ERP主库"}
@@ -1008,5 +1008,124 @@ func TestLineNumberBaselineUsesTopBaselineAndScrollOffset(t *testing.T) {
 	}
 	if got := lineNumberBaseline(8, 13, 3, 19, 19); got != 40 {
 		t.Fatalf("scrolled third line baseline = %d, want 40", got)
+	}
+}
+
+// schemaChild 按名字取子节点，找不到返回 nil。
+func schemaChild(node *SchemaNode, name string) *SchemaNode {
+	if node == nil {
+		return nil
+	}
+	for _, c := range node.Children {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+// TestObjectTreeSurvivesNewPageOnOtherProfile 复现「展开 A、展开 B，选中 B 的库点
+// 新建查询后所有连接收起」：为另一个资产的库建页会改变「当前资产」，而对象浏览器列的
+// 是全部资产、与当前选中哪个无关，重建只会丢掉展开状态并关掉已打开的连接。
+func TestObjectTreeSurvivesNewPageOnOtherProfile(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	closeLoggersForTest(t)
+	const nameA, nameB = "报表-OracleA", "账务-OracleB"
+	config.SetProfiles([]config.ConnectionProfile{
+		{ID: "a", Name: nameA, Type: config.ProfileOracle, User: "u", Service: "SAA"},
+		{ID: "b", Name: nameB, Type: config.ProfileOracle, User: "u", Service: "SBB"},
+	})
+	t.Cleanup(func() { config.SetProfiles(nil) })
+
+	v := NewView()
+	th := theme.New()
+	var r input.Router
+	gtx := gio.Context{
+		Ops:    new(op.Ops),
+		Source: r.Source(),
+		Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+	}
+	frame := func() {
+		gtx.Reset()
+		gtx.Constraints = gio.Exact(image.Pt(1180, 760))
+		v.Layout(gtx, th)
+		r.Frame(gtx.Ops)
+	}
+	frame() // 让资产同步先落定，之后列表未变，播种的树不会被首帧重建顶掉
+
+	// 两个连接都展开到「库 → 表分类」，模拟用户已经点开看过。
+	seedBranch := func(connName, dbName string) *SchemaNode {
+		tables := &SchemaNode{Name: "表", Kind: SchemaFolder, NodeType: "tables", Loaded: true, Expanded: true,
+			Children: []*SchemaNode{{Name: "T1", Kind: SchemaTable, NodeType: "table", Connection: connName, Database: dbName}}}
+		db := &SchemaNode{Name: dbName, Kind: SchemaFolder, NodeType: "database", Loaded: true, Expanded: true,
+			Connection: connName, Children: []*SchemaNode{tables}}
+		return &SchemaNode{Name: connName, Kind: SchemaFolder, NodeType: "connection", Connection: connName,
+			Loaded: true, Expanded: true, Children: []*SchemaNode{db}}
+	}
+	v.schemaRoot = &SchemaNode{Name: "连接", Kind: SchemaFolder, Loaded: true, Expanded: true,
+		Children: []*SchemaNode{seedBranch(nameA, "DWA"), seedBranch(nameB, "BIZ")}}
+	v.selectedTreePath = "root/" + nameB + "/BIZ/表"
+	v.activeScope = activeScope{Connection: nameB, Database: "BIZ"}
+
+	v.addPage() // 点击「新建」
+	frame()
+	frame()
+
+	connB := schemaChild(v.schemaRoot, nameB)
+	if connB == nil || !connB.Expanded {
+		t.Fatalf("为 %s 新建页签后连接节点被重建/收起：root=%+v", nameB, v.schemaRoot)
+	}
+	dbB := schemaChild(connB, "BIZ")
+	if dbB == nil || !dbB.Expanded {
+		t.Fatalf("库节点展开状态丢失：%+v", connB)
+	}
+	if page := v.currentPage(); page.Connection != nameB || page.Database != "BIZ" {
+		t.Fatalf("新页签绑定 = %q/%q, want %s/BIZ", page.Connection, page.Database, nameB)
+	}
+}
+
+// TestNewPageHandsFocusToEditor 新建与切换页签后键盘焦点要落在该页的 SQL 编辑器上，
+// 否则回车、F5、Ctrl+Space 都得用户再点一次编辑器才生效。
+func TestNewPageHandsFocusToEditor(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	closeLoggersForTest(t)
+
+	v := NewView()
+	th := theme.New()
+	var r input.Router
+	gtx := gio.Context{
+		Ops:    new(op.Ops),
+		Source: r.Source(),
+		Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+	}
+	frame := func() {
+		gtx.Reset()
+		gtx.Constraints = gio.Exact(image.Pt(1180, 760))
+		v.Layout(gtx, th)
+		r.Frame(gtx.Ops)
+	}
+
+	v.addPage()
+	frame()
+	frame()
+
+	page := v.currentPage()
+	if page == nil {
+		t.Fatal("新建后没有页签")
+	}
+	if !r.Source().Focused(&page.Editor) {
+		t.Fatal("新建页签后键盘焦点不在该页编辑器上")
+	}
+
+	// 切到另一个页签同样要把焦点带过去：否则点已有页签后回车/F5 仍落在旧编辑器上。
+	first := v.pages[0]
+	v.addPage()
+	frame()
+	frame()
+	v.switchPage(first.ID)
+	frame()
+	frame()
+	if !r.Source().Focused(&first.Editor) {
+		t.Fatal("切换到已有页签后键盘焦点不在该页编辑器上")
 	}
 }

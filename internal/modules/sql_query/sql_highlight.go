@@ -43,14 +43,29 @@ type hlToken struct {
 	class      hlClass
 }
 
-// 字形配色（深色编辑器表面 #0D0C11 上调校，与开发文档色系一致）。
+// 字形配色：Dark Ops 色系（无泛紫），深浅两套分别在编辑器表面 #08090D / #FFFFFF
+// 上调校，全部字色对各自背景的文字对比度 ≥ 4.5:1。
+type hlPalette struct {
+	keyword, str, comment, number, table, fn color.NRGBA
+}
+
 var (
-	hlColorKeyword = color.NRGBA{R: 0xD0, G: 0xBC, B: 0xFF, A: 0xFF} // 关键字：淡紫
-	hlColorString  = color.NRGBA{R: 0xA6, G: 0xE3, B: 0xA1, A: 0xFF} // 字符串：柔绿
-	hlColorComment = color.NRGBA{R: 0x7D, G: 0x78, B: 0x86, A: 0xFF} // 注释：弱灰紫
-	hlColorNumber  = color.NRGBA{R: 0xFA, G: 0xB3, B: 0x87, A: 0xFF} // 数字：暖橙
-	hlColorTable   = color.NRGBA{R: 0x89, G: 0xB4, B: 0xFA, A: 0xFF} // 表名：冰蓝
-	hlColorFunc    = color.NRGBA{R: 0xF9, G: 0xE2, B: 0xAF, A: 0xFF} // 函数：淡金黄
+	hlPaletteDark = hlPalette{
+		keyword: color.NRGBA{R: 0x60, G: 0xA5, B: 0xFA, A: 0xFF}, // blue-400 关键字
+		str:     color.NRGBA{R: 0x6E, G: 0xE7, B: 0xB7, A: 0xFF}, // emerald-300 字符串
+		comment: color.NRGBA{R: 0x64, G: 0x74, B: 0x8B, A: 0xFF}, // slate-500 注释
+		number:  color.NRGBA{R: 0xFD, G: 0xBA, B: 0x74, A: 0xFF}, // orange-300 数字
+		table:   color.NRGBA{R: 0x22, G: 0xD3, B: 0xEE, A: 0xFF}, // cyan-400 表名/视图
+		fn:      color.NRGBA{R: 0xFA, G: 0xCC, B: 0x15, A: 0xFF}, // yellow-400 函数
+	}
+	hlPaletteLight = hlPalette{
+		keyword: color.NRGBA{R: 0x1D, G: 0x4E, B: 0xD8, A: 0xFF}, // blue-700
+		str:     color.NRGBA{R: 0x04, G: 0x78, B: 0x57, A: 0xFF}, // emerald-700
+		comment: color.NRGBA{R: 0x64, G: 0x74, B: 0x8B, A: 0xFF}, // slate-500
+		number:  color.NRGBA{R: 0xB4, G: 0x53, B: 0x09, A: 0xFF}, // amber-700
+		table:   color.NRGBA{R: 0x0E, G: 0x74, B: 0x90, A: 0xFF}, // cyan-700
+		fn:      color.NRGBA{R: 0xA1, G: 0x62, B: 0x07, A: 0xFF}, // yellow-700
+	}
 )
 
 var hlKeywords = map[string]bool{
@@ -252,19 +267,23 @@ func buildDisplayRuns(text string, toks []hlToken, tables map[string]struct{}) [
 }
 
 func hlRunColor(class hlClass, th *theme.Theme) color.NRGBA {
+	palette := hlPaletteDark
+	if !theme.IsDark() {
+		palette = hlPaletteLight
+	}
 	switch class {
 	case hlKeyword:
-		return hlColorKeyword
+		return palette.keyword
 	case hlString:
-		return hlColorString
+		return palette.str
 	case hlComment:
-		return hlColorComment
+		return palette.comment
 	case hlNumber:
-		return hlColorNumber
+		return palette.number
 	case hlTable:
-		return hlColorTable
+		return palette.table
 	case hlFunc:
-		return hlColorFunc
+		return palette.fn
 	default:
 		return theme.ColorOnSurface
 	}

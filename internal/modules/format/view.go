@@ -19,11 +19,6 @@ import (
 	"db_ops_studio/internal/ui/theme"
 )
 
-const (
-	editTextSize  = unit.Sp(13)
-	editLinePitch = unit.Sp(20)
-)
-
 // View 是格式化模块视图。
 type View struct {
 	editor widget.Editor
@@ -153,70 +148,68 @@ func (v *View) copyFormatted(gtx gio.Context) {
 	}
 }
 
-// Layout 渲染格式化界面。
+// Layout 渲染格式化界面：通栏工具条 + 面板标题条 + 铺满的编辑区，
+// 与原型 view-format 一致——扁平色带，不套卡片。
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Top: unit.Dp(4), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutToolbar(gtx, th) }),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutStatus(gtx, th) }),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
-				gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutEditor(gtx, th) }),
-			)
-		})
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutToolbar(gtx, th) }),
+			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutEditor(gtx, th) }),
+		)
 	})
 }
 
 func (v *View) layoutToolbar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+	return components.Band(gtx, theme.ToolbarHeight, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+		return v.layoutToolbarContent(gtx, th)
+	})
+}
+
+func (v *View) layoutToolbarContent(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return components.IconText(gtx, th,
+				icons.IconCode, unit.Dp(15), theme.ColorPrimary,
+				"格式化", unit.Sp(13.5), theme.ColorOnSurface,
+				unit.Dp(8),
+			)
+		}),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(16)}.Layout),
+		// 平铺格式选择：无下拉浮层，点击即选中，不存在「点其他处不收回」。
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					return components.IconText(gtx, th,
-						icons.IconCode, unit.Dp(15), theme.ColorPrimary,
-						"格式化", unit.Sp(13.5), theme.ColorOnSurface,
-						unit.Dp(8),
-					)
+					return v.layoutKindChip(gtx, th, 0)
 				}),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(16)}.Layout),
-				// 平铺格式选择：无下拉浮层，点击即选中，不存在「点其他处不收回」。
+				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							return v.layoutKindChip(gtx, th, 0)
-						}),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							return v.layoutKindChip(gtx, th, 1)
-						}),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							return v.layoutKindChip(gtx, th, 2)
-						}),
-						gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							return v.layoutKindChip(gtx, th, 3)
-						}),
-					)
+					return v.layoutKindChip(gtx, th, 1)
 				}),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.formatBtn.Layout(gtx, th) }),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.copyBtn.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.clearBtn.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(14)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					lbl := material.Body1(th.Theme, "粘贴 SQL / JSON / XML 文本，选格式后一键美化")
-					lbl.Color = theme.ColorOutline
-					lbl.TextSize = unit.Sp(10.5)
-					lbl.MaxLines = 1
-					return lbl.Layout(gtx)
+					return v.layoutKindChip(gtx, th, 2)
+				}),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					return v.layoutKindChip(gtx, th, 3)
 				}),
 			)
-		})
-	})
+		}),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.formatBtn.Layout(gtx, th) }),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.copyBtn.Layout(gtx, th) }),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.clearBtn.Layout(gtx, th) }),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(14)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Body1(th.Theme, "粘贴 SQL / JSON / XML 文本，选格式后一键美化")
+			lbl.Color = theme.ColorOutline
+			lbl.TextSize = unit.Sp(10.5)
+			lbl.MaxLines = 1
+			return lbl.Layout(gtx)
+		}),
+	)
 }
 
 // layoutKindChip 渲染单个格式选项 Chip，选中态高亮。
@@ -229,33 +222,61 @@ func (v *View) layoutKindChip(gtx gio.Context, th *theme.Theme, idx int) gio.Dim
 	return chip.Layout(gtx, th)
 }
 
-func (v *View) layoutStatus(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	if v.status == "" {
-		return gio.Dimensions{}
+// layoutPaneHeader 是原型面板的 h-8 小标题条：左侧标题，右侧状态或字符计数。
+func (v *View) layoutPaneHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	right := fmt.Sprintf("%d 字符", len([]rune(v.editor.Text())))
+	col := theme.ColorOnSurfaceVariant
+	if v.status != "" {
+		right = v.status
+		if v.statusErr {
+			col = theme.ColorError
+		} else {
+			col = theme.ColorSuccess
+		}
 	}
-	col := theme.ColorOutline
-	if v.statusErr {
-		col = theme.ColorError
-	}
-	lbl := material.Body1(th.Theme, v.status)
-	lbl.Color = col
-	lbl.TextSize = unit.Sp(11)
-	return lbl.Layout(gtx)
+	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Body1(th.Theme, "格式化文本")
+			lbl.Color = theme.ColorOnSurfaceVariant
+			lbl.TextSize = theme.FontSmall
+			lbl.MaxLines = 1
+			return lbl.Layout(gtx)
+		}),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Body1(th.Theme, right)
+			lbl.Color = col
+			lbl.TextSize = theme.FontSmall
+			lbl.MaxLines = 1
+			return lbl.Layout(gtx)
+		}),
+	)
 }
 
 func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return components.Card(gtx, theme.ColorEditorSurface, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Top: unit.Dp(10), Bottom: unit.Dp(10), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			v.editor.WrapPolicy = theme.CurrentEditorWrapPolicy()
-			v.editor.HorizontalScroll = !theme.CurrentEditorWordWrap()
-			ed := material.Editor(th.Theme, &v.editor, "")
-			ed.Font = theme.CurrentEditorFont()
-			ed.TextSize = theme.CurrentEditorTextSize()
-			ed.LineHeight = theme.CurrentEditorLineHeight()
-			ed.LineHeightScale = 1
-			ed.Color = theme.ColorOnSurface
-			ed.CaretColor = theme.ColorPrimary
-			return ed.Layout(gtx)
-		})
-	})
+	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return components.Band(gtx, theme.PaneTabHeight, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+				return v.layoutPaneHeader(gtx, th)
+			})
+		}),
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+			return components.Background(gtx, theme.ColorEditorSurface, func(gtx gio.Context) gio.Dimensions {
+				return gio.Inset{
+					Top: theme.Pad12, Bottom: theme.Pad12, Left: theme.Pad12, Right: theme.Pad12,
+				}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					v.editor.WrapPolicy = theme.CurrentEditorWrapPolicy()
+					v.editor.HorizontalScroll = !theme.CurrentEditorWordWrap()
+					ed := material.Editor(th.Theme, &v.editor, "")
+					ed.Font = theme.CurrentEditorFont()
+					ed.TextSize = theme.CurrentEditorTextSize()
+					ed.LineHeight = theme.CurrentEditorLineHeight()
+					ed.LineHeightScale = 1
+					ed.Color = theme.ColorOnSurface
+					ed.CaretColor = theme.ColorPrimary
+					ed.HintColor = theme.ColorOutline
+					return ed.Layout(gtx)
+				})
+			})
+		}),
+	)
 }

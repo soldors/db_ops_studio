@@ -35,8 +35,11 @@ func NewIconButton(icon, hint string) *IconButton {
 func (b *IconButton) Clicked() *widget.Clickable { return &b.click }
 
 func (b *IconButton) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	if !b.Disabled && b.click.Clicked(gtx) && b.OnClick != nil {
-		b.OnClick()
+	if !b.Disabled && b.click.Clicked(gtx) {
+		releaseClickFocus(gtx)
+		if b.OnClick != nil {
+			b.OnClick()
+		}
 	}
 	if !b.Disabled {
 		pointer.CursorPointer.Add(gtx.Ops)
@@ -44,7 +47,7 @@ func (b *IconButton) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return gio.Stack{}.Layout(gtx,
 		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
 			return b.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-				size := gtx.Dp(30)
+				size := gtx.Dp(theme.IconButtonSize)
 				if b.Ghost {
 					size = gtx.Dp(26)
 				}

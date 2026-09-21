@@ -61,9 +61,41 @@ func TestToggleFavoritePreservesGlobalSettings(t *testing.T) {
 	}
 }
 
+// TestLoadAppSettingsMigratesLegacySkin 校验皮肤代次迁移：旧版（MD3 泛紫）
+// 的外观偏好被重置到 Dark Ops 基线，但字体、目录、收藏等非外观偏好保留。
+func TestLoadAppSettingsMigratesLegacySkin(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APPDATA", dir)
+	if err := os.MkdirAll(filepath.Join(dir, AppDirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, AppDirName, AppSettingsFileName)
+	legacy := `{"theme":"light","accent":"purple","density":"spacious","ui_scale":1.1,"editor_font":"JetBrains Mono","favorites":["a"],"ssh_download_path":"D:\\tmp"}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := LoadAppSettings()
+	if s.Theme != ThemeDark || s.Accent != AccentBlue || s.Density != DensityCompact {
+		t.Fatalf("旧皮肤偏好未迁移: theme=%q accent=%q density=%q", s.Theme, s.Accent, s.Density)
+	}
+	if s.UIScale != 1.1 || s.EditorFont != "JetBrains Mono" || len(s.Favorites) != 1 || s.SSHDownloadPath != `D:\tmp` {
+		t.Fatalf("迁移误伤了非外观偏好: %+v", s)
+	}
+
+	// 保存一次后代次落盘，之后的显式选择必须被尊重。
+	s.Theme = ThemeLight
+	if err := SaveAppSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadAppSettings(); got.Theme != ThemeLight {
+		t.Fatalf("迁移后保存的浅色偏好被覆盖: %+v", got)
+	}
+}
+
 func TestAppSettingsWithDefaults(t *testing.T) {
 	s := AppSettings{}.WithDefaults()
-	if s.Theme != ThemeDark || s.Accent != AccentPurple || s.UIScale != 1 || s.Density != DensityComfortable || s.EditorFont != EditorFontConsolas || s.EditorFontSize != DefaultEditorFontSize || s.EditorAutoIndent == nil || !*s.EditorAutoIndent || s.EffectiveSSHDownloadPath() == "" || s.SSHTerminalFont != DefaultSSHTerminalFont || s.SSHTerminalFontSize != DefaultSSHTerminalFontSize || s.SSHTerminalBackground != SSHTerminalBackgroundFollow {
+	if s.Theme != ThemeDark || s.Accent != AccentBlue || s.UIScale != 1 || s.Density != DensityComfortable || s.EditorFont != EditorFontConsolas || s.EditorFontSize != DefaultEditorFontSize || s.EditorAutoIndent == nil || !*s.EditorAutoIndent || s.EffectiveSSHDownloadPath() == "" || s.SSHTerminalFont != DefaultSSHTerminalFont || s.SSHTerminalFontSize != DefaultSSHTerminalFontSize || s.SSHTerminalBackground != SSHTerminalBackgroundFollow {
 		t.Fatalf("WithDefaults = %+v", s)
 	}
 }

@@ -30,26 +30,38 @@ func NewChip(label, icon string) *Chip {
 }
 
 func (c *Chip) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	if c.Closeable && c.closeClick.Clicked(gtx) && c.OnClose != nil {
-		c.OnClose()
-		return gio.Dimensions{}
+	if c.Closeable && c.closeClick.Clicked(gtx) {
+		releaseClickFocus(gtx)
+		if c.OnClose != nil {
+			c.OnClose()
+			return gio.Dimensions{}
+		}
 	}
-	if c.click.Clicked(gtx) && c.OnClick != nil {
-		c.OnClick()
+	if c.click.Clicked(gtx) {
+		releaseClickFocus(gtx)
+		if c.OnClick != nil {
+			c.OnClick()
+		}
 	}
 
-	bg := theme.ColorSurfaceContainerLow
+	bg := color.NRGBA{}
 	fg := theme.ColorOnSurfaceVariant
+	border := theme.ColorOutlineVariant
 	if c.Selected {
-		bg = theme.ColorSecondaryContainer
-		fg = theme.ColorOnSecondaryContainer
+		// 原型品牌描边胶囊：bg-blue-600/20 + border-blue-500/30 + text-blue-400。
+		bg = theme.ColorPrimarySubtle
+		fg = theme.ColorOnPrimaryContainer
+		border = theme.ColorPrimaryBorder
+	}
+	if c.click.Hovered() && bg.A == 0 {
+		bg = theme.ColorHoverControl
 	}
 
 	return c.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-		gtx.Constraints.Min.Y = gtx.Dp(26)
+		gtx.Constraints.Min.Y = gtx.Dp(theme.ButtonHeightMini)
 		gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
 
-		return RoundedBackground(gtx, bg, gtx.Dp(6), func(gtx gio.Context) gio.Dimensions {
+		content := func(gtx gio.Context) gio.Dimensions {
 			return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 				left, right := unit.Dp(10), unit.Dp(10)
 				if c.Closeable {
@@ -61,10 +73,10 @@ func (c *Chip) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 							if c.Icon == "" {
 								lbl := material.Body1(th.Theme, c.Label)
 								lbl.Color = fg
-								lbl.TextSize = unit.Sp(11)
+								lbl.TextSize = theme.FontSmall
 								return lbl.Layout(gtx)
 							}
-							return IconText(gtx, th, c.Icon, unit.Dp(13), fg, c.Label, unit.Sp(11), fg, unit.Dp(6))
+							return IconText(gtx, th, c.Icon, unit.Dp(13), fg, c.Label, theme.FontSmall, fg, unit.Dp(6))
 						}),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 							if !c.Closeable {
@@ -83,14 +95,15 @@ func (c *Chip) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 					)
 				})
 			})
-		})
+		}
+		return RoundedBordered(gtx, bg, border, gtx.Dp(theme.RadiusSm), content)
 	})
 }
 
 // ChipForeground 返回 Chip 当前配色，供外部绘制关闭按钮时保持一致。
 func (c *Chip) ChipForeground() color.NRGBA {
 	if c.Selected {
-		return theme.ColorOnSecondaryContainer
+		return theme.ColorOnPrimaryContainer
 	}
 	return theme.ColorOnSurfaceVariant
 }
