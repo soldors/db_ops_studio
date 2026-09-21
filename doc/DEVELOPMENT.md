@@ -265,7 +265,7 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
 | Card / RoundedBackground / RoundedBordered | `components/background.go` | 圆角容器与描边 |
 | HeatCell / Heat / DurationHeat | `components/heat_cell.go` | 数值 + 行内热力条 |
 | Button | `components/button.go` | Filled / Tonal / Outlined / Ghost，28dp，带 Lucide 图标 |
-| SelectBox | `components/select_box.go` | 图标 + 名称 + 下拉箭头，覆盖层菜单点击外部关闭 |
+| SelectBox | `components/select_box.go` | 图标 + 名称 + 下拉箭头，覆盖层菜单点击外部关闭，键盘导航见 3.10.1 |
 | Chip | `components/chip.go` | 过滤条件 / Tab / 快捷命令 |
 | Badge | `components/badge.go` | Success / Warning / Error / Info 徽章 |
 | DataGrid | `components/datagrid.go`、`datagrid_sort.go` | 虚拟滚动表格，固定/弹性/自适应列宽、行点击、横向滚动、表头拖动列宽、表头点击排序、分页、单元格/整行复制 |
@@ -273,6 +273,28 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
 | IconButton | `components/icon_button.go` | 紧凑图标按钮、悬停背景与帧末 Tooltip |
 | IconText | `components/icon_text.go` | 基于文字 baseline 的图标+文本对齐 |
 | Modal | `components/modal.go` | 遮罩 + 居中卡片 |
+
+### 3.10.1 SelectBox 下拉的键盘导航与高亮跟随
+
+- **`active`（看哪一行）与 `Selected`（值）分开**：方向键/Home/End 只移动高亮，回车/小键盘回车/空格
+  才走 `choose()` 落定并触发 `OnChange`，Esc 原样收起。扫过一列连接名不能把每个都连一遍。
+  主键盘回车在 Windows 上报 `key.NameReturn`、小键盘与合成键报 `key.NameEnter`，两者都要收。
+- **展开即高亮当前值**，`Close()` 把 `active` 复位为 -1；`Active()` 只在展开时回报行号。
+- **行的等高 token 是 `theme.DropdownRowHeight`（32dp）**，`layout.List` 用它算可视行数；
+  高亮行落到窗外才滚进可视区（`revealRange`），已经在窗内时不改 `Position`，否则每按一次方向键
+  整列都会跳一下。
+- **弹层高度按窗口收口，而不是「往下放不下就往上翻」**：Gio 的 `layout.Context` 只有父级压下来的
+  约束（工具栏那一行会把 `Max.Y` 压成行高），组件拿不到自己相对窗口的位置，所以通用意义上的
+  边界翻转无从判断。`Shell.Layout` 因此把根上下文的窗口尺寸每帧写进 `theme.Viewport`，
+  弹层按「整窗高 − 状态栏」收口，够不到的部分交给列表内部滚动 + 方向键到底。
+- **高亮跟随鼠标只能借行自己的命中区**：`widget.Clickable` 的内容是 `op.Record` 录制后回放的，
+  而 `input.Router.collect` 在宏边界（`ops.TypeLoad`）会把命中链的起点重置回根区域，
+  所以在弹层外面（宏之前）登记的 pass-through tag 不是行的祖先——实测行内的 Move/Press
+  一律到不了它。做法是取 `optionClicks[i].Hovered()` 的**上升沿**（`wasHovered` 记电平）：
+  移入某行才改高亮，鼠标停驻不产事件，于是键盘把高亮移走后不会被抢回；`Close()` 需清空
+  电平，收起时行的命中区消失、再也收不到 `Leave`，不清就会卡在最后一行、下次展开追不上鼠标。
+  展开后补一帧 `op.InvalidateCmd`：行的命中区到本次布局才登记，光标下那一行要等下一次
+  `Router.Frame` 才产 `Enter`，不补这一帧高亮就慢一拍。
 
 ### 3.11 图标系统
 
@@ -670,7 +692,7 @@ go run ./cmd/themecheck                      # UI 像素回归闸门，见 6.7
 ```
 
 当前结果（2026-09-22，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发
-+ DataGrid 列排序与分页）：
++ DataGrid 列排序与分页 + SelectBox 下拉键盘导航）：
 `go1.20` 下 `gofmt -l` 无输出；
 `go test ./internal/... -count=1`
 全部 `ok`（config / api_client / home / mssql_profiler / oracle_profiler / settings / sql_query /
@@ -681,6 +703,10 @@ ssh_terminal / textformat / components / layout / theme）；amd64 与 386 的 `
 与「任一模块激活时 8 个导航项均可命中」，是交互层缺陷（命中区遮挡）的唯一自动闸门。
 `internal/ui/components/select_box_focus_test.go` 同样走真实路由器，回归「展开下拉框必须从编辑器手里
 接管键盘焦点」，是输入法残留（B 项修复）的闸门。
+`internal/ui/components/select_box_nav_test.go`（9 条，含 1 条纯函数表驱动）锁住 3.10.1 的语义：方向键只动
+高亮不动值（`OnChange` 计数为 0）、`Return`/`Enter`/`Space` 三档都能提交、端点不循环且 Home/End 直跳、
+Esc 保值并交还焦点、展开高亮当前值、**鼠标移入改高亮而停驻不抢回键盘的高亮**、行点击仍落定数据下标、
+视口已知时收口滚动而视口未知（离屏夹具）时保持不限。夹具 `router_harness_test.go` 新增 `pressKey`。
 `internal/ui/components/button_key_activation_test.go` 回归「鼠标点过一次动作控件后，回车不得再触发它」
 （Chip/Button 各一条），并反向锁住「焦点经 `FocusCmd` 落到控件时回车仍要触发」，防止修复顺手废掉键盘激活；
 SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点落在该页编辑器上」。
@@ -731,7 +757,10 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 - API 脚本测试、OAuth 浏览器授权、WebSocket、GraphQL、gRPC、Postman Collection 暂未实现。
 - SelectBox 已支持点击展开的覆盖层下拉菜单，点击外部区域时自动关闭；展开期间接管键盘焦点（避免输入法把字写回上一个编辑器）。
   真实中文输入法下的组合/候选行为已于 2026-09-21 实机验收通过（含游离字符残留与下拉框吞字两类），A/B/C 三项修复关闭。
-  仍待完善：下拉的键盘导航和边界定位。
+  下拉的键盘导航（方向键/Home/End/回车/空格/Esc）、鼠标移入跟随与按视口收口的行内滚动已于 2026-09-22 实现（见 3.10.1）。
+  **仍未做**：贴近窗口下沿时把菜单翻到主框上方——Gio 不给组件绝对窗口坐标，只能像 3.10.1 那样按整窗高度收口，
+  真要翻转得在 vendored `app` 层把窗口原点透出，属于改第三方分支，暂不列入换肤阶段。实机手感（连点、拖出菜单边界、
+  高 DPI 缩放下的行高）仍待验收。
 - 动作控件被鼠标点击后是「放弃」键盘焦点而不是「还给原持有者」（回车重复触发页签的问题已实机验收关闭，
   这里是修好之后剩下的次优行为）：点过执行/停止/导出等按钮后焦点无处可去，
   F5 与 Ctrl+Space 要再点一次编辑器才生效（「新建页签」「切换页签」两条路径已由 `pendingEditorFocus` 直接聚焦编辑器）。
@@ -772,6 +801,9 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 - 14 张 `cmd/themecheck` 截图与原型逐分区人工比对（尤其结果区 24dp 状态带、执行条 40dp、对象树 `border-r`）。
 - `skinVersion` 从 1 升到 2 的真实迁移：用基线跑过的 `%APPDATA%\DBOpsStudio2026\app_settings.json` 启动副本，确认只重置主题/强调色/密度，字体、下载目录、收藏不动。
 - 回并基线前确认两份产物不同时写 `history.db`（见第〇节）。
+- SelectBox 下拉的实机手感（2026-09-22 新增，见 3.10.1）：展开后连续按方向键到端点、回车/空格提交、
+  Esc 收起后输入法是否仍写不回编辑器；鼠标从主框移入菜单行时高亮是否跟上、在行内按方向键后是否被鼠标抢回；
+  125%/150% DPI 下 32dp 行高与「整窗高 − 状态栏」收口是否仍然合适。
 
 ---
 
@@ -874,6 +906,7 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-21 | **【基线】** 按决策把四个交互缺陷回补发布基线 `db_ops_studio`（只挑缺陷相关改动，Phase 6 换肤文件一律不带）：输入法 A/B/C（vendored `app/os_windows.go` 与基线版本仅差 IME 逻辑，整文件对齐；`select_box.go` 只取接管焦点的三处，保留基线 30dp 行高；删除 Shift 兜底与 `hasNonASCII`）、回车重复触发（`releaseClickFocus` + `TextField` 归还焦点 + `pendingEditorFocus` 含新建/切换两条路径）、对象树展开被重置（`syncProfiles` 改按资产列表指纹）、`DataGrid` 命中区裁剪（基线不复现，属预防性修复）。闸门随之移植：`router_harness_test.go`/`select_box_focus_test.go`/`button_key_activation_test.go`/`shell_nav_test.go`（基线版改为实测标定导航命中点，不绑死几何）+ sql_query 两条；逐条还原修复验证过确实失败。基线 gofmt/test/vet(amd64+386) 全绿，产物重建为 x64 `30,956,544` / x86 `23,419,392` 字节。基线另有既有问题：`cmd/themecheck` 亮色 6 项断言在回补前即 FAIL（已记入基线 §10.3）；基线改动尚未提交，等另行授权 |
 | 09-21 | **【副本】** 实现 §10.2 中「确实没实现」的第一项——API 请求收藏的加密持久化（此前只有会话内最近 50 条）。新增 `internal/config/secretstore.go`（`SaveEncryptedJSON`/`LoadEncryptedJSON`，主密钥 + AES-256-GCM + 0600，与 `ProfileStore` 同一条链路；文件缺失返回 `(false, nil)`，以区分「没有数据」与「数据损坏」）与 `internal/modules/api_client/favorites.go`（`SavedRequest`、同名原位覆盖、200 条上限淘汰最早、回填/删除）。工具栏在 URL 与「发送」之间加星标（`components.IconButton` 新增 `Active` 字段承载开关态着色），抽屉改为上下两栏（上：加密收藏，下：会话历史），窄窗口下抽屉限高 260dp，以免两条 `Flexed` 列表把请求/响应面板挤成 0 高。收藏读取失败时冻结写入，避免用空列表覆盖旧数据。闸门：`secretstore_test.go` 4 条（往返、密文不含明文关键字、缺失不算错误、篡改必报错）+ `favorites_test.go` 5 条（同名覆盖与淘汰、下标回落、重启后从密文回填 Method/URL/环境/Params/Headers/Body/BodyMode/Auth、磁盘上不得出现 Token、空 URL 拒收且不建文件）；另用临时 headless 离屏截图核对宽/窄两种抽屉布局后删除夹具。gofmt、`go test ./internal/... ./cmd/studio`、vet(amd64+386)、`themecheck` 26 项全绿，产物重建 |
 | 09-22 | **【副本】** 实现 §10.2 里的 DataGrid 列排序与分页，新增 `internal/ui/components/datagrid_sort.go`。核心约束是**不打乱调用方的 `Rows`**：四个用到底表下标的地方（`OnRowClick`、`selectedRow`、CSV/XLSX 导出、mssql 的 `rowToEvent`）都按「自己那份切片的下标」写逻辑，因此排序与分页只体现为一张「视图行号 → `Rows` 下标」置换表，视图行号 = 页起始偏移 + 页内行号，`dataIndex` 负责换算，越界返回 -1。`Column` 新增 `Sortable`，表头同列三态循环「升 → 降 → 取消」，排序列的标题与箭头改 `ColorPrimary`（其余表头保持 `ColorOutline`），窄列里箭头由 `Flex{Flexed(1, 标题), Rigid(箭头)}` 保住、被截断的是标题。比较规则「空串恒最后 → 数值 → 忽略大小写文本」，`parseCellNumber` 认千分位与单位后缀（`1,240`/`312 ms`/`99.9%`）但把含 `:` 或单位里仍有数字的串（`15:04:05`/`2026-09-21`/`1.2.3`）判回文本，避免时间日期被当数值截断；置换重建由「行数 + 排序列首尾单元格」的 FNV 指纹把关，跟踪表每帧追加/裁剪行的代价是几次拼接而非整表排序，`sort.SliceStable` 保证同值行不抖动。表头点击区与列宽拖动带**几何错开**而非 `pointer.PassOp` 透传：vendored `gesture.Click.Update` 在 Release 时只校验仍在命中区、不校验位移，透传会让每次拖宽都顺带翻一次排序，故点击区左右各内缩 `headerResizeSlop 6px`（与 `boundaryAt` 同值）把列边界独占给拖动带；该不变量已写进 3.9。分页由 `PageSize > 0` 开启，未跨页时分页条零高度，28dp 底带左侧「上一页/下一页」`Chip`、右侧 `第 2/3 页 · 第 11–20 行 · 共 25 行`，行号变少导致页号越界由 `pageOffset` 自动回落。接线：mssql 10 列、oracle 7 列、设置中心名称/类型/目标地址 3 列、SQL 结果集全部列开放排序（跟踪表按「耗时降序找最慢几条」的用法给全列），结果集 `resultPageSize = 200`，`applyResult` 显式 `SetSort(-1, true)` + `SetPage(0)` 以免新表沿用旧排序列或停在旧页。列筛选未做（原型无此控件）。闸门：`datagrid_sort_test.go` 11 条（数值解析表驱动、混排次序、置换不改 `Rows`、三态循环、流式追加重排、分页切片与钳制、排序+分页的视图→数据映射、单页不画分页条、真实 `input.Router` 注入的「拖 A 到 160 不触发排序 + 三次点击走完三态 + 4 个边界坐标点击不排序」、排序降序+第 2 页时行点击回报 `[14 13]`、分页条 `Chip` 逐 x 扫描可点）；`cmd/themecheck` 断言 26→30（`pager-line`/`pager-bg`/`pager-sum` 右对齐 ≤12px/`sort-ink` 排序列主色笔画且未排序时不得出现）并新增 `grid-sort.png`。`sort-ink` 不能按 `#3B82F6`±2 精确比对——10sp 表头字形抗锯齿后最饱和的采样点只到 `#326fd4`，改为蓝通道主导判据（`B>R+50 && B>G+30`，Outline 灰 `#475569` 及其向背景的淡出 B−R≤34 都进不来），且与未排序截图成对断言，恒真/恒假谓词都会失败。gofmt、`go test ./internal/... ./cmd/studio`、vet(amd64+386)、`themecheck` 30 项全绿，产物重建 |
+| 09-22 | **【副本】** 实现 §10.2 遗留的 SelectBox 下拉键盘导航与边界定位，改写 `internal/ui/components/select_box.go`（新增 `theme.DropdownRowHeight` 32dp 与 `theme.Viewport`）。① **`active`（看哪一行）与 `Selected`（值）拆开**：一次 `gtx.Event(filters...)` 排空 8 个 `key.Filter`（Down/Up 移高亮、Home/End 跳首末、`NameReturn`/`NameEnter`/`NameSpace` 提交、Esc 原样收起），只有提交走 `choose()` 才触发 `OnChange`——方向键扫过一列连接名不能把每个都连一遍；Windows 主键盘回车上报 `NameReturn`、小键盘与合成键上报 `NameEnter`，两者必须都收。展开时 `active` 预置为当前值，`Close()` 复位 -1。② **边界定位做不到真正的翻转**：`layout.Context` 只有父级压下来的约束（工具栏那一行把 `Max.Y` 压成行高），组件无从知道自己离窗口底多远，翻转需要在 vendored `app` 层透出窗口原点，属改第三方分支、不在换肤阶段做。改为 `Shell.Layout` 每帧把根上下文（全仓库唯一拿到窗口像素的地方）写进 `th.Viewport`，弹层按「整窗高 − `StatusBarHeight`」收口，`Viewport` 零值（离屏夹具）按「不限」处理，够不到的部分交给 `gio.List` 行内滚动 + 方向键到底。`revealRange` 只在高亮真落到窗外时改 `Position.First`，否则每按一次方向键都会把该行钉到列表顶、整列抖动。③ **鼠标跟随踩到 Gio 的命中链断点**：最初在弹层外（`op.Record`/`op.Defer` 之前）用 `pointer.PassOp` 挂一块全区域收 `pointer.Move`，实测行内的 Move/Press 一律到不了；在 vendored `pointerQueue.hitTest` 里临时打印整棵命中树（area/bounds/tag/nodePass/next）后看清根因——`Router.collect` 遇到宏边界（`ops.TypeLoad`）会 `resetState()` 把命中链头重置回根区域（变换另由 `setTrans` 恢复），宏外登记的 tag 不是宏内行的祖先，`hitTest` 遇到第一个不透明命中区后只沿祖先链走、永远走不到链外兄弟。改为**复用行自己的 `Clickable`**：读 `Hovered()` 的**上升沿**（`wasHovered` 记电平）而不是电平，鼠标停驻不产事件，键盘移走高亮后不会被抢回；`Close()` 必须清空电平（收起后行的命中区消失、再也收不到 `Leave`，不清就卡在最后一行、下次展开追不上鼠标）；`Hovered()` 由 `Clicked()` 循环顺带刷新，故跟随判定要放在各行 `Layout` 之前才能同帧画出来；展开后补一帧 `op.InvalidateCmd`（行的命中区本次布局才登记，`Enter` 要等下一次 `Router.Frame` 才产）。附带好处是不再需要按坐标算行号，与 `List` 的 `Position.First/Offset` 无关。副作用记录：点在弹层行上的按下因同一条断链不会触发外层 pass-through 的 dismiss，正好符合「点列表内部不该收起菜单」。④ 闸门新增 `select_box_nav_test.go` 9 条 + 夹具 `pressKey`；`TestSelectBoxPopupScrollsToRevealActiveRow` 不断言精确 `Position.First`（`layout.List` 会在自己的 `Layout` 里改写它做末端对齐，实测期望 6 实得 5），改断「`First <= 11 < First+Count` 且 `Count < 12`」并配「视口未知时 12 行全铺、不滚动」的负对照。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物 |
 | 09-22 | **【基线】** 授权后提交上一行挂着的基线改动，并修掉基线既有的 `cmd/themecheck` 亮色 FAIL。① 提交分两笔：`d4474d6`（四个交互缺陷 + 5 个新闸门测试 + vendored `os_windows.go`/`windows.go` 对齐，含把未跟踪的 `window_mode_windows.go`/`_test.go` 一并纳入跟踪——对齐后的 `os_windows.go` 引用 `windowStyle`/`windowModeCommand`，不带这两个文件则基线树编译不过）、`5b57320`（themecheck）。② 亮色 FAIL 的根因有两条，都不在交付产物里：`renderShell` 在 `applayout.NewShell()` **之前**调 `theme.SetMode(mode)`，而 `NewShell` 会构造 `settings.NewView()`，后者在 `applyRuntimeSettings()` 里按 `%APPDATA%\DBOpsStudio2026\app_settings.json` 的持久化偏好重设模式，于是「与本机偏好相反」的那一整轮渲染成另一套色板、五项一起 FAIL，**FAIL 落在深色还是亮色随跑工具的机器而变**（副本 `render(...)` 每轮布局前重设模式，所以副本从不复现）；`card` 采样点 (200,300) 量的其实是 `ColorSurfaceContainerLow` 面板底色，基线首页只有「快速开始」列表行的 `RoundedBackground` 用 `ColorSurfaceContainer`，故该点在两种模式下都必然差一档。改为 `NewShell` 之后 `SetMode` + 采样点 (500,340)，深浅各 5 项共 **10/10 PASS**（此前 6 FAIL 全部消除，那 6 项＝反向模式的 5 项加正向模式的 `card`）。改动只在 `cmd/themecheck`，基线两份产物哈希不变、未重建。③ 提交拓扑：`main` 退回 `origin/main`（`d1ba8e3`）以保持发布线与已交付产物一致，5 个提交放到新分支 `fix/ui-interaction-backport`，**全部未推送**；`.gitignore` 的构建缓存块由逐个列举改为 `.gocache*/`（`.gocache-quality/` 正是这样漏出来的），并忽略 `doc/fluent2.html`/`doc/vscode.html`（视觉稿只跟副本）。副本第〇节的回并流程同步改为「落基线新分支，不直接合 `main`」。 |
 
 ---

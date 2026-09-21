@@ -18,7 +18,8 @@ import (
 
 // SelectBox 对应原型中的 Iconized Select Box：
 // [ 前缀矢量图标 + 实例名称 + 下拉三角箭头 ]。
-// 点击主区域展开下拉列表，点击列表项完成选择并收起。
+// 点击主区域展开下拉列表，点击列表项完成选择并收起；展开期间方向键/Home/End
+// 移动高亮行，回车或空格落定，Esc 原样收起。
 type SelectBox struct {
 	click     widget.Clickable
 	Options   []string
@@ -29,10 +30,25 @@ type SelectBox struct {
 	OnChange  func(index int)
 	// OnOpen is called after the popup is opened. Owners can use it to close
 	// sibling selectors so only one menu remains active at a time.
-	OnOpen       func()
-	open         bool
+	OnOpen func()
+	open   bool
+	// active 是下拉中高亮的行下标，-1 表示未展开。它只决定“看哪一行”，
+	// Selected 才决定值：方向键扫过一整列不应该逐个触发 OnChange。
+	active       int
 	optionClicks []widget.Clickable
-	dismissTag   int
+	// wasHovered 与 optionClicks 一一对应，记住上一行的悬停电平，于是高亮只认
+	// “指针移入某行”的上升沿。直接用电平（Hovered()）会被鼠标停驻钉死：鼠标停在
+	// 第 3 行时按方向键移走高亮，下一帧 Hovered() 又把它拽回去，像是方向键失灵。
+	wasHovered []bool
+	// extraFrame 要求展开后补一帧：行的命中区到这次布局才登记，光标下那一行得等
+	// 下一次 input.Router.Frame 才产 Enter，不补这一帧高亮就追不上鼠标。
+	extraFrame bool
+	// optionList 只在选项多过可视高度时滚动；行高固定，可视行数是整数除法。
+	optionList gio.List
+	// reveal 要求下一帧把高亮行滚进可视区（展开、按键、鼠标移入都会置位）。
+	reveal bool
+
+	dismissTag int
 	// focusTag 在下拉展开期间持有键盘焦点。不接管的话焦点会留在上一个编辑器
 	// 里，输入法也仍是中文模式，用户点着下拉框敲的字（含 IME 组合串和候选
 	// 提交）会全部落回那个编辑器，表现为「下拉框里打字，字跑到 SQL 文档里」。
@@ -41,7 +57,7 @@ type SelectBox struct {
 }
 
 func NewSelectBox(options []string, icon string) *SelectBox {
-	return &SelectBox{Options: options, Icon: icon}
+	return &SelectBox{Options: options, Icon: icon, active: -1}
 }
 
 func (s *SelectBox) Current() string {
@@ -56,38 +72,54 @@ func (s *SelectBox) Current() string {
 
 // Close closes the option popup. The owning view can call it when another
 // control receives focus or a pointer press occurs outside this SelectBox.
-func (s *SelectBox) Close() { s.open = false }
+func (s *SelectBox) Close() {
+	s.open = false
+	s.active = -1
+	// 收起后行的命中区就没了，Hovered() 再也收不到 Leave，电平会卡在最后一行。
+	// 不重置的话，下次展开时即使光标正压在某一行上也不会有上升沿，高亮追不上鼠标。
+	for i := range s.wasHovered {
+		s.wasHovered[i] = false
+	}
+}
 
 // Open reports whether the option popup is currently visible.
 func (s *SelectBox) Open() bool { return s.open }
 
+// Active reports the highlighted option row, or -1 while the popup is closed.
+func (s *SelectBox) Active() int {
+	if !s.open {
+		return -1
+	}
+	return s.active
+}
+
 func (s *SelectBox) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	s.ensureRows(len(s.Options))
 	if s.open {
-		for {
-			e, ok := gtx.Event(pointer.Filter{Target: &s.dismissTag, Kinds: pointer.Press})
-			if !ok {
-				break
-			}
-			if _, ok := e.(pointer.Event); ok {
-				s.open = false
-			}
-		}
+		s.processDismiss(gtx)
 	}
 	// 先处理下拉项点击，再处理主区域点击，避免同帧状态不一致。
-	s.ensureOptionClicks(len(s.Options))
+	// Clicked() 顺带排空了各行的 Enter/Leave，所以下面读 Hovered() 才是本帧的真值。
 	for i := range s.Options {
 		if s.optionClicks[i].Clicked(gtx) {
-			s.Selected = i
-			s.open = false
-			if s.OnChange != nil {
-				s.OnChange(i)
-			}
+			s.choose(i)
 		}
 	}
 	if s.click.Clicked(gtx) && len(s.Options) > 0 {
-		s.open = !s.open
-		if s.open && s.OnOpen != nil {
-			s.OnOpen()
+		if s.open {
+			s.Close()
+		} else {
+			s.openPopup()
+		}
+	}
+
+	if s.open {
+		s.processKeys(gtx)
+		// 指针移入某行 = 高亮那一行。必须在 Stack 绘制之前算完，否则本帧画出来的
+		// 还是上一行。
+		if s.trackHover() || s.extraFrame {
+			s.extraFrame = false
+			gtx.Execute(op.InvalidateCmd{})
 		}
 	}
 
@@ -114,6 +146,121 @@ func (s *SelectBox) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			return s.layoutDropdownOverlay(gtx, th, mainDims.Size.Y, mainDims.Size.X)
 		}),
 	)
+}
+
+func (s *SelectBox) processDismiss(gtx gio.Context) {
+	for {
+		e, ok := gtx.Event(pointer.Filter{Target: &s.dismissTag, Kinds: pointer.Press})
+		if !ok {
+			return
+		}
+		if _, ok := e.(pointer.Event); ok {
+			s.Close()
+			return
+		}
+	}
+}
+
+func (s *SelectBox) openPopup() {
+	s.open = true
+	s.active = s.Selected
+	if s.active < 0 || s.active >= len(s.Options) {
+		s.active = 0
+	}
+	s.reveal = true
+	s.extraFrame = true
+	if s.OnOpen != nil {
+		s.OnOpen()
+	}
+}
+
+// choose 是唯一的落定路径：鼠标点选项与回车/空格高亮行走同一条。
+func (s *SelectBox) choose(i int) {
+	s.Selected = i
+	s.Close()
+	if s.OnChange != nil {
+		s.OnChange(i)
+	}
+}
+
+func (s *SelectBox) commitActive() {
+	if s.active < 0 || s.active >= len(s.Options) {
+		s.Close()
+		return
+	}
+	s.choose(s.active)
+}
+
+func (s *SelectBox) setActive(i int) {
+	if len(s.Options) == 0 {
+		return
+	}
+	if i < 0 {
+		i = 0
+	}
+	if i > len(s.Options)-1 {
+		i = len(s.Options) - 1
+	}
+	if s.active == i {
+		return
+	}
+	s.active = i
+	s.reveal = true
+}
+
+// selectBoxKeys 是下拉展开时接管的按键。主键盘回车在 Windows 上上报
+// key.NameReturn、小键盘/合成键上报 key.NameEnter，两者都要收。
+var selectBoxKeys = []key.Name{
+	key.NameDownArrow, key.NameUpArrow, key.NameHome, key.NameEnd,
+	key.NameEnter, key.NameReturn, key.NameSpace, key.NameEscape,
+}
+
+func (s *SelectBox) processKeys(gtx gio.Context) {
+	filters := make([]event.Filter, 0, len(selectBoxKeys))
+	for _, name := range selectBoxKeys {
+		filters = append(filters, key.Filter{Focus: &s.focusTag, Name: name})
+	}
+	for {
+		e, ok := gtx.Event(filters...)
+		if !ok {
+			return
+		}
+		ke, ok := e.(key.Event)
+		if !ok || ke.State != key.Press {
+			continue
+		}
+		switch ke.Name {
+		case key.NameDownArrow:
+			s.setActive(s.active + 1)
+		case key.NameUpArrow:
+			s.setActive(s.active - 1)
+		case key.NameHome:
+			s.setActive(0)
+		case key.NameEnd:
+			s.setActive(len(s.Options) - 1)
+		case key.NameEnter, key.NameReturn, key.NameSpace:
+			s.commitActive()
+		case key.NameEscape:
+			s.Close()
+		}
+	}
+}
+
+// trackHover 把指针移入某行的瞬间认成高亮变化，返回本帧是否需要重绘。
+// 行的命中区由该行的 Clickable 自己登记，这里只读它的悬停电平并挑上升沿——
+// 不在弹层上另起一块命中区：录制宏（op.Record/CallOp）会把指针收集器的节点链
+// 重置回根区域，宏外登记的 tag 不是行的祖先，实测行内的任何指针事件都到不了它。
+func (s *SelectBox) trackHover() bool {
+	changed := false
+	for i := range s.Options {
+		hovered := s.optionClicks[i].Hovered()
+		if hovered && !s.wasHovered[i] {
+			s.setActive(i)
+			changed = true
+		}
+		s.wasHovered[i] = hovered
+	}
+	return changed
 }
 
 func (s *SelectBox) layoutMain(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -171,13 +318,32 @@ func (s *SelectBox) layoutDropdown(gtx gio.Context, th *theme.Theme) gio.Dimensi
 		gtx.Constraints.Min.X = gtx.Dp(s.Width)
 		gtx.Constraints.Max.X = gtx.Constraints.Min.X
 	}
+	pad := gtx.Dp(theme.Pad4)
+	rowH := gtx.Dp(theme.DropdownRowHeight)
+	height := len(s.Options)*rowH + 2*pad
+	if limit := s.popupLimit(gtx, th); limit > 0 && height > limit {
+		height = limit
+	}
+	if min := 2*pad + rowH; height < min {
+		height = min
+	}
+	s.optionList.Axis = gio.Vertical
+	if s.reveal {
+		s.revealActive(gtx, height-2*pad)
+		s.reveal = false
+	}
+	gtx.Constraints.Min.Y = height
+	gtx.Constraints.Max.Y = height
+
 	return Card(gtx, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 				return gio.Spacer{Height: unit.Dp(4)}.Layout(gtx)
 			}),
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return gio.Flex{Axis: gio.Vertical}.Layout(gtx, s.optionChildren(th)...)
+			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+				return s.optionList.Layout(gtx, len(s.Options), func(gtx gio.Context, i int) gio.Dimensions {
+					return s.layoutOption(gtx, th, i)
+				})
 			}),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 				return gio.Spacer{Height: unit.Dp(4)}.Layout(gtx)
@@ -186,12 +352,106 @@ func (s *SelectBox) layoutDropdown(gtx gio.Context, th *theme.Theme) gio.Dimensi
 	})
 }
 
+// popupLimit 返回下拉层可用的最大高度（像素），0 表示不限。
+// 覆盖层拿不到自己相对窗口的位置——Gio 的 layout.Context 只有父级压下来的
+// 约束，而工具栏那一行会把 Max.Y 压成行高，量不出离窗口底还剩多少——所以这里
+// 只能按整窗高度收口：保证列表不会比窗口还高，够不到的部分交给内部滚动，
+// 方向键与滚轮都能到底。th.Viewport 未写（离屏夹具）时保持旧的不限行为。
+func (s *SelectBox) popupLimit(gtx gio.Context, th *theme.Theme) int {
+	if th == nil || th.Viewport.Y <= 0 {
+		return 0
+	}
+	limit := th.Viewport.Y - gtx.Dp(theme.StatusBarHeight)
+	if limit <= 0 {
+		return 0
+	}
+	return limit
+}
+
+// revealActive 把高亮行滚进可视区。只在高亮确实落在窗外时改 Position，
+// 否则连续按方向键会把每一行依次钉到列表顶部，看起来像在整列抖动。
+func (s *SelectBox) revealActive(gtx gio.Context, viewH int) {
+	rowH := gtx.Dp(theme.DropdownRowHeight)
+	if rowH <= 0 || s.active < 0 {
+		return
+	}
+	visible := viewH / rowH
+	if visible < 1 {
+		visible = 1
+	}
+	pos := s.optionList.Position
+	pos.First = revealRange(s.active, pos.First, visible)
+	pos.Offset = 0
+	pos.BeforeEnd = true
+	s.optionList.Position = pos
+}
+
+// revealRange 返回让第 active 行完整落入可视区的首行下标。
+func revealRange(active, first, visible int) int {
+	if active < 0 {
+		return first
+	}
+	if active < first {
+		return active
+	}
+	if active >= first+visible {
+		return active - visible + 1
+	}
+	return first
+}
+
+// layoutOption 绘制一行选项。行高固定，鼠标命中区与 pointer.Enter 命中区
+// 共用同一块矩形。
+func (s *SelectBox) layoutOption(gtx gio.Context, th *theme.Theme, idx int) gio.Dimensions {
+	rowH := gtx.Dp(theme.DropdownRowHeight)
+	gtx.Constraints.Min.Y = rowH
+	gtx.Constraints.Max.Y = rowH
+	// 强制选项行占满整个下拉框宽度，背景不再随文本长度变化。
+	if gtx.Constraints.Max.X > 0 {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	}
+
+	selected := idx == s.Selected
+	hovered := idx == s.active
+	bg := theme.ColorSurfaceContainerLow
+	fg := theme.ColorOnSurfaceVariant
+	if selected {
+		bg = theme.ColorPrimaryContainer
+		fg = theme.ColorOnPrimaryContainer
+	} else if hovered {
+		bg = theme.ColorSurfaceContainerHighest
+		fg = theme.ColorOnSurface
+	}
+
+	dims := s.optionClicks[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		return Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
+			return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					lbl := material.Body1(th.Theme, s.Options[idx])
+					lbl.Color = fg
+					lbl.TextSize = unit.Sp(11.5)
+					lbl.MaxLines = 1
+					return lbl.Layout(gtx)
+				})
+			})
+		})
+	})
+
+	// 高亮行的左侧品牌条与 DataGrid 的选中条同一token。
+	if hovered {
+		FillRect(gtx, theme.ColorPrimary, image.Rect(0, 0, gtx.Dp(theme.ActiveBarWidth), dims.Size.Y))
+	}
+	return dims
+}
+
 func (s *SelectBox) layoutDropdownOverlay(gtx gio.Context, th *theme.Theme, offsetY, mainWidth int) gio.Dimensions {
 	if !s.open {
 		return gio.Dimensions{}
 	}
 	// Register a pass-through full-area listener so a click elsewhere closes
 	// the menu without preventing the underlying button or editor from acting.
+	// 这块区域只覆盖弹层以外：录制宏（下面的 op.Record）会把命中链的起点重置回
+	// 根区域，弹层内的行因此不是它的后代，点在行上的按下不会走到这里把菜单收起。
 	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
 	event.Op(gtx.Ops, &s.dismissTag)
 	// 下拉列表宽度与主选择框保持一致。
@@ -201,10 +461,6 @@ func (s *SelectBox) layoutDropdownOverlay(gtx gio.Context, th *theme.Theme, offs
 	}
 	// 先录制下拉列表原始绘制指令。
 	macro := op.Record(gtx.Ops)
-	if s.Width > 0 {
-		gtx.Constraints.Min.X = gtx.Dp(s.Width)
-		gtx.Constraints.Max.X = gtx.Constraints.Min.X
-	}
 	s.layoutDropdown(gtx, th)
 	dropdown := macro.Stop()
 
@@ -224,43 +480,11 @@ func (s *SelectBox) layoutDropdownOverlay(gtx gio.Context, th *theme.Theme, offs
 	return gio.Dimensions{}
 }
 
-func (s *SelectBox) optionChildren(th *theme.Theme) []gio.FlexChild {
-	children := make([]gio.FlexChild, 0, len(s.Options))
-	for i := range s.Options {
-		idx := i
-		children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-			selected := idx == s.Selected
-			bg := theme.ColorSurfaceContainerLow
-			fg := theme.ColorOnSurfaceVariant
-			if selected {
-				bg = theme.ColorPrimaryContainer
-				fg = theme.ColorOnPrimaryContainer
-			}
-			return s.optionClicks[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-				// 强制选项行占满整个下拉框宽度，背景不再随文本长度变化。
-				if gtx.Constraints.Max.X > 0 {
-					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				}
-				return Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
-					return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						lbl := material.Body1(th.Theme, s.Options[idx])
-						lbl.Color = fg
-						lbl.TextSize = unit.Sp(11.5)
-						lbl.MaxLines = 1
-						return lbl.Layout(gtx)
-					})
-				})
-			})
-		}))
+func (s *SelectBox) ensureRows(n int) {
+	if d := n - len(s.optionClicks); d > 0 {
+		s.optionClicks = append(s.optionClicks, make([]widget.Clickable, d)...)
+		s.wasHovered = append(s.wasHovered, make([]bool, d)...)
 	}
-	return children
-}
-
-func (s *SelectBox) ensureOptionClicks(n int) {
-	if len(s.optionClicks) >= n {
-		return
-	}
-	s.optionClicks = append(s.optionClicks, make([]widget.Clickable, n-len(s.optionClicks))...)
 }
 
 // SelectBoxSize 返回固定宽度 SelectBox 的像素尺寸，便于外部做对齐。

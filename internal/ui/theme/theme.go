@@ -1,6 +1,7 @@
 package theme
 
 import (
+	"image"
 	"os"
 	"path/filepath"
 
@@ -12,6 +13,11 @@ import (
 // (JetBrains Mono / Segoe UI / CJK 回退字体)。
 type Theme struct {
 	*material.Theme
+	// Viewport 是窗口内容区的像素尺寸，由 Shell 每帧写入。Gio 的 layout.Context
+	// 只有父级给下的约束（工具栏那一行会把 Max.Y 压成 44dp），组件因此无法知道
+	// 自己离窗口底边还有多远；覆盖层要限制自身高度时只有这一个来源。零值表示
+	// 本轮没人写（离屏测试夹具），读它的一方必须按「不限」处理。
+	Viewport image.Point
 }
 
 // New 创建主题。若此前调用过 SetMode，将沿用已选定的配色模式。

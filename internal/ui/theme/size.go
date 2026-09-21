@@ -25,15 +25,16 @@ const (
 	SectionHeaderSpac unit.Dp = 8  // 分区之间的竖向间距
 
 	// ---- 控件 ----
-	ButtonHeight     unit.Dp = 28 // 常规按钮（h-7）：落在 26~30dp 桌面紧凑区间
-	ButtonHeightMini unit.Dp = 22 // 工具栏内联小按钮（text-[11px] px-2 py-0.5）
-	IconButtonSize   unit.Dp = 28
-	InputHeight      unit.Dp = 28
-	RowHeight        unit.Dp = 26 // 表格数据行：落在 24~28dp 区间
-	RowHeightCompact unit.Dp = 24
-	HeaderRowHeight  unit.Dp = 28  // 表头（含大写 10.5sp 标签）
-	HeatBarWidth     unit.Dp = 112 // 行内热力条 w-28
-	HeatBarHeight    unit.Dp = 20  // 行内热力条 h-5
+	ButtonHeight      unit.Dp = 28 // 常规按钮（h-7）：落在 26~30dp 桌面紧凑区间
+	ButtonHeightMini  unit.Dp = 22 // 工具栏内联小按钮（text-[11px] px-2 py-0.5）
+	IconButtonSize    unit.Dp = 28
+	InputHeight       unit.Dp = 28
+	RowHeight         unit.Dp = 26 // 表格数据行：落在 24~28dp 区间
+	RowHeightCompact  unit.Dp = 24
+	HeaderRowHeight   unit.Dp = 28  // 表头（含大写 10.5sp 标签）
+	DropdownRowHeight unit.Dp = 32  // 下拉选项行：等高好算可视行数，超出可用高度时按行滚动
+	HeatBarWidth      unit.Dp = 112 // 行内热力条 w-28
+	HeatBarHeight     unit.Dp = 20  // 行内热力条 h-5
 
 	// ---- 表格列宽 ----
 	// 自适应列按内容测量后落在 [ColumnMinWidth, ColumnMaxWidth] 区间：

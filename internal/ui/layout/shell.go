@@ -217,6 +217,11 @@ func (s *Shell) Shutdown(ctx context.Context) error {
 func (s *Shell) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// 每帧将当前全局色板同步到 material 调色板，主题切换后立即生效。
 	theme.SyncMaterial(th.Theme)
+	// 根上下文是全仓库唯一拿到窗口尺寸的地方（app.NewContext 把约束设成窗口像素），
+	// 覆盖层组件要靠它限制自身高度。
+	if gtx.Constraints.Max.Y > 0 {
+		th.Viewport = gtx.Constraints.Max
+	}
 	scale := theme.CurrentUIScale() * theme.CurrentDensityFactor()
 	if scale <= 0 {
 		scale = 1

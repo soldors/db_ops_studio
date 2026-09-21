@@ -7,6 +7,7 @@ import (
 
 	"gioui.org/f32"
 	"gioui.org/io/input"
+	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	gio "gioui.org/layout"
 	"gioui.org/op"
@@ -63,6 +64,15 @@ func (h *routerHarness) click(p f32.Point, layout func(gio.Context)) {
 	h.frame(layout)
 	h.queue(pointer.Release, p, 0)
 	h.frame(layout)
+	h.frame(layout)
+}
+
+// pressKey 投递一次按下/抬起。主键盘回车上报 key.NameReturn，小键盘与合成键
+// 上报 key.NameEnter，控件必须两者都收。
+func (h *routerHarness) pressKey(name key.Name, layout func(gio.Context)) {
+	h.router.Queue(key.Event{Name: name, State: key.Press})
+	h.frame(layout)
+	h.router.Queue(key.Event{Name: name, State: key.Release})
 	h.frame(layout)
 }
 
