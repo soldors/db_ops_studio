@@ -546,6 +546,26 @@ db_ops_studio_ui/
 - 表和视图重命名生成 `RENAME TABLE`；存储过程执行生成 `CALL`；表、视图、函数和存储过程查看源码使用 `SHOW CREATE` 读取数据库返回的完整定义；表结构导出直接生成完整 `CREATE TABLE` 语句。
 - MySQL 存储过程和函数重命名暂不自动重建，菜单会给出明确提示，避免无意丢失权限、注释或其他对象属性。
 
+### 6.3.2 SQL 查询结果框的显示时机与收起
+
+- **新建页不给结果框**：`QueryPage.resultActivated()` 为假时，`layoutEditorAndResult` 只排一块编辑器，
+  分隔条与其拖动命中区一起不注册。判据用「页内有没有状态可看」（`page.Status != ""`）而不是另设一个
+  「已跑过查询」的布尔量：执行中、成功、失败、导出提示、生成建表语句、加载源码都会写 `Status`，
+  再加一个字段就会漏掉后面这几条只报状态不落结果的路径。
+- **收起只折正文，不折头部条带**：`resultCollapse` 按钮排在导出右边，收起时表格与「共 N 行 | 耗时」状态条
+  让位给编辑器，条带（页签 + 导出 + 本按钮）留在窗口底部。整块藏起来的代价很直接——展开入口随之消失，
+  用户只能靠拖分隔条复原。行数变化在收起态仍看得见，因为「结果集 N (x 行)」标签的刷新放在
+  `layoutResultBand` 里（展开与收起两条路径都会走到），放在 `layoutResult` 里就会停在旧行数。
+- **收起不动数据也不动比例**：`splitterValue` 原样保留，再展开回到用户上次拖出来的高度；
+  查询完成时**不**自动展开（收起来就是为了腾编辑器空间，每次跑完弹回去等于替用户做决定）。
+- 闸门 `internal/modules/sql_query/result_panel_test.go` 用真实 `input.Router` 驱动整模块布局，
+  靠「扫指针命中点」判定界面上有没有那块东西，而不是读字段：字段为假但屏幕上还画着一条空结果框，
+  正是要防的那种错。三条断言各自都做过还原验证——把隐藏分支短路掉，「点不到导出」与「分隔带拖不动」
+  两条立刻失败。两条踩过的坑：① 控件不再被布局时，`gesture.Click` 最后一次的悬停电平会留着，
+  `Hovered()` 判「控件不在了」会假绿，必须改用真实按下/松开是否触发了 `OnClick`；
+  ② 拖动类断言每轮前要把 `splitterValue` 拨回同一个已知值，否则某次拖动撞上 520dp 编辑器上限后，
+  后续「值没变」其实是「不能再变」，负对照同样假绿。
+
 ### 6.4 API 调试器核心实现
 
 API 调试器当前定位为 DB & Ops Studio 内置的轻量 REST 调试器，优先覆盖临时联调所需的主链路：
@@ -869,6 +889,11 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
   命中状态与底色取谁，验不出 Gio 是否因悬停变化补那一帧重绘）；浅色模式下「当前页签的左侧品牌条 +
   `#E2E8F0` 底」与「划过非当前条目的 `#E2E8F0` 底」是否一眼分得开；条目多到浮层超出窗口底时，
   贴在底部边缘的那一条能否点中（放行矩形按整卡片量，画不出的部分收不到按下）。
+- SQL 查询结果框的显示时机与收起（2026-09-22 新增，见 6.3.2）：新建页签是否只剩整块编辑器、
+  底下没有那条分隔带；点「执行」后结果框能否立刻以「查询执行中...」出现（展开不依赖执行结束）；
+  「收起」后条带与「展开」按钮是否仍留在窗口底、再展开能否回到收起前的编辑/结果比例（拖动编辑器与结果框
+  之间的分隔带后再收起展开，验证比例没被重置）；窗口拉到很窄时「导出」与「收起」两个按钮是否换行或重叠。
+  125%/150% DPI 下 32dp 条带 + 28dp 按钮的可点性同样要实机确认——进程内闸门按 1px/dp 量，验不出真实缩放。
 
 ---
 
@@ -977,6 +1002,7 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-22 | **【副本】** 修复「鼠标点击自动补全候选词没反应、字打不出来」：候选行的 `widget.Clickable` 在**按下**时执行 `key.FocusCmd` 把键盘焦点抢到自己身上（与 09-21「回车重复触发」同出一条 vendored 行为），而 `layoutEditor` 开头就有「编辑器失去焦点即 `Completion.visible=false`」的规则，于是按下那一帧之后浮层连同行的命中区一起被撤掉，Release 无处可落、`Clicked()` 永不成立。键盘 Tab/Enter 走 `processCompletionKeys`，完全不碰这条链路，所以现象是「键盘能选、鼠标点了没动静」。修法：`layoutCompletionPopup` 的行轮询循环顺带读 `clicks[i].Hovered()`，指针停在候选行上时在浮层布局末尾 `gtx.Execute(key.FocusCmd{Tag: &page.Editor})` 把焦点按回编辑器——命令按入队顺序在 `Router.Frame` 执行，本条排在行的抢占之后，故整次按下-松开浮层都存活，接受后直接可继续打字；没有改 vendored Gio，也没有放宽失焦收起规则（那会让浮层赖在界面上）。新增 `completion_click_test.go` 两条：`TestClickingCompletionRowInsertsCandidate`（按下→浮层仍在且焦点仍在编辑器→松开→文本变 `SELECT`、浮层收起、焦点仍在编辑器）与负对照 `TestPressOutsideCompletionPopupStillDismissesIt`（浮层外 300px 按下仍须收起且不改文本），共用 `newCompletionPopupHarness` 以真实 `input.Router` 逐帧驱动；首行可点坐标由 `revealRow` 用 `Move` 事件扫出而非写死——浮层锚在光标下，编辑器工作区在窗口里随侧栏/工具栏推移，硬编码几何一改布局即静默失效。逐条还原验证：去掉 `FocusCmd` 后第一条在「按下」断言处失败，第二条在两种实现下都通过（说明它守的是「修过头」那个方向）。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在该缺陷（同一份 vendored Gio 与同样的失焦收起规则），**回补需另行授权** |
 | 09-22 | **【副本】** 修复 SQL 查询「显示所有标签」浮层「点条目只关菜单、不切页签」，并给条目加悬停高亮。根因是页签浮层的全屏收起监听排在浮层之后登记、又带 `pointer.PassOp`，于是条目上的按下同时落到收起逻辑：按下那一帧 `tabOverflowOpen=false`，下一帧条目命中区随浮层消失，Release 落空、`Clicked()` 永不成立。修法是把关闭改成**按矩形放行**：`layoutTabOverflow` 记下浮层本帧的宽高与上边（右边缘与视图右边缘对齐，故关闭判定时用页面自己的 `Max.X` 还原矩形），`processTabOverflowDismiss` 只对矩形外的按下收起，矩形内交给条目在松开那一帧收尾。不用 `Hovered()` 做闸门是为了连浮层卡片四角与行间的亚像素缝隙一起放行，也不依赖「按下前必须先有一次 Move」；不用 `Pressed()` 是因为按下后拖出弹层松手会把 `pressed` 永久挂住（见 3.9）。既有的 `TestTabOverflowItemClickIsNotBlockedByDismissTarget` 把 press+release 压在同一帧，恰好绕过这条时序，所以它一直是绿的——真实点击必跨帧，闸门 `newTabOverflowHarness` + `TestTabOverflowItemClickAcrossFramesSwitchesPage` 按「Move→帧、Press→帧、Release→帧」重放，并逐条还原验证：把 `inside()` 短路掉即在「按下」断言处失败。高亮：条目底色改由「当前页签 `SecondaryContainer` / 鼠标划过 `HoverControl` / 其余卡片底」三态决定，`Clickable.Layout` 先排空事件再调绘制回调，故绘制里读 `Hovered()` 就是本帧真值（与 `DataGrid` 行悬停同一写法）；浅色彩色板里 `HoverControl` 与 `SecondaryContainer` 同为 `#E2E8F0`，鼠标划过会把非当前条目染成「当前页签」的样子，故当前页签再补一条与 `DataGrid`/`SelectBox` 同 token 的 `ActiveBarWidth` 左侧品牌条来区分。夹具另需把页签 ID 换成确定值：`newPage` 用 `time.Now().UnixNano()` 生成，同组用例跑得快时几页撞成同一 ID，`switchPage` 只认第一个匹配，症状看着像「切错一格」（既有那条用例已就地规避过，本次是第二次踩到，故写进注释）。新增 `TestTabOverflowItemHoverReportsRow`（划入报悬停、不得串到邻行、移出后电平必须落下）。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在该缺陷（同一份页签浮层与同一条收起链路），**回补需另行授权** |
 | 09-22 | **【副本】** 修复「数据库下拉库太多时显示不全、也无法滚动」并给选项行加悬停底色，改 `internal/ui/components/select_box.go` + `internal/ui/theme/size.go`。① **先证伪了「滚轮坏了」**：用真实 `input.Router` 逐帧把弹层展开、往选项行投 `pointer.Scroll`，`optionList.Position.First` 从 0 走到 6、反向回到 0，滚动链路本身是通的（滚轮落在卡片那 4dp 内边距上不算，只有行上有命中区）。② **真根因是弹层自己垂出窗口**：`popupLimit` 原先按「整窗高 − 状态栏」取高，可弹层顶部本来就在窗口往下 112dp 处（标题 40 + 页签 36 + 执行条 40 + 主框居中余量），400px 高的窗口里就会算出 376px 的弹层、底部超出窗口 88px——超出的那几行既画不出来也滚不到，症状正是「显示不全 + 无法滚动」。组件拿不到自己的窗口原点（见 3.10.1），所以把预留做成 token：新增 `theme.DropdownAnchorReserve` 132dp（逐点核对过所有长列表落点：SQL 查询/API 工具栏 ≈110~112dp，MSSQL/Oracle/SSH profiler ≈76dp，`Shell.layoutBody` 是横向 Flex、模块视图上方没有纵向堆叠，故按 dp 估成立且与 DPI 无关）。③ **收口改成两项一起算**：`min(视口剩余高, theme.DropdownMaxRows 16 行)`、下限一行高。只按行数收口矮窗口照样垂出窗口，只按窗口收口则 40 个库名会铺满一整屏把工作台盖住；`Viewport` 零值（离屏夹具）仍按「不限」，避免夹具里凭空缩列。④ **悬停档换成语义正确的 token**：行底色/墨色抽成 `optionVisual(selected, hovered)` 三档，悬停从 `SurfaceContainerHighest`（那是「嵌套浮层」的容器色，指弹层本身而非其中一行，用它时高亮行与卡片内边距糊成一片）改成 `HoverControl`，与 `DataGrid` 行悬停、页签浮层同档；左侧 3dp 品牌条保留。⑤ 闸门新增 `select_box_popup_test.go` 三条：几何（40 个库名 × 三种窗口高，断言可视行数与「`(Count−1)×行高 + 2×内边距 ≤ 可用高`」，修复前该式实测 360 > 244 直接失败；`Count` 含半行所以不能当高度用）、滚轮（划过选项行能把最后一行滚进可视区、弹层不收起、反向滚回 `First=0 && Offset=0`）、配色（两档色板下断言悬停与相邻行底的最大通道差 ≥16、三档底色与三档墨色两两不等；**不能拿行底与卡片底比**，浅色板只差 6 个通道，而行是满宽绘制的，眼睛比的是相邻行）。`select_box_nav_test.go` 里按旧公式写的算术注释一并更正。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物。真正的「往下放不下就往上翻」仍需在 vendored `app` 层透出窗口原点，不在换肤阶段做。基线 `db_ops_studio` 同源存在该缺陷（同一份 `select_box.go`），**回补需另行授权** |
+| 09-22 | **【副本】** SQL 查询结果框改为「按需出现 + 可收起」，改 `internal/modules/sql_query/view.go`。① **新建页不再画一条空结果框**：`layoutEditorAndResult` 在 `QueryPage.resultActivated()` 为假时只排编辑器，分隔条与其 ±15px 拖动命中区一起不注册（留着就是在编辑器中间横一条拖不出任何东西的带子）。激活判据取「页内有状态可看」（`page.Status != ""`）而非新增「已跑过查询」布尔量——执行中/成功/失败/导出提示/生成建表语句/加载源码六条路径都写 `Status`，加字段会漏掉后几条只报状态不落结果的，界面上就会出现「跑了东西但什么都看不到」。② **导出右侧新增「收起 / 展开」按钮**（`resultCollapse`，Tonal 纯文本，与对象资源管理器的 `schemaCollapse` 同一族）：收起只折掉表格与「共 N 行 | 耗时」状态条，头部条带留在窗口底部，否则展开入口跟着一起消失。为此把条带从 `layoutResult` 抽成 `layoutResultBand` 供两条路径复用，「结果集 N (x 行)」标签的刷新也一并搬进去（留在 `layoutResult` 里收起态就不更新行数）。③ 收起不动数据也不动 `splitterValue`，展开回到上次拖出的比例；查询完成**不**自动展开（用户收起来就是为了腾编辑器空间，弹回去等于替他做决定，行数由条带标签回报）。④ 闸门新增 `result_panel_test.go`：真实 `input.Router` 驱动整模块、扫指针命中点判定那块界面在不在，三条用例（新建页点不到导出、收起后条带下移且展开按钮仍可点、隐藏后分隔带拖不动）逐条做过还原验证——把隐藏/收起分支短路掉，对应断言立刻失败。两处假绿写法已记进 6.3.2：控件不再被布局时 `gesture.Click` 的悬停电平会残留，不能用 `Hovered()` 判「不在了」；拖动断言每轮必须把比例拨回同一已知值，否则撞上 520dp 编辑器上限后「值没变」其实是「不能再变」。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物；`module-query.png` 复核新建页已是整块编辑器。基线 `db_ops_studio` 同源，**回补需另行授权** |
 
 ---
 

@@ -94,6 +94,14 @@ type QueryPage struct {
 	Completion    completionState
 }
 
+// resultActivated 决定这一页要不要给出结果框。新建页只留整块编辑器空间，
+// 直到页内有了一条状态可看才把结果框收回来——执行中、成功、失败、导出提示
+// 都会写 Status，所以这里不需要另设一个「已跑过查询」的布尔量，也不会漏掉
+// 某条只报状态不落结果的路径（生成建表语句、加载源码）。
+func (p *QueryPage) resultActivated() bool {
+	return p != nil && p.Status != ""
+}
+
 type View struct {
 	Instance    *components.SelectBox
 	Schema      *components.SelectBox
@@ -135,6 +143,10 @@ type View struct {
 	ExportResult *components.Button
 	ExportFormat *components.SelectBox
 	TabOverflow  *components.IconButton
+
+	// resultCollapse 折叠/展开结果框。它必须始终可见，所以收起时保留结果框的
+	// 头部条带（页签 + 导出 + 本按钮），只收起表格与状态条。
+	resultCollapse *components.Button
 
 	schemaRenameOpen     bool
 	schemaRenameModal    components.ModalDialog
@@ -213,6 +225,7 @@ type View struct {
 	schemaMaxWidth         int
 	schemaWidth            float32
 	schemaCollapsed        bool
+	resultCollapsed        bool
 	schemaSplitterDrag     gesture.Drag
 	schemaSplitterHover    bool
 	schemaSplitterActive   bool
@@ -266,6 +279,8 @@ func NewView() *View {
 		ExportResult: components.NewButton("导出", icons.IconExport, components.ButtonTonal),
 		ExportFormat: components.NewSelectBox([]string{"CSV", "XLS", "XLSX"}, ""),
 		TabOverflow:  components.NewIconButton(icons.IconChevronDown, "显示所有查询标签"),
+
+		resultCollapse: components.NewButton("收起", "", components.ButtonTonal),
 	}
 	v.ctx, v.cancel = context.WithCancel(context.Background())
 	v.Instance.Highlight = true
@@ -331,6 +346,7 @@ func NewView() *View {
 	v.ResultTab.OnClick = func() { v.currentPage().ShowMessage = false }
 	v.MessageTab.OnClick = func() { v.currentPage().ShowMessage = true }
 	v.ExportResult.OnClick = v.exportResult
+	v.resultCollapse.OnClick = v.toggleResultPanel
 	v.closeCancel.OnClick = func() { v.confirmClose = false }
 	v.closeOK.OnClick = func() { v.confirmClosePage() }
 	v.schemaRenameName = components.TextField{Placeholder: "请输入新的对象名称", Width: unit.Dp(320)}
@@ -530,6 +546,19 @@ func (v *View) toggleSchemaPanel() {
 	} else {
 		v.schemaCollapse.Icon = icons.IconCollapse
 		v.schemaCollapse.Hint = "收起对象资源管理器"
+	}
+}
+
+// toggleResultPanel 收起/展开结果框。收起只折掉表格与状态条，头部条带留着——
+// 按钮长在条带里，整块藏起来就没有再展开的入口了。查询完成时不自动展开：
+// 用户收起来是为了腾编辑器空间，每次跑完又弹回去等于替他做了决定，
+// 行数变化由条带上的「结果集 N (x 行)」直接回报。
+func (v *View) toggleResultPanel() {
+	v.resultCollapsed = !v.resultCollapsed
+	if v.resultCollapsed {
+		v.resultCollapse.Label = "展开"
+	} else {
+		v.resultCollapse.Label = "收起"
 	}
 }
 
@@ -3912,6 +3941,21 @@ func (v *View) layoutEditorAndResult(gtx gio.Context, th *theme.Theme) gio.Dimen
 	if v.splitterTotalH <= 0 {
 		v.splitterTotalH = 1
 	}
+	fullEditor := gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.layoutEditor(gtx, th) })
+	if !v.currentPage().resultActivated() {
+		// 新建页还没有可看的东西：整块高度都给编辑器。分隔条也不留——
+		// 留一条既拖不出结果框、又会在编辑器中间占位的带子，只会看着像界面坏了。
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx, fullEditor)
+	}
+	if v.resultCollapsed {
+		// 收起态只留结果框的头部条带（页签 + 导出 + 展开按钮）。splitterValue
+		// 原样不动，再展开就回到用户上次拖出来的比例。
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+			fullEditor,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSplitter(gtx, th) }),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutResultBand(gtx, th) }),
+		)
+	}
 	ratio := v.splitterValue
 	minEditor := float32(gtx.Dp(120))
 	maxEditor := float32(gtx.Dp(520))
@@ -4755,32 +4799,9 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	}
 	page := v.currentPage()
-	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", len(page.Result.Rows))
 	return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return components.Band(gtx, theme.PaneTabHeight, theme.ColorSurfaceContainer, func(gtx gio.Context) gio.Dimensions {
-					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ResultTab.Layout(gtx, th) }),
-								gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
-								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.MessageTab.Layout(gtx, th) }),
-							)
-						}),
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-									v.ExportFormat.Width = unit.Dp(64)
-									return v.ExportFormat.Layout(gtx, th)
-								}),
-								gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ExportResult.Layout(gtx, th) }),
-							)
-						}),
-					)
-				})
-			}),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutResultBand(gtx, th) }),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 				if v.currentPage().ShowMessage {
 					return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(12), Bottom: unit.Dp(12)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
@@ -4810,6 +4831,38 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				})
 				components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(0, 0, dims.Size.X, 1))
 				return dims
+			}),
+		)
+	})
+}
+
+// layoutResultBand 是结果框的头部条带：页签、导出与收起/展开按钮。
+// 展开态由 layoutResult 排在表格上方，收起态由 layoutEditorAndResult 单独取用，
+// 所以收起时这条带子仍然在窗口底部，展开按钮始终点得到。
+// 行数标签也在这里刷新——收起态不走 layoutResult，放那边就会停在旧行数。
+func (v *View) layoutResultBand(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	page := v.currentPage()
+	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", len(page.Result.Rows))
+	return components.Band(gtx, theme.PaneTabHeight, theme.ColorSurfaceContainer, func(gtx gio.Context) gio.Dimensions {
+		return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ResultTab.Layout(gtx, th) }),
+					gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.MessageTab.Layout(gtx, th) }),
+				)
+			}),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						v.ExportFormat.Width = unit.Dp(64)
+						return v.ExportFormat.Layout(gtx, th)
+					}),
+					gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ExportResult.Layout(gtx, th) }),
+					gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.resultCollapse.Layout(gtx, th) }),
+				)
 			}),
 		)
 	})
