@@ -4424,6 +4424,9 @@ func (v *View) layoutCompletionPopup(gtx gio.Context, th *theme.Theme, page *Que
 	}
 	popupGtx.Constraints.Max = image.Pt(width, height)
 	defer op.Offset(image.Pt(x, y)).Push(gtx.Ops).Pop()
+	// 候选词按编辑器字体的大写高度（capHeight）做墨迹居中，8 行共用同一个修正量；
+	// 换字体/字号/DPI 都无需重新调参。
+	capH := components.CapHeightPx(gtx, th, theme.CurrentEditorFont(), editorTextSize)
 	components.Card(popupGtx, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		var children [completionPopupRows]gio.FlexChild
 		for i := 0; i < visibleRows; i++ {
@@ -4435,38 +4438,39 @@ func (v *View) layoutCompletionPopup(gtx gio.Context, th *theme.Theme, page *Que
 				}
 				return state.clicks[index].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 					return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
-						// 行高自适应文字天然高度，避免固定 24dp 裁剪字形导致文字偏上；
-						// Alignment: Middle 令候选文字真正上下垂直居中。
+						// 行高自适应文字天然高度，避免固定 24dp 裁剪字形导致文字偏上。
 						return gio.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(10), Right: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 							item := state.items[index]
 							// 基线对齐：左右不同字号的文字落在同一基线上，
 							// 既消除左列偏上，也令候选词与右侧解释对齐。
-							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Baseline}.Layout(gtx,
-								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-									label := material.Body1(th.Theme, item.Text)
-									label.Font = theme.CurrentEditorFont()
-									label.TextSize = editorTextSize
-									label.Color = theme.ColorOnSurface
-									label.MaxLines = 1
-									return label.Layout(gtx)
-								}),
-								// 占满 Flex 分配的剩余宽度，把右侧解释文本推到行最右
-								//（Flex 以子项「返回尺寸」推进主轴，返回不足会贴在文本后）。
-								gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-									return gio.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, 0)}
-								}),
-								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-									detail := item.Detail
-									if detail == "" {
-										detail = completionKindText(item.Kind)
-									}
-									label := material.Body1(th.Theme, detail)
-									label.Color = theme.ColorOutline
-									label.TextSize = unit.Sp(10.5)
-									label.MaxLines = 1
-									return label.Layout(gtx)
-								}),
-							)
+							return components.InkCentered(gtx, capH, func(gtx gio.Context) gio.Dimensions {
+								return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Baseline}.Layout(gtx,
+									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+										label := material.Body1(th.Theme, item.Text)
+										label.Font = theme.CurrentEditorFont()
+										label.TextSize = editorTextSize
+										label.Color = theme.ColorOnSurface
+										label.MaxLines = 1
+										return label.Layout(gtx)
+									}),
+									// 占满 Flex 分配的剩余宽度，把右侧解释文本推到行最右
+									//（Flex 以子项「返回尺寸」推进主轴，返回不足会贴在文本后）。
+									gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+										return gio.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, 0)}
+									}),
+									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+										detail := item.Detail
+										if detail == "" {
+											detail = completionKindText(item.Kind)
+										}
+										label := material.Body1(th.Theme, detail)
+										label.Color = theme.ColorOutline
+										label.TextSize = unit.Sp(10.5)
+										label.MaxLines = 1
+										return label.Layout(gtx)
+									}),
+								)
+							})
 						})
 					})
 				})

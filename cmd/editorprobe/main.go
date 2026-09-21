@@ -16,6 +16,7 @@ import (
 	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
+	"gioui.org/widget/material"
 	gvcode "github.com/oligo/gvcode"
 	"github.com/oligo/gvcode/editor"
 
@@ -157,14 +158,172 @@ func report(scale float32, name string, content, hint string, selectAll bool) {
 }
 
 func main() {
-	for _, s := range []float32{1.0, 1.5} {
+	for _, s := range []float32{1.0, 1.25, 1.4, 1.45, 1.5} {
 		report(s, "text", "dasda", "", false)
 		report(s, "hint", "", "请求 URL", false)
 		report(s, "selection", "dasda select", "", true)
 		reportGvcode(s, true)
 		reportGvcode(s, false)
+		reportCompletionRow(s, false)
+		reportCompletionRow(s, true)
 	}
 	fmt.Println("done")
+}
+
+// reportCompletionRow 复刻补全浮层一行的几何（3dp 上下内缩 + 编辑器字体字号的
+// 候选词 + 10.5sp 类型说明，基线对齐），量出墨迹中心相对行带中心的偏差。
+// applyShift=true 时套用 components.InkCentered，用于验证修正量。
+func reportCompletionRow(scale float32, applyShift bool) {
+	w, err := headless.NewWindow(600, 160)
+	if err != nil {
+		fmt.Println("FATAL:", err)
+		return
+	}
+	defer w.Release()
+
+	theme.SetMode(theme.ModeLight)
+	th := theme.New()
+
+	card := image.Rectangle{}
+	applied := 0
+	const rows = 3
+	rowText := [rows]string{"FROM", "FULL JOIN", "flow"}
+	var ops op.Ops
+	e := app.FrameEvent{Size: image.Pt(600, 160), Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale}}
+	gtx := app.NewContext(&ops, e)
+	paint.Fill(gtx.Ops, theme.ColorSurface)
+	capH := components.CapHeightPx(gtx, th, theme.CurrentEditorFont(), theme.CurrentEditorTextSize())
+	// 完整复刻浮层链路：Card → 纵向 Flex → 行 Clickable → Background → Inset → 基线 Flex。
+	trans := op.Offset(image.Pt(10, 20)).Push(gtx.Ops)
+	gtx.Constraints = gio.Constraints{Max: image.Pt(580, 140)}
+	popupGtx := gtx
+	width := gtx.Dp(320)
+	popupGtx.Constraints.Min = image.Pt(width, 0)
+	popupGtx.Constraints.Max = image.Pt(width, gtx.Dp(22*rows+4))
+	var clicks [rows]widget.Clickable
+	dims := components.Card(popupGtx, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant,
+		func(gtx gio.Context) gio.Dimensions {
+			var children [rows]gio.FlexChild
+			for i := 0; i < rows; i++ {
+				idx := i
+				children[i] = gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					bg := theme.ColorSurfaceContainerHigh
+					if idx == 0 {
+						bg = theme.ColorSecondaryContainer
+					}
+					return clicks[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+						return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
+							return gio.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(10), Right: unit.Dp(8)}.Layout(gtx,
+								func(gtx gio.Context) gio.Dimensions {
+									content := func(gtx gio.Context) gio.Dimensions {
+										return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Baseline}.Layout(gtx,
+											gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+												label := material.Body1(th.Theme, rowText[idx])
+												label.Font = theme.CurrentEditorFont()
+												label.TextSize = theme.CurrentEditorTextSize()
+												label.Color = theme.ColorOnSurface
+												label.MaxLines = 1
+												return label.Layout(gtx)
+											}),
+											gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+												return gio.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, 0)}
+											}),
+											gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+												label := material.Body1(th.Theme, "关键字")
+												label.Color = theme.ColorOutline
+												label.TextSize = unit.Sp(10.5)
+												label.MaxLines = 1
+												return label.Layout(gtx)
+											}),
+										)
+									}
+									var d gio.Dimensions
+									if applyShift {
+										d = components.InkCentered(gtx, capH, content)
+									} else {
+										d = content(gtx)
+									}
+									if applied == 0 {
+										applied = components.InkCenterShift(d.Size.Y, d.Baseline, capH)
+									}
+									return d
+								})
+						})
+					})
+				})
+			}
+			return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children[:]...)
+		})
+	trans.Pop()
+	card = image.Rect(10, 20, 10+dims.Size.X, 20+dims.Size.Y)
+	if err := w.Frame(gtx.Ops); err != nil {
+		fmt.Println("FATAL frame:", err)
+		return
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 600, 160))
+	if err := w.Screenshot(img); err != nil {
+		fmt.Println("FATAL shot:", err)
+		return
+	}
+
+	bgC := theme.ColorSecondaryContainer
+	near := func(c color.RGBA, n color.NRGBA) bool {
+		dr, dg, db := int(c.R)-int(n.R), int(c.G)-int(n.G), int(c.B)-int(n.B)
+		if dr < 0 {
+			dr = -dr
+		}
+		if dg < 0 {
+			dg = -dg
+		}
+		if db < 0 {
+			db = -db
+		}
+		return dr <= 2 && dg <= 2 && db <= 2
+	}
+	// 高亮行带：在卡片内取一列无文字的 x，找 SecondaryContainer 的连续段。
+	scanX := card.Min.X + 40
+	bandTop, bandBot := -1, -1
+	for y := card.Min.Y; y < card.Max.Y; y++ {
+		if near(img.RGBAAt(scanX, y), bgC) {
+			if bandTop < 0 {
+				bandTop = y
+			}
+			bandBot = y
+		}
+	}
+	if bandTop < 0 {
+		fmt.Printf("scale=%.2f completion-row NO BAND, card=%v shift=%d\n", scale, card, applied)
+		return
+	}
+	// 墨迹：只取左列候选词，右侧类型标签字号不同会干扰读数。
+	// 行带顶边与卡片描边重合，跳过 2px 再扫，否则描边会被当成墨迹。
+	inkTop, inkBottom := -1, -1
+	for y := bandTop + 2; y <= bandBot; y++ {
+		for x := card.Min.X + 2; x < card.Max.X-90; x++ {
+			c := img.RGBAAt(x, y)
+			dr, dg, db := int(c.R)-int(bgC.R), int(c.G)-int(bgC.G), int(c.B)-int(bgC.B)
+			if dr*dr+dg*dg+db*db > 45*45 {
+				if inkTop < 0 {
+					inkTop = y
+				}
+				inkBottom = y
+				break
+			}
+		}
+	}
+	if inkTop < 0 {
+		fmt.Printf("scale=%.2f completion-row NO INK, band=[%d..%d] shift=%d\n", scale, bandTop, bandBot, applied)
+		return
+	}
+	inkCenter := float32(inkTop+inkBottom) / 2
+	bandCenter := float32(bandTop+bandBot) / 2
+	mode := "raw"
+	if applyShift {
+		mode = "shifted"
+	}
+	fmt.Printf("scale=%.2f completion-row-%-8s band=[%d..%d] h=%d ink=[%d..%d] above=%d below=%d dev=%+.1fpx capH=%d shift=%+d\n",
+		scale, mode, bandTop, bandBot, bandBot-bandTop+1, inkTop, inkBottom,
+		inkTop-bandTop, bandBot-inkBottom, inkCenter-bandCenter, capH, applied)
 }
 
 // reportGvcode 渲染 gvcode 编辑器（SQL 编辑器同款配置），验证
