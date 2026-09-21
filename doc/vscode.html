@@ -1,0 +1,810 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<title>DB & Ops Studio 2026 - VS Code Style Master Prototype</title>
+<style>
+  /* ================================================================
+     VS Code Dark+ / Light+ Token 对照（变量名 = VS Code workbench 颜色 ID）
+     特征：高信息密度、近直角、扁平无阴影、蓝色 Status Bar、
+     Activity Bar 白色左侧指示条、列表选中 #094771。
+     ================================================================ */
+  :root, [data-theme="dark"] {
+    --titleBar-bg:        #3C3C3C;
+    --activityBar-bg:     #333333;
+    --activityBar-fg:     #888888;
+    --activityBar-active: #FFFFFF;
+    --sideBar-bg:         #252526;
+    --sideBar-fg:         #CCCCCC;
+    --pane-header:        #38383A;     /* panel/section 折叠头 */
+    --editor-bg:          #1E1E1E;
+    --editor-fg:          #D4D4D4;
+    --lineNumber:         #858585;
+    --gutterBg:           #1E1E1E;
+    --tabBar-bg:          #252526;
+    --tab-inactive:       #2D2D2D;
+    --tab-active:         #1E1E1E;
+    --tab-activeBorder:   #007ACC;     /* 活动页签顶部指示线 */
+    --tab-hover:          #1F1F1F;
+    --statusBar-bg:       #007ACC;
+    --statusBar-fg:       #FFFFFF;
+    --breadcrumb-bg:      #1E1E1E;
+
+    --button-bg:          #0E639C;     /* 主按钮 */
+    --button-hover:       #1177BB;
+    --button-press:       #005ACC;
+    --button-secondary:   transparent; /* VS Code secondary = 透明+边框 */
+    --input-bg:           #3C3C3C;
+    --input-border:       #3C3C3C;
+    --input-hover:        #3C3C3C;
+    --focusBorder:        #007FD4;     /* 1px 焦点边框，无双层 */
+
+    --list-hover:         #2A2D2E;
+    --list-active:        #094771;     /* 选中行 */
+    --list-inactive:      #6C6C6D;
+    --list-fg:            #CCCCCC;
+    --list-fg-active:     #FFFFFF;
+    --tree-indent:        #404040;
+
+    --widget-border:      #454545;     /* 面板/表格通用分隔线 */
+    --widget-shadow:      #000000;
+    --dropdown-bg:        #252526;
+    --badge-bg:           #4D4D4D;
+
+    --fg0: #CCCCCC;  --fg1: #CCCCCC;  --fg2: #9D9D9D;  --fg3: #808080;
+    --fgDisabled: #686868;
+
+    --error:    #F48771;  --errorBg:    rgba(196,43,28,0.18);
+    --warning:  #F5C542;  --warningBg:  rgba(204,167,0,0.14);
+    --success:  #89D185;  --successBg:  rgba(137,209,133,0.13);
+    --info:     #75BEFF;  --infoBg:     rgba(117,190,255,0.13);
+    --purple:   #B180D7;
+
+    --term-bg:  #1E1E1E;  --term-fg: #CCCCCC;
+    --syn-keyword: #569CD6; --syn-control: #C586C0;
+    --syn-string:  #CE9178; --syn-function:#DCDCAA;
+    --syn-type:    #4EC9B0; --syn-number:#B5CEA8;
+    --syn-comment: #6A9955; --syn-variable:#9CDCFE;
+
+    --smoke: rgba(0,0,0,0.5);
+    --radius: 2px;   /* VS Code 近直角 */
+    --scrollbar: #424242;
+  }
+
+  [data-theme="light"] {
+    --titleBar-bg:        #EEEEEC;
+    --activityBar-bg:     #2C2C2C;
+    --activityBar-fg:     #CCCCCC;
+    --activityBar-active: #FFFFFF;
+    --sideBar-bg:         #F3F3F3;
+    --sideBar-fg:         #6C6C6C;
+    --pane-header:        #E8E8E8;
+    --editor-bg:          #FFFFFF;
+    --editor-fg:          #000000;
+    --lineNumber:         #237893;
+    --gutterBg:           #FFFFFF;
+    --tabBar-bg:          #ECECEC;
+    --tab-inactive:       #ECECEC;
+    --tab-active:         #FFFFFF;
+    --tab-activeBorder:   #005FB8;
+    --tab-hover:          #E0E0E0;
+    --statusBar-bg:       #005FB8;
+    --statusBar-fg:       #FFFFFF;
+    --breadcrumb-bg:      #FFFFFF;
+
+    --button-bg:          #005FB8;
+    --button-hover:       #0258A8;
+    --button-press:       #00539E;
+    --input-bg:           #FFFFFF;
+    --input-border:       #CECECE;
+    --input-hover:        #FFFFFF;
+    --focusBorder:        #005FB8;
+
+    --list-hover:         #E8E8E8;
+    --list-active:        #0060C0;
+    --list-inactive:      #CCCCCC;
+    --list-fg:            #333333;
+    --list-fg-active:     #FFFFFF;
+    --tree-indent:        #C4C4C4;
+
+    --widget-border:      #D5D5D5;
+    --widget-shadow:      rgba(0,0,0,0.1);
+    --dropdown-bg:        #F3F3F3;
+    --badge-bg:           #C4C4C4;
+
+    --fg0: #333333;  --fg1: #616161;  --fg2: #6C6C6C;  --fg3: #7F7F7F;
+    --fgDisabled: #A2A4A5;
+
+    --error:    #C42B1C;  --errorBg:    rgba(196,43,28,0.10);
+    --warning:  #8A6300;  --warningBg:  rgba(190,136,0,0.14);
+    --success:  #0F7A0C;  --successBg:  rgba(15,122,12,0.10);
+    --info:     #005FB8;  --infoBg:     rgba(0,95,184,0.10);
+    --purple:   #7A4DAB;
+
+    --term-bg:  #FFFFFF;  --term-fg: #333333;
+    --syn-keyword: #0000FF; --syn-control: #AF00DB;
+    --syn-string:  #A31515; --syn-function:#795E26;
+    --syn-type:    #267F99; --syn-number:#098658;
+    --syn-comment: #008000; --syn-variable:#001080;
+
+    --smoke: rgba(255,255,255,0.6);
+    --scrollbar: #CFCFCF;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0;
+      font-family: "Segoe UI", "Segoe UI Variable Text", system-ui, sans-serif; }
+
+  body { background: #121212; padding: 15px; overflow-x: auto; color-scheme: dark; }
+  [data-theme="light"] body, body:has([data-theme="light"]) { background: #ECECEC; color-scheme: light; }
+  .proto-hint { color: var(--fg2); font-size: 12px; text-align: center; margin: 10px 0; }
+
+  /* ---------- 图标基座：16px 描边型（缺失时 SVG 按 300×150 默认尺寸渲染） ---------- */
+  .l-icon { width: 16px; height: 16px; fill: none; stroke: currentColor;
+    stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+    display: inline-block; vertical-align: middle; flex-shrink: 0; }
+  .l-icon.large { width: 18px; height: 18px; }
+  .l-icon.small { width: 13px; height: 13px; }
+
+  /* ---------- 窗口：1180×760，无圆角（VS Code 窗口本身直角） ---------- */
+  .window { width: 1180px; height: 760px; margin: 0 auto;
+    background: var(--editor-bg); border: 1px solid var(--widget-border);
+    display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: 0 16px 40px rgba(0,0,0,0.5); color: var(--fg0); font-size: 12px; }
+
+  /* ---------- 标题/菜单栏合一：30px ---------- */
+  .title-bar { height: 30px; background: var(--titleBar-bg);
+    display: flex; align-items: center; justify-content: space-between;
+    user-select: none; flex-shrink: 0; }
+  .title-left { display: flex; align-items: center; gap: 12px; padding-left: 10px; }
+  .app-title { display: flex; align-items: center; gap: 6px; color: var(--fg0); font-size: 12px; }
+  .app-title .l-icon { color: var(--tab-activeBorder); }
+  .menu { display: flex; gap: 8px; color: var(--fg1); font-size: 11.5px; }
+  .menu span { padding: 2px 6px; border-radius: 2px; cursor: default; }
+  .menu span:hover { background: rgba(255,255,255,0.09); color: var(--fg0); }
+  [data-theme="light"] .menu span:hover { background: rgba(0,0,0,0.07); }
+
+  .win-controls { display: flex; height: 100%; }
+  .win-btn { width: 44px; height: 100%; border: none; background: transparent;
+    color: var(--fg1); cursor: pointer; display: flex; align-items: center;
+    justify-content: center; }
+  .win-btn:hover { background: rgba(255,255,255,0.1); color: var(--fg0); }
+  .win-btn.close:hover { background: #C42B1C; color: #FFFFFF; }
+  .win-icon { width: 10px; height: 10px; fill: currentColor; }
+
+  .app-body { display: flex; flex: 1; overflow: hidden; }
+
+  /* ---------- Activity Bar：44px，激活项白色左指示条 ---------- */
+  .nav-rail { width: 44px; background: var(--activityBar-bg);
+    display: flex; flex-direction: column; align-items: center;
+    padding: 4px 0; justify-content: space-between; flex-shrink: 0; }
+  .nav-group { display: flex; flex-direction: column; align-items: center; width: 100%; }
+  .nav-item { position: relative; width: 44px; height: 44px; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 2px; color: var(--activityBar-fg);
+    cursor: pointer; }
+  .nav-item:hover { color: var(--activityBar-active); }
+  .nav-item.active { color: var(--activityBar-active); }
+  .nav-item.active::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px;
+    width: 2px; background: var(--activityBar-active); }
+  .nav-item span { font-size: 9.5px; letter-spacing: 0.2px; }
+
+  .workspace-container { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+  .module-view { flex: 1; display: none; flex-direction: column; overflow: hidden; }
+  .module-view.active { display: flex; }
+
+  /* ---------- 工具行：26px 紧凑命令条 ---------- */
+  .toolbar { min-height: 28px; padding: 3px 8px; display: flex; gap: 6px; align-items: center;
+    justify-content: space-between; flex-shrink: 0; }
+  .toolbar-group { display: flex; gap: 6px; align-items: center; }
+
+  /* ---------- Button：22px 高，2px 圆角 ---------- */
+  .btn-primary { height: 22px; padding: 0 10px; border-radius: var(--radius); border: none;
+    background: var(--button-bg); color: #FFFFFF; font-size: 11.5px; font-weight: 400;
+    display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  .btn-primary:hover { background: var(--button-hover); }
+  .btn-primary:active { background: var(--button-press); }
+  .btn-secondary { height: 22px; padding: 0 10px; border-radius: var(--radius);
+    border: 1px solid var(--widget-border); background: var(--button-secondary);
+    color: var(--fg0); font-size: 11.5px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  .btn-secondary:hover { background: var(--list-hover); border-color: var(--focusBorder); }
+  .btn-icon { height: 22px; width: 22px; border: none; background: transparent; border-radius: var(--radius);
+    color: var(--fg1); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+  .btn-icon:hover { background: var(--list-hover); color: var(--fg0); }
+  .btn-icon:focus-visible, .btn-primary:focus-visible, .btn-secondary:focus-visible,
+  .input-v:focus-visible, .select-v:focus-visible, select:focus-visible { outline: 1px solid var(--focusBorder); outline-offset: -1px; }
+
+  /* ---------- Select / Input：扁平、聚焦 1px 蓝边 ---------- */
+  .select-box { position: relative; display: inline-flex; align-items: center;
+    background: var(--input-bg); border: 1px solid var(--input-border);
+    border-radius: var(--radius); height: 22px; padding: 0 6px; gap: 5px; color: var(--fg0); }
+  .select-box:hover { border-color: var(--focusBorder); }
+  .select-box.highlight { border-color: var(--focusBorder); }
+  .select-box.highlight .select-icon { color: var(--info); }
+  .select-box .select-icon { color: var(--fg2); }
+  .select-box select { background: transparent; border: none; outline: none; color: inherit;
+    font-size: 11.5px; cursor: pointer; appearance: none; -webkit-appearance: none;
+    padding-right: 14px; width: 100%; }
+  .select-box select option { background: var(--dropdown-bg); color: var(--fg0); }
+  .select-box .chevron-icon { position: absolute; right: 5px; pointer-events: none; color: var(--fg2); }
+  .input-v, .select-v { height: 22px; background: var(--input-bg); border: 1px solid var(--input-border);
+    border-radius: var(--radius); color: var(--fg0); padding: 0 7px; outline: none; font-size: 11.5px; }
+  .input-v::placeholder { color: var(--fg3); }
+
+  /* ---------- Chip：VS Code 无 chip 概念，用 tag/过滤块近似（22px） ---------- */
+  .chip { height: 22px; padding: 0 7px; border-radius: var(--radius); border: 1px solid var(--widget-border);
+    background: transparent; color: var(--fg1); display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11px; cursor: pointer; }
+  .chip:hover { background: var(--list-hover); color: var(--fg0); }
+  .chip.selected { background: var(--list-active); color: var(--list-fg-active); border-color: transparent; }
+
+  /* ---------- 面板 / 标题：VS Code Section Header 22px ---------- */
+  .card-box { background: var(--sideBar-bg); border: 1px solid var(--widget-border);
+    display: flex; flex-direction: column; overflow: hidden; }
+  .card-header { padding: 0 8px; height: 22px; background: var(--pane-header); font-weight: 600;
+    font-size: 11px; letter-spacing: 0.3px; border-bottom: 1px solid var(--widget-border);
+    display: flex; justify-content: space-between; align-items: center; color: var(--fg0); }
+  .table-scroll { flex: 1; overflow: auto; }
+  .table-scroll::-webkit-scrollbar { width: 10px; height: 10px; }
+  .table-scroll::-webkit-scrollbar-thumb { background: var(--scrollbar); }
+
+  /* ---------- 表格：行高 19px 密集网格 ---------- */
+  table { width: 100%; border-collapse: collapse; text-align: left; }
+  th { background: var(--pane-header); color: var(--fg1); font-weight: 600; font-size: 10.5px;
+    padding: 3px 8px; border-bottom: 1px solid var(--widget-border);
+    position: sticky; top: 0; z-index: 2; white-space: nowrap; }
+  td { padding: 2px 8px; height: 19px; color: var(--fg0); border-bottom: 1px solid transparent;
+    font-family: "Cascadia Mono", "Consolas", monospace; font-size: 11px; white-space: nowrap; }
+  tr:hover { background: var(--list-hover); cursor: pointer; }
+  tr.selected { background: var(--list-active) !important; }
+  tr.selected td { color: var(--list-fg-active); }
+
+  /* ---------- Badge：VS Code 式小色块 ---------- */
+  .badge { display: inline-flex; align-items: center; padding: 1px 5px; border-radius: 2px;
+    font-size: 9.5px; font-weight: 600; }
+  .badge.success { background: var(--successBg); color: var(--success); }
+  .badge.warning { background: var(--warningBg); color: var(--warning); }
+  .badge.error   { background: var(--errorBg);   color: var(--error); }
+  .badge.info    { background: var(--infoBg);    color: var(--info); }
+  /* 选中行（深蓝底）内的 badge：反白叠加，避免浅色主题 tint 与蓝底混色后不可读 */
+  tr.selected .badge, .tree-node.active .badge {
+    background: rgba(255,255,255,0.22); color: #FFFFFF; }
+
+  .sql-kw  { color: var(--syn-keyword); }
+  .sql-ctl { color: var(--syn-control); }
+  .sql-str { color: var(--syn-string); }
+  .sql-func { color: var(--syn-function); }
+  .sql-num { color: var(--syn-number); }
+  .sql-tbl { color: var(--syn-type); }
+  .sql-var { color: var(--syn-variable); }
+
+  /* ---------- 树：20px 行高，深缩进 ---------- */
+  .schema-tree { width: 185px; background: var(--sideBar-bg); border-right: 1px solid var(--widget-border); }
+  .tree-node { padding: 1px 8px 1px 12px; height: 20px; color: var(--list-fg); cursor: pointer;
+    display: flex; align-items: center; gap: 4px; font-size: 11.5px; }
+  .tree-node:hover { background: var(--list-hover); }
+  .tree-node.active { background: var(--list-active); color: var(--list-fg-active); }
+  .tree-node .chev { width: 8px; color: var(--fg3); font-size: 8px; }
+  .tree-node.active .chev { color: inherit; }
+
+  /* ---------- 页签（VS Code Editor Tabs） ---------- */
+  .tab-bar { display: flex; height: 28px; background: var(--tabBar-bg); flex-shrink: 0;
+    border-bottom: 1px solid var(--widget-border); }
+  .tab { display: flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px 0 10px;
+    background: var(--tab-inactive); color: var(--fg2); font-size: 11.5px; cursor: pointer;
+    border-right: 1px solid var(--widget-border); position: relative; }
+  .tab.active { background: var(--tab-active); color: var(--fg0); }
+  .tab.active::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 1px;
+    background: var(--tab-activeBorder); }
+  .tab .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--fg2); }
+  .tab.active .dot { background: #E8A64D; }
+
+  .form-group { display: flex; flex-direction: column; gap: 3px; }
+  .form-label { color: var(--fg1); font-size: 11px; }
+
+  /* ---------- Status Bar：22px 蓝底白字 ---------- */
+  .status-bar { height: 22px; background: var(--statusBar-bg); color: var(--statusBar-fg);
+    display: flex; align-items: center; justify-content: space-between; padding: 0 8px;
+    font-size: 11px; flex-shrink: 0; }
+  .status-bar .sb-group { display: flex; gap: 10px; align-items: center; }
+  .status-bar .sb-item { display: inline-flex; gap: 4px; align-items: center; opacity: 0.93; }
+  .status-bar .sb-item:hover { opacity: 1; background: rgba(255,255,255,0.12); }
+</style>
+</head>
+<body>
+
+<!-- 图标沿用 Lucide 线框风格（VS Code 内置 Seti/Codicon 亦为细线几何） -->
+<svg style="display: none;">
+  <defs>
+    <g id="icon-logo"><path d="m12 3-9 5 9 5 9-5-9-5z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></g>
+    <g id="icon-nav-trace"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></g>
+    <g id="icon-nav-oracle"><path d="m10 10-6.157 6.162a2 2 0 0 0-.5.873l-1.31 4.606a.5.5 0 0 0 .626.627l4.606-1.31a2 2 0 0 0 .873-.5L14 14"/><path d="m14 14 7-7a3 3 0 0 0-4-4l-7 7"/><path d="M8 8a2 2 0 0 0 2 2"/></g>
+    <g id="icon-nav-query"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></g>
+    <g id="icon-nav-api"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></g>
+    <g id="icon-nav-ssh"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2"/></g>
+    <g id="icon-nav-settings"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></g>
+    <g id="icon-database"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></g>
+    <g id="icon-network"><rect width="6" height="6" x="2" y="15" rx="1"/><rect width="6" height="6" x="16" y="15" rx="1"/><rect width="6" height="6" x="9" y="3" rx="1"/><path d="M5 15v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 9v3"/></g>
+    <g id="icon-server"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></g>
+    <g id="icon-chevron-down"><path d="m6 9 6 6 6-6"/></g>
+    <g id="icon-play"><polygon points="6 3 20 12 6 21 6 3"/></g>
+    <g id="icon-pause"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></g>
+    <g id="icon-trash"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></g>
+    <g id="icon-export"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></g>
+    <g id="icon-search"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></g>
+    <g id="icon-zap"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></g>
+    <g id="icon-sparkles"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></g>
+    <g id="icon-slash"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></g>
+    <g id="icon-send"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></g>
+    <g id="icon-plus"><path d="M5 12h14"/><path d="M12 5v14"/></g>
+    <g id="icon-x"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></g>
+    <g id="icon-refresh"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></g>
+    <g id="icon-folder"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 8 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></g>
+    <g id="icon-table"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 9v12"/></g>
+    <g id="icon-save"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></g>
+    <g id="icon-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></g>
+    <g id="icon-moon"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></g>
+    <g id="icon-error"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></g>
+    <g id="icon-warn"><path d="M12 3 2.5 20h19L12 3z"/><path d="M12 10v4M12 17h.01"/></g>
+  </defs>
+</svg>
+
+<div class="window">
+  <div class="title-bar">
+    <div class="title-left">
+      <div class="app-title">
+        <svg class="l-icon"><use href="#icon-logo"/></svg>
+        <span id="titleText">DB & Ops Studio 2026 — [SQL Server 实时跟踪]</span>
+      </div>
+      <div class="menu"><span>文件</span><span>编辑</span><span>查看</span><span>跟踪</span><span>终端</span><span>帮助</span></div>
+    </div>
+    <div class="win-controls">
+      <button class="win-btn" title="切换浅/深色" onclick="toggleTheme()">
+        <svg class="l-icon"><use href="#icon-moon" id="themeIcon"/></svg>
+      </button>
+      <button class="win-btn" title="最小化"><svg class="win-icon" viewBox="0 0 10 10"><path d="M0 5h10v1H0z"/></svg></button>
+      <button class="win-btn" title="最大化"><svg class="win-icon" viewBox="0 0 10 10"><path d="M1 1v8h8V1H1zm1 1h6v6H2V2z"/></svg></button>
+      <button class="win-btn close" title="关闭"><svg class="win-icon" viewBox="0 0 10 10"><path d="M1 0L0 1l4 4-4 4 1 1 4-4 4 4 1-1-4-4 4-4-1-1-4 4z"/></svg></button>
+    </div>
+  </div>
+
+  <div class="app-body">
+    <div class="nav-rail">
+      <div class="nav-group">
+        <div class="nav-item active" onclick="switchTab('mssql', 'SQL Server 实时跟踪', this)">
+          <svg class="l-icon large"><use href="#icon-nav-trace"/></svg><span>跟踪</span>
+        </div>
+        <div class="nav-item" onclick="switchTab('oracle', 'Oracle 性能与会话跟踪', this)">
+          <svg class="l-icon large"><use href="#icon-nav-oracle"/></svg><span>Oracle</span>
+        </div>
+        <div class="nav-item" onclick="switchTab('query', 'SQL 查询与分析器', this)">
+          <svg class="l-icon large"><use href="#icon-nav-query"/></svg><span>查询</span>
+        </div>
+        <div class="nav-item" onclick="switchTab('api', 'REST API 接口调试', this)">
+          <svg class="l-icon large"><use href="#icon-nav-api"/></svg><span>API</span>
+        </div>
+        <div class="nav-item" onclick="switchTab('ssh', 'SSH 远程终端 &amp; SFTP', this)">
+          <svg class="l-icon large"><use href="#icon-nav-ssh"/></svg><span>SSH</span>
+        </div>
+      </div>
+      <div class="nav-group">
+        <div class="nav-item" onclick="switchTab('settings', '全局连接与凭据配置中心', this)">
+          <svg class="l-icon large"><use href="#icon-nav-settings"/></svg><span>设置</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="workspace-container">
+
+      <!-- ================= 模块 1: SQL Server 跟踪 ================= -->
+      <div id="tab-mssql" class="module-view active">
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <div class="select-box highlight" style="width: 240px;">
+              <svg class="l-icon select-icon small"><use href="#icon-database"/></svg>
+              <select><option>生产-ERP主库 (localhost\SQLEXPRESS)</option><option>预发-OrderDB (10.0.0.5:1433)</option></select>
+              <svg class="l-icon small chevron-icon"><use href="#icon-chevron-down"/></svg>
+            </div>
+            <button class="btn-primary"><svg class="l-icon small"><use href="#icon-play"/></svg> 跟踪中</button>
+            <button class="btn-secondary"><svg class="l-icon small"><use href="#icon-pause"/></svg> 暂停</button>
+            <button class="btn-secondary"><svg class="l-icon small"><use href="#icon-trash"/></svg> 清空</button>
+          </div>
+          <div class="toolbar-group">
+            <div style="position: relative; display: flex; align-items: center;">
+              <input type="text" class="input-v" placeholder="搜索 (Ctrl+F)" style="width: 130px; padding-left: 24px;">
+              <svg class="l-icon small" style="position: absolute; left: 6px; color: var(--fg3);"><use href="#icon-search"/></svg>
+            </div>
+            <button class="btn-secondary"><svg class="l-icon small"><use href="#icon-export"/></svg> 导出 TRC</button>
+          </div>
+        </div>
+
+        <div class="toolbar" style="min-height: 24px;">
+          <div class="toolbar-group">
+            <div class="chip selected">SPID: 54 <svg class="l-icon small"><use href="#icon-x"/></svg></div>
+            <div class="chip selected">耗时 &gt; 50ms <svg class="l-icon small"><use href="#icon-x"/></svg></div>
+            <div class="chip selected">库: ERP_PROD <svg class="l-icon small"><use href="#icon-x"/></svg></div>
+            <div class="chip" style="border-style: dashed;"><svg class="l-icon small"><use href="#icon-plus"/></svg> 筛选</div>
+          </div>
+          <label style="color: var(--fg1); cursor: pointer; font-size: 11.5px;"><input type="checkbox" checked> 自动滚屏</label>
+        </div>
+
+        <div class="card-box" style="flex: 1; margin: 0 6px;">
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr><th style="width: 44px;">#</th><th>EventClass</th><th>状态</th><th>耗时(ms)</th><th>CPU</th><th>Reads</th><th>Writes</th><th>SPID</th><th>应用程序</th><th>数据库</th><th>执行语句 / RPC 批处理</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>1041</td><td>SQL:BatchCompleted</td><td><span class="badge success">OK</span></td><td>1.2</td><td>0</td><td>14</td><td>0</td><td>54</td><td>OrderSyncService</td><td>ERP_PROD</td><td>SELECT id, status FROM sys_orders WHERE is_del = 0</td></tr>
+                <tr class="selected"><td>1042</td><td>RPC:Completed</td><td><span class="badge warning">SLOW</span></td><td>340.5</td><td>310</td><td>4,120</td><td>12</td><td>89</td><td>ReportWorkerJob</td><td>ERP_PROD</td><td>EXEC sp_executesql N'SELECT * FROM v_sales_stats WHERE c_date &gt;= @dt', @dt='2026-08-01'</td></tr>
+                <tr><td>1043</td><td>SQL:BatchCompleted</td><td><span class="badge success">OK</span></td><td>8.0</td><td>10</td><td>86</td><td>4</td><td>54</td><td>OrderSyncService</td><td>ERP_PROD</td><td>UPDATE app_wallet SET balance = balance - 100 WHERE uid = 9021</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div style="height: 138px; margin: 6px; display: flex; flex-direction: column;">
+          <div class="card-box" style="flex: 1;">
+            <div class="card-header">
+              <span style="color: var(--syn-type);">T-SCOPE 1042 · sp_executesql · ERP_PROD</span>
+              <span style="color: var(--fg2); font-weight: 400;">Reads: 4,120 | CPU: 310ms | 10:24:31.482</span>
+            </div>
+            <div style="padding: 6px 10px; font-family: 'Cascadia Mono',monospace; overflow-y: auto; line-height: 1.55; font-size: 11.5px; background: var(--editor-bg); color: var(--editor-fg); flex: 1;">
+              <span class="sql-ctl">EXEC</span> <span class="sql-func">sp_executesql</span> N'<span class="sql-kw">SELECT</span> * <span class="sql-kw">FROM</span> <span class="sql-tbl">v_sales_stats</span> <span class="sql-kw">WITH</span>(NOLOCK) <span class="sql-kw">WHERE</span> <span class="sql-var">c_date</span> &gt;= <span class="sql-var">@dt</span>', N'@dt date', <span class="sql-var">@dt</span>=<span class="sql-str">'2026-08-01'</span>;
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================= 模块 2: Oracle 跟踪 ================= -->
+      <div id="tab-oracle" class="module-view">
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <div class="select-box highlight" style="width: 240px;">
+              <svg class="l-icon select-icon small"><use href="#icon-database"/></svg>
+              <select><option>核心-账务库 (10.0.0.8:1521/ORCL)</option><option>备用-分析库 (10.0.0.9:1521/ORCL)</option></select>
+              <svg class="l-icon small chevron-icon"><use href="#icon-chevron-down"/></svg>
+            </div>
+            <button class="btn-primary"><svg class="l-icon small"><use href="#icon-refresh"/></svg> 刷新会话流</button>
+            <button class="btn-secondary"><svg class="l-icon small"><use href="#icon-zap"/></svg> 10046 Trace</button>
+            <button class="btn-secondary" style="color: var(--error); border-color: var(--error);"><svg class="l-icon small"><use href="#icon-slash"/></svg> Kill Session</button>
+          </div>
+          <div class="toolbar-group">
+            <div style="position: relative; display: flex; align-items: center;">
+              <input type="text" class="input-v" placeholder="过滤 SID / 用户..." style="width: 130px; padding-left: 24px;">
+              <svg class="l-icon small" style="position: absolute; left: 6px; color: var(--fg3);"><use href="#icon-search"/></svg>
+            </div>
+            <button class="btn-secondary">Top SQL</button>
+          </div>
+        </div>
+
+        <div style="display: flex; flex: 1; gap: 6px; padding: 0 6px 6px; overflow: hidden;">
+          <div class="card-box" style="width: 45%;">
+            <div class="card-header"><span>活动会话 · V$SESSION (4)</span><span style="color: var(--fg2); font-weight: 400;">1s 轮询</span></div>
+            <div class="table-scroll">
+              <table>
+                <thead><tr><th>SID,SERIAL#</th><th>状态</th><th>用户名</th><th>等待事件</th><th>耗时</th></tr></thead>
+                <tbody>
+                  <tr class="selected"><td>142, 5912</td><td><span class="badge success">ACTIVE</span></td><td>CRM_APP</td><td>db file sequential read</td><td>1.4s</td></tr>
+                  <tr><td>88, 12001</td><td><span class="badge error">LOCKED</span></td><td>BILLING</td><td>enq: TX - row lock contention</td><td>45.2s</td></tr>
+                  <tr><td>204, 332</td><td><span class="badge info">INACTIVE</span></td><td>SYS</td><td>SQL*Net message from client</td><td>0.1s</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div style="flex: 1; display: flex; flex-direction: column; gap: 6px;">
+            <div class="card-box" style="flex: 1;">
+              <div class="card-header"><span>SQL_ID 8q3v5p0m4x9zy</span></div>
+              <div style="padding: 6px 10px; font-family: 'Cascadia Mono',monospace; line-height: 1.55; overflow-y: auto; font-size: 11.5px; background: var(--editor-bg); color: var(--editor-fg);">
+                <span class="sql-kw">SELECT</span> <span class="sql-var">c</span>.cust_name, <span class="sql-func">SUM</span>(<span class="sql-var">o</span>.order_amount)<br>
+                <span class="sql-kw">FROM</span> <span class="sql-tbl">customers</span> <span class="sql-var">c</span><br>
+                <span class="sql-kw">JOIN</span> <span class="sql-tbl">orders</span> <span class="sql-var">o</span> <span class="sql-kw">ON</span> <span class="sql-var">c</span>.cust_id = <span class="sql-var">o</span>.cust_id<br>
+                <span class="sql-kw">WHERE</span> <span class="sql-var">o</span>.order_date &gt;= <span class="sql-func">TRUNC</span>(<span class="sql-kw">SYSDATE</span>) - <span class="sql-num">30</span><br>
+                <span class="sql-kw">GROUP BY</span> <span class="sql-var">c</span>.cust_name <span class="sql-kw">FOR UPDATE</span>;
+              </div>
+            </div>
+            <div class="card-box" style="height: 132px;">
+              <div class="card-header"><span>Explain Plan</span></div>
+              <div style="padding: 5px 10px; font-family: 'Cascadia Mono',monospace; font-size: 10.5px; overflow-y: auto; color: var(--fg1); line-height: 1.55; background: var(--editor-bg);">
+                0 | SELECT STATEMENT (Optimizer=ALL_ROWS, Cost=452, Bytes=80K)<br>
+                1 | &nbsp;&nbsp;HASH GROUP BY<br>
+                2 | &nbsp;&nbsp;&nbsp;&nbsp;NESTED LOOPS<br>
+                3 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;TABLE ACCESS FULL (CUSTOMERS)<br>
+                4 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;INDEX RANGE SCAN (IDX_ORDERS_DATE)
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================= 模块 3: SQL 查询（VS Code 式编辑器工作台） ================= -->
+      <div id="tab-query" class="module-view">
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <div class="select-box highlight" style="width: 200px;">
+              <svg class="l-icon select-icon small"><use href="#icon-database"/></svg>
+              <select><option>生产-ERP主库 (MSSQL)</option><option>核心-账务库 (Oracle 19c)</option></select>
+              <svg class="l-icon small chevron-icon"><use href="#icon-chevron-down"/></svg>
+            </div>
+            <div class="select-box" style="width: 92px;">
+              <select><option>dbo</option><option>sys</option></select>
+              <svg class="l-icon small chevron-icon"><use href="#icon-chevron-down"/></svg>
+            </div>
+            <button class="btn-secondary"><svg class="l-icon small"><use href="#icon-plus"/></svg></button>
+          </div>
+          <div class="toolbar-group">
+            <button class="btn-primary"><svg class="l-icon small"><use href="#icon-play"/></svg> 执行 F5</button>
+            <button class="btn-secondary"><svg class="l-icon small"><use href="#icon-zap"/></svg> 解释计划</button>
+            <button class="btn-secondary"><svg class="l-icon small"><use href="#icon-sparkles"/></svg> 美化</button>
+          </div>
+        </div>
+
+        <div style="display: flex; flex: 1; overflow: hidden;">
+          <!-- 对象资源管理器：Side Bar -->
+          <div class="schema-tree" style="display: flex; flex-direction: column;">
+            <div class="card-header" style="background: var(--sideBar-bg); border-bottom: none; letter-spacing: 0.6px;"><span>对象资源管理器</span>
+              <div style="display: flex; gap: 2px;">
+                <button class="btn-icon"><svg class="l-icon small"><use href="#icon-refresh"/></svg></button>
+                <button class="btn-icon"><svg class="l-icon small"><use href="#icon-x"/></svg></button>
+              </div>
+            </div>
+            <div style="flex: 1; overflow-y: auto; padding: 2px 0;">
+              <div class="tree-node"><span class="chev">▾</span> <svg class="l-icon small"><use href="#icon-server"/></svg> 生产-ERP主库</div>
+              <div class="tree-node" style="padding-left: 22px;"><span class="chev">▾</span> <svg class="l-icon small"><use href="#icon-database"/></svg> ERP_PROD</div>
+              <div class="tree-node active" style="padding-left: 36px;"><span class="chev">▾</span> <svg class="l-icon small"><use href="#icon-folder"/></svg> 表 (42)</div>
+              <div class="tree-node" style="padding-left: 54px;"><svg class="l-icon small"><use href="#icon-table"/></svg> app_users</div>
+              <div class="tree-node" style="padding-left: 54px;"><svg class="l-icon small"><use href="#icon-table"/></svg> app_orders</div>
+              <div class="tree-node" style="padding-left: 54px;"><svg class="l-icon small"><use href="#icon-table"/></svg> sys_config</div>
+              <div class="tree-node" style="padding-left: 36px;"><span class="chev">▸</span> <svg class="l-icon small"><use href="#icon-folder"/></svg> 视图 (12)</div>
+              <div class="tree-node" style="padding-left: 36px;"><span class="chev">▸</span> <svg class="l-icon small"><use href="#icon-folder"/></svg> 存储过程 (7)</div>
+              <div class="tree-node" style="padding-left: 22px;"><span class="chev">▸</span> <svg class="l-icon small"><use href="#icon-database"/></svg> master</div>
+            </div>
+          </div>
+
+          <!-- 编辑器 + 结果：分组面板 -->
+          <div style="flex: 1; display: flex; flex-direction: column; overflow: hidden;">
+            <div class="tab-bar">
+              <div class="tab active"><svg class="l-icon small"><use href="#icon-nav-query"/></svg> Query_ERP.sql <svg class="l-icon small"><use href="#icon-x"/></svg></div>
+              <div class="tab"><span class="dot"></span> Report_stats.sql <svg class="l-icon small"><use href="#icon-x"/></svg></div>
+            </div>
+            <div style="display: flex; align-items: center; height: 20px; background: var(--breadcrumb-bg); padding: 0 8px; font-size: 10.5px; color: var(--fg2); border-bottom: 1px solid var(--widget-border);">
+              ERP_PROD &nbsp;›&nbsp; dbo &nbsp;›&nbsp; <span style="color: var(--fg0);">Query_ERP.sql</span>
+              <span style="margin-left: auto;">UTF-8 · CRLF · T-SQL</span>
+            </div>
+            <div style="display: flex; flex: 1; min-height: 90px; background: var(--editor-bg);">
+              <div style="width: 38px; padding: 5px 0; color: var(--lineNumber); text-align: right; user-select: none; font-family: 'Cascadia Mono',monospace; font-size: 11px; line-height: 1.55;">
+                1<br>2<br>3<br>4<br>5
+              </div>
+              <div style="flex: 1; padding: 5px 12px; font-family: 'Cascadia Mono',monospace; font-size: 12px; line-height: 1.55; overflow-y: auto; color: var(--editor-fg);">
+                <span class="sql-kw">SELECT</span> <span class="sql-var">u</span>.id, <span class="sql-var">u</span>.username, <span class="sql-var">u</span>.email, <span class="sql-func">COUNT</span>(<span class="sql-var">o</span>.id) <span class="sql-kw">AS</span> total_orders<br>
+                <span class="sql-kw">FROM</span> <span class="sql-tbl">app_users</span> <span class="sql-var">u</span><br>
+                <span class="sql-kw">LEFT JOIN</span> <span class="sql-tbl">app_orders</span> <span class="sql-var">o</span> <span class="sql-kw">ON</span> <span class="sql-var">u</span>.id = <span class="sql-var">o</span>.user_id<br>
+                <span class="sql-kw">WHERE</span> <span class="sql-var">u</span>.status = <span class="sql-str">'ACTIVE'</span> <span class="sql-kw">AND</span> <span class="sql-var">u</span>.created_at &gt;= <span class="sql-str">'2026-01-01'</span><br>
+                <span class="sql-kw">GROUP BY</span> <span class="sql-var">u</span>.id, <span class="sql-var">u</span>.username, <span class="sql-var">u</span>.email <span class="sql-kw">ORDER BY</span> total_orders <span class="sql-kw">DESC</span>;
+              </div>
+            </div>
+
+            <!-- 结果面板：PANEL 头 + 网格 -->
+            <div style="display: flex; flex-direction: column; height: 44%; border-top: 1px solid var(--widget-border); background: var(--sideBar-bg);">
+              <div class="card-header">
+                <div style="display: flex; gap: 2px;">
+                  <button class="btn-secondary" style="height: 18px; font-size: 10.5px; border-color: transparent; background: rgba(255,255,255,0.09);">结果集 1 · 1,024 行</button>
+                  <button class="btn-secondary" style="height: 18px; font-size: 10.5px; border-color: transparent;">消息</button>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center; color: var(--fg2); font-weight: 400;">
+                  <span style="font-size: 10.5px;">耗时 14.2ms</span>
+                  <button class="btn-icon"><svg class="l-icon small"><use href="#icon-export"/></svg></button>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <table>
+                  <thead><tr><th style="width: 36px;">#</th><th>ID (int)</th><th>USERNAME</th><th>EMAIL</th><th>TOTAL_ORDERS</th><th>STATUS</th></tr></thead>
+                  <tbody>
+                    <tr><td>1</td><td>10001</td><td>alex_developer</td><td>alex@cloud.corp</td><td>152</td><td><span class="badge success">ACTIVE</span></td></tr>
+                    <tr class="selected"><td>2</td><td>10002</td><td>sarah_dba</td><td>sarah@cloud.corp</td><td>98</td><td><span class="badge success">ACTIVE</span></td></tr>
+                    <tr><td>3</td><td>10003</td><td>michael_ops</td><td>m_ops@internal.net</td><td>44</td><td><span class="badge success">ACTIVE</span></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================= 模块 4: API 调试器 ================= -->
+      <div id="tab-api" class="module-view">
+        <div class="toolbar">
+          <div class="toolbar-group" style="flex: 1;">
+            <div class="select-box highlight" style="width: 180px;">
+              <svg class="l-icon select-icon small"><use href="#icon-network"/></svg>
+              <select><option>PROD_GATEWAY (生产网关)</option><option>TEST_ENV (测试集群)</option></select>
+              <svg class="l-icon small chevron-icon"><use href="#icon-chevron-down"/></svg>
+            </div>
+            <div class="select-box" style="width: 88px; color: var(--success); font-weight: 600;">
+              <select><option>POST</option><option>GET</option><option>PUT</option><option>DELETE</option></select>
+              <svg class="l-icon small chevron-icon"><use href="#icon-chevron-down"/></svg>
+            </div>
+            <input type="text" class="input-v" style="flex: 1; font-family: 'Cascadia Mono',monospace; font-size: 11px;" value="https://api.internal.corp/v2/auth/oauth/token">
+            <button class="btn-primary"><svg class="l-icon small"><use href="#icon-send"/></svg> 发送 Ctrl+Enter</button>
+          </div>
+        </div>
+
+        <div style="display: flex; flex: 1; gap: 6px; padding: 0 6px 6px; overflow: hidden;">
+          <div class="card-box" style="width: 45%;">
+            <div class="card-header" style="gap: 4px; justify-content: flex-start;">
+              <button class="btn-secondary" style="height: 18px; font-size: 10.5px; border-color: transparent; background: rgba(255,255,255,0.09);">Body</button>
+              <button class="btn-secondary" style="height: 18px; font-size: 10.5px; border-color: transparent;">Headers 3</button>
+              <button class="btn-secondary" style="height: 18px; font-size: 10.5px; border-color: transparent;">Params</button>
+              <button class="btn-secondary" style="height: 18px; font-size: 10.5px; border-color: transparent;">Auth</button>
+            </div>
+            <div style="flex: 1; padding: 6px 10px; font-family: 'Cascadia Mono',monospace; background: var(--editor-bg); overflow-y: auto; line-height: 1.55; font-size: 11.5px;">
+              {<br>
+              &nbsp;&nbsp;<span class="sql-var">"grant_type"</span>: <span class="sql-str">"client_credentials"</span>,<br>
+              &nbsp;&nbsp;<span class="sql-var">"client_id"</span>: <span class="sql-str">"{{GLOBAL_CLIENT_ID}}"</span>,<br>
+              &nbsp;&nbsp;<span class="sql-var">"client_secret"</span>: <span class="sql-str">"{{GLOBAL_SECRET}}"</span><br>
+              }
+            </div>
+          </div>
+
+          <div class="card-box" style="flex: 1;">
+            <div class="card-header">
+              <span>响应</span>
+              <div style="display: flex; gap: 8px; align-items: center; font-weight: 400;">
+                <span class="badge success">200 OK</span>
+                <span style="color: var(--fg2); font-size: 10.5px;">38ms · 1.2KB</span>
+              </div>
+            </div>
+            <div style="flex: 1; padding: 6px 10px; font-family: 'Cascadia Mono',monospace; overflow-y: auto; background: var(--editor-bg); line-height: 1.55; font-size: 11.5px;">
+              {<br>
+              &nbsp;&nbsp;<span class="sql-var">"code"</span>: <span class="sql-num">0</span>,<br>
+              &nbsp;&nbsp;<span class="sql-var">"message"</span>: <span class="sql-str">"success"</span>,<br>
+              &nbsp;&nbsp;<span class="sql-var">"data"</span>: {<br>
+              &nbsp;&nbsp;&nbsp;&nbsp;<span class="sql-var">"access_token"</span>: <span class="sql-str">"eyJhbGciOiJIUzI1NiIsInR5cCI6..."</span>,<br>
+              &nbsp;&nbsp;&nbsp;&nbsp;<span class="sql-var">"token_type"</span>: <span class="sql-str">"Bearer"</span>,<br>
+              &nbsp;&nbsp;&nbsp;&nbsp;<span class="sql-var">"expires_in"</span>: <span class="sql-num">7200</span><br>
+              &nbsp;&nbsp;}<br>
+              }
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================= 模块 5: SSH 终端（集成终端样式） ================= -->
+      <div id="tab-ssh" class="module-view">
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <div class="select-box highlight" style="width: 230px;">
+              <svg class="l-icon select-icon small"><use href="#icon-server"/></svg>
+              <select><option>生产-Node01 (root@10.0.0.12)</option><option>跳板机-Bastion (admin@10.0.0.2)</option></select>
+              <svg class="l-icon small chevron-icon"><use href="#icon-chevron-down"/></svg>
+            </div>
+            <div class="chip selected">bash · Node01 <svg class="l-icon small"><use href="#icon-x"/></svg></div>
+          </div>
+          <div class="toolbar-group">
+            <button class="btn-secondary"><svg class="l-icon small"><use href="#icon-folder"/></svg> SFTP</button>
+            <button class="btn-secondary"><svg class="l-icon small"><use href="#icon-zap"/></svg> 快捷脚本</button>
+          </div>
+        </div>
+
+        <div class="tab-bar" style="margin: 0 6px; border-top: 1px solid var(--widget-border);">
+          <div class="tab active"><span class="dot" style="background: var(--success);"></span> 1: bash — root@prod-cluster-01</div>
+          <div class="tab"><svg class="l-icon small"><use href="#icon-plus"/></svg></div>
+        </div>
+        <div class="card-box" style="flex: 1; margin: 0 6px 4px; background: var(--term-bg); border-top: none;">
+          <div style="padding: 8px 12px; font-family: 'Cascadia Mono',monospace; font-size: 12.5px; line-height: 1.5; overflow-y: auto; color: var(--term-fg);">
+            <div style="color: var(--syn-comment);">Last login: Sun Aug 16 00:20:14 2026 from 192.168.1.50</div>
+            <div><span style="color: var(--syn-type);">[root@prod-cluster-01 ~]#</span> systemctl status db_tracker.service</div>
+            <div style="color: var(--syn-variable);">● db_tracker.service - Realtime SQL Profiler Agent (Pure Go)</div>
+            <div style="color: var(--fg1);">&nbsp;&nbsp;&nbsp;Loaded: loaded (/etc/systemd/system/db_tracker.service; enabled)</div>
+            <div style="color: var(--success);">&nbsp;&nbsp;&nbsp;Active: active (running) since Sun 2026-08-16 00:00:00 CST; 30min ago</div>
+            <br>
+            <div><span style="color: var(--syn-type);">[root@prod-cluster-01 ~]#</span> <span style="display:inline-block; width:7px; height:14px; background: var(--term-fg); opacity: 0.7; vertical-align:-2px;"></span></div>
+          </div>
+        </div>
+
+        <div style="display: flex; gap: 6px; align-items: center; padding: 0 6px 6px;">
+          <span style="color: var(--fg2); font-size: 11px;">快速命令:</span>
+          <button class="btn-secondary" style="height: 20px; font-family: 'Cascadia Mono',monospace; font-size: 10.5px;">top</button>
+          <button class="btn-secondary" style="height: 20px; font-family: 'Cascadia Mono',monospace; font-size: 10.5px;">df -h</button>
+          <button class="btn-secondary" style="height: 20px; font-family: 'Cascadia Mono',monospace; font-size: 10.5px;">free -m</button>
+          <button class="btn-secondary" style="height: 20px; font-family: 'Cascadia Mono',monospace; font-size: 10.5px;">tail -f</button>
+        </div>
+      </div>
+
+      <!-- ================= 模块 6: 全局设置 ================= -->
+      <div id="tab-settings" class="module-view">
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <div class="chip selected"><svg class="l-icon small"><use href="#icon-nav-query"/></svg> 数据库连接 (3)</div>
+            <div class="chip"><svg class="l-icon small"><use href="#icon-nav-ssh"/></svg> SSH 主机 (2)</div>
+            <div class="chip"><svg class="l-icon small"><use href="#icon-nav-api"/></svg> API 环境 (2)</div>
+          </div>
+          <button class="btn-primary"><svg class="l-icon small"><use href="#icon-plus"/></svg> 新建连接项</button>
+        </div>
+
+        <div style="display: flex; flex: 1; gap: 6px; padding: 0 6px 6px; overflow: hidden;">
+          <div class="card-box" style="width: 35%;">
+            <div class="card-header"><span>数据库资产 Profiles</span></div>
+            <div class="table-scroll">
+              <table>
+                <thead><tr><th>名称</th><th>类型</th><th>主机:端口</th></tr></thead>
+                <tbody>
+                  <tr class="selected"><td><b>生产-ERP主库</b></td><td><span class="badge success">MSSQL</span></td><td>127.0.0.1:1433</td></tr>
+                  <tr><td><b>预发-OrderDB</b></td><td><span class="badge success">MSSQL</span></td><td>10.0.0.5:1433</td></tr>
+                  <tr><td><b>核心-账务库</b></td><td><span class="badge info">Oracle</span></td><td>10.0.0.8:1521</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card-box" style="flex: 1; overflow-y: auto;">
+            <div class="card-header">
+              <span>编辑连接 — 生产-ERP主库</span>
+              <div style="display: flex; gap: 6px;">
+                <button class="btn-secondary"><svg class="l-icon small"><use href="#icon-zap"/></svg> 测试</button>
+                <button class="btn-primary"><svg class="l-icon small"><use href="#icon-save"/></svg> 保存 (Ctrl+S)</button>
+              </div>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 12px;">
+              <div class="form-group"><label class="form-label">连接别名</label><input type="text" class="input-v" value="生产-ERP主库"></div>
+              <div class="form-group"><label class="form-label">数据库引擎</label>
+                <select class="select-v"><option selected>Microsoft SQL Server (go-mssqldb)</option><option>Oracle (go-ora)</option></select>
+              </div>
+              <div class="form-group"><label class="form-label">主机地址</label><input type="text" class="input-v" value="127.0.0.1"></div>
+              <div class="form-group"><label class="form-label">端口</label><input type="text" class="input-v" value="1433"></div>
+              <div class="form-group"><label class="form-label">用户名</label><input type="text" class="input-v" value="sa"></div>
+              <div class="form-group"><label class="form-label">密码（AES-256-GCM 加密存储）</label><input type="password" class="input-v" value="••••••••••••"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <div class="status-bar">
+    <div class="sb-group">
+      <span class="sb-item"><svg class="l-icon small"><use href="#icon-server"/></svg> <span id="statusLeft">ERP_PROD · 已捕获 1,420 事件</span></span>
+      <span class="sb-item"><svg class="l-icon small"><use href="#icon-error"/></svg> 0 &nbsp;<svg class="l-icon small"><use href="#icon-warn"/></svg> 3</span>
+    </div>
+    <div class="sb-group">
+      <span class="sb-item">Cascadia Mono 12.5</span>
+      <span class="sb-item">Ln 5, Col 82</span>
+      <span class="sb-item">纯 Go · Gio D3D11 · Win7 兼容</span>
+      <span class="sb-item">内存 22.4 MB</span>
+      <span class="sb-item" style="font-weight: 600;">v20260921-vscode</span>
+      <span class="sb-item"><svg class="l-icon small"><use href="#icon-nav-settings"/></svg></span>
+    </div>
+  </div>
+</div>
+
+<div class="proto-hint">VS Code Dark+ / Light+ 风格原型 · 密度：控件 22px / 表格行 19px / 树 20px · 标题栏 🌓 切换深浅 · Tab 键查看 1px 焦点框 · 与 fluent2.html 对比评估</div>
+
+<script>
+  function switchTab(tabId, title, element) {
+    document.querySelectorAll('.nav-item').forEach(item => item.classList.remove('active'));
+    element.classList.add('active');
+    document.querySelectorAll('.module-view').forEach(view => view.classList.remove('active'));
+    document.getElementById('tab-' + tabId).classList.add('active');
+    document.getElementById('titleText').innerText = 'DB & Ops Studio 2026 — [' + title + ']';
+    const statusMap = {
+      'mssql': 'ERP_PROD · 已捕获 1,420 事件',
+      'oracle': '会话 48 (活动 3) · 核心-账务库',
+      'query': 'ERP_PROD · dbo · T-SQL · 就绪',
+      'api': 'PROD_GATEWAY · 响应就绪',
+      'ssh': 'root@prod-cluster-01 · 延迟 2ms',
+      'settings': '凭据: AES-GCM 加密已生效'
+    };
+    document.getElementById('statusLeft').innerText = statusMap[tabId];
+  }
+
+  function toggleTheme() {
+    const dark = document.documentElement.getAttribute('data-theme') !== 'light';
+    document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
+    const icon = document.getElementById('themeIcon');
+    icon.setAttribute('href', dark ? '#icon-sun' : '#icon-moon');
+    icon.setAttribute('xlink:href', dark ? '#icon-sun' : '#icon-moon');
+  }
+</script>
+
+</body>
+</html>

@@ -1,0 +1,2470 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DB & Ops Studio - 工业级全套套件设计重构原型</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            mono: ['"JetBrains Mono"', 'Fira Code', 'Menlo', 'Monaco', 'Consolas', 'monospace'],
+            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', 'sans-serif'],
+          },
+          colors: {
+            // Dark Ops 工业级黑曜石色系 (彻底取代原版粉紫灰)
+            darkops: {
+              bg: '#08090d',
+              surface: '#0f1219',
+              card: '#151923',
+              border: '#202636',
+              borderLight: '#2c344a',
+              hover: '#1a202e',
+              accent: '#3b82f6',
+              accentHover: '#2563eb',
+              danger: '#ef4444',
+              warning: '#f59e0b',
+              success: '#10b981',
+              cyan: '#06b6d4',
+              purple: '#8b5cf6',
+              text: '#e2e8f0',
+              muted: '#64748b'
+            },
+            // Slate Pro 冷灰浅色系 (无偏色、高对比度)
+            slatepro: {
+              bg: '#f8fafc',
+              surface: '#ffffff',
+              card: '#f1f5f9',
+              border: '#e2e8f0',
+              borderLight: '#cbd5e1',
+              hover: '#e2e8f0',
+              accent: '#2563eb',
+              text: '#0f172a',
+              muted: '#64748b'
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    /* 强制等宽表格数字，数值波动刷新时严禁字符左右抖动 */
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+      font-feature-settings: "tnum";
+    }
+    /* 紧凑定制滚动条 */
+    ::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .dark ::-webkit-scrollbar-thumb {
+      background: #252b3d;
+      border-radius: 3px;
+    }
+    .dark ::-webkit-scrollbar-thumb:hover {
+      background: #3b4461;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 3px;
+    }
+    /* 选中行状态高光 */
+    .row-selected {
+      background-color: rgba(59, 130, 246, 0.16) !important;
+      border-left: 3px solid #3b82f6 !important;
+    }
+    /* 终端光标闪烁 */
+    @keyframes termBlink {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0; }
+    }
+    .term-cursor {
+      animation: termBlink 1s infinite;
+    }
+    /* 脉冲动态动画 */
+    @keyframes subtlePulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+    .pulse-live {
+      animation: subtlePulse 1.8s infinite ease-in-out;
+    }
+  </style>
+</head>
+<body class="h-screen w-screen overflow-hidden flex flex-col font-sans select-none bg-darkops-bg text-darkops-text transition-colors duration-150">
+
+  <!-- ============================================================== -->
+  <!-- 1. 窗口顶级状态与快捷切换栏 (Window Titlebar & Global Controls) -->
+  <!-- ============================================================== -->
+  <header class="h-10 border-b flex items-center justify-between px-3 shrink-0 text-xs border-darkops-border bg-darkops-surface z-30">
+    <!-- 应用品牌与当前活动视图标题 -->
+    <div class="flex items-center space-x-3">
+      <div class="flex items-center gap-2">
+        <div class="w-5 h-5 rounded bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center text-white font-black text-[11px] shadow-sm">
+          <i data-lucide="layers" class="w-3.5 h-3.5"></i>
+        </div>
+        <span class="font-bold tracking-tight text-white flex items-center gap-1.5">
+          DB & Ops Studio
+          <span class="text-[9px] px-1.5 py-0.2 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 font-mono font-medium">ENTERPRISE</span>
+        </span>
+      </div>
+      <span class="text-darkops-muted">/</span>
+      <span id="window-subtitle" class="text-zinc-300 font-medium font-mono text-[11.5px]">[工作台 - 全局多集群运维主控台]</span>
+    </div>
+
+    <!-- 中部：快速界面跳转器 + 主题/密度切换 (让评审者能瞬间跳转任一界面) -->
+    <div class="flex items-center space-x-2 bg-darkops-card border border-darkops-border px-2 py-0.5 rounded-md shadow-inner">
+      <!-- 快捷视图跳转下拉 -->
+      <div class="flex items-center gap-1 text-[11px]">
+        <i data-lucide="compass" class="w-3 h-3 text-cyan-400"></i>
+        <span class="text-darkops-muted">快速跳转:</span>
+        <select id="quick-view-select" onchange="switchView(this.value)" class="bg-darkops-surface border border-darkops-border rounded px-2 py-0.5 text-zinc-200 text-[11px] focus:outline-none focus:border-blue-500 font-medium">
+          <option value="bench" selected>工作台 (全局主控台)</option>
+          <option value="ora">Oracle 跟踪 (TNS代理)</option>
+          <option value="sql">SQL Server 跟踪 (XEvents)</option>
+          <option value="query">SQL 查询与分析器</option>
+          <option value="api">REST API 调试器</option>
+          <option value="ssh">SSH 远程终端 & SFTP</option>
+          <option value="format">文本与 SQL 格式化</option>
+          <option value="config">全局连接凭据中心</option>
+          <option value="settings">全局外观偏好设置</option>
+        </select>
+      </div>
+
+      <span class="w-px h-3 bg-darkops-border"></span>
+
+      <!-- 主题切换 -->
+      <button onclick="toggleTheme()" class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-zinc-300 hover:text-white transition">
+        <i id="theme-icon" data-lucide="moon" class="w-3 h-3 text-blue-400"></i>
+        <span id="theme-label">深色模式</span>
+      </button>
+
+      <span class="w-px h-3 bg-darkops-border"></span>
+
+      <!-- 规范对比提示 -->
+      <button onclick="openRedesignGuide()" class="flex items-center gap-1 text-[11px] text-amber-400 hover:text-amber-300 font-medium">
+        <i data-lucide="sparkles" class="w-3 h-3"></i>
+        <span>重构指南</span>
+      </button>
+    </div>
+
+    <!-- 窗口右侧三色按钮与系统状态 -->
+    <div class="flex items-center space-x-3 text-darkops-muted">
+      <div class="flex items-center gap-1.5 font-mono text-[10.5px]">
+        <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+        <span class="text-zinc-400">Engine: Online</span>
+      </div>
+      <div class="flex items-center space-x-1.5 pl-2 border-l border-darkops-border">
+        <button class="hover:text-white p-0.5"><i data-lucide="minus" class="w-3 h-3"></i></button>
+        <button class="hover:text-white p-0.5"><i data-lucide="square" class="w-2.5 h-2.5"></i></button>
+        <button class="hover:text-red-400 p-0.5"><i data-lucide="x" class="w-3 h-3"></i></button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ============================================================== -->
+  <!-- 2. 主框架结构：左侧极窄导航 Rail + 右侧动态视图容器          -->
+  <!-- ============================================================== -->
+  <div class="flex-1 flex overflow-hidden">
+    
+    <!-- 左侧极窄工具栏 (Icon Navigation Rail - 1:1 还原截图功能架构并大幅强化质感) -->
+    <aside class="w-13 border-r flex flex-col items-center justify-between py-2 shrink-0 border-darkops-border bg-darkops-surface z-20">
+      <div class="flex flex-col items-center space-y-1.5 w-full px-1">
+        <!-- 工作台 (已激活为主控入口) -->
+        <button onclick="switchView('bench')" id="nav-bench" class="nav-item active w-10 h-10 rounded flex flex-col items-center justify-center text-blue-400 bg-blue-500/10 border border-blue-500/30 transition">
+          <i data-lucide="layout-grid" class="w-4 h-4"></i>
+          <span class="text-[9px] mt-0.5 font-medium">工作台</span>
+        </button>
+
+        <!-- SQL 跟踪 (MSSQL) -->
+        <button onclick="switchView('sql')" id="nav-sql" class="nav-item w-10 h-10 rounded flex flex-col items-center justify-center text-darkops-muted hover:text-zinc-100 hover:bg-darkops-card transition">
+          <i data-lucide="activity" class="w-4 h-4"></i>
+          <span class="text-[9px] mt-0.5">SQL跟踪</span>
+        </button>
+
+        <!-- Ora 跟踪 (Oracle) -->
+        <button onclick="switchView('ora')" id="nav-ora" class="nav-item w-10 h-10 rounded flex flex-col items-center justify-center text-darkops-muted hover:text-zinc-100 hover:bg-darkops-card transition">
+          <i data-lucide="feather" class="w-4 h-4"></i>
+          <span class="text-[9px] mt-0.5">Ora跟踪</span>
+        </button>
+
+        <!-- SQL 查询 -->
+        <button onclick="switchView('query')" id="nav-query" class="nav-item w-10 h-10 rounded flex flex-col items-center justify-center text-darkops-muted hover:text-zinc-100 hover:bg-darkops-card transition">
+          <i data-lucide="database" class="w-4 h-4"></i>
+          <span class="text-[9px] mt-0.5">SQL查询</span>
+        </button>
+
+        <!-- API 调试 -->
+        <button onclick="switchView('api')" id="nav-api" class="nav-item w-10 h-10 rounded flex flex-col items-center justify-center text-darkops-muted hover:text-zinc-100 hover:bg-darkops-card transition">
+          <i data-lucide="send" class="w-4 h-4"></i>
+          <span class="text-[9px] mt-0.5">API调试</span>
+        </button>
+
+        <!-- SSH 终端 -->
+        <button onclick="switchView('ssh')" id="nav-ssh" class="nav-item w-10 h-10 rounded flex flex-col items-center justify-center text-darkops-muted hover:text-zinc-100 hover:bg-darkops-card transition">
+          <i data-lucide="terminal" class="w-4 h-4"></i>
+          <span class="text-[9px] mt-0.5">SSH终端</span>
+        </button>
+
+        <!-- 格式化 -->
+        <button onclick="switchView('format')" id="nav-format" class="nav-item w-10 h-10 rounded flex flex-col items-center justify-center text-darkops-muted hover:text-zinc-100 hover:bg-darkops-card transition">
+          <i data-lucide="code-2" class="w-4 h-4"></i>
+          <span class="text-[9px] mt-0.5">格式化</span>
+        </button>
+      </div>
+
+      <!-- 底部配置与设置 -->
+      <div class="flex flex-col items-center space-y-1 w-full px-1">
+        <button onclick="switchView('config')" id="nav-config" title="凭据与全局配置" class="nav-item w-10 h-10 rounded flex flex-col items-center justify-center text-darkops-muted hover:text-zinc-100 hover:bg-darkops-card transition">
+          <i data-lucide="sliders" class="w-4 h-4"></i>
+          <span class="text-[9px] mt-0.5">配置中心</span>
+        </button>
+        <button onclick="switchView('settings')" id="nav-settings" title="系统偏好设置" class="nav-item w-10 h-10 rounded flex flex-col items-center justify-center text-darkops-muted hover:text-zinc-100 hover:bg-darkops-card transition">
+          <i data-lucide="settings" class="w-4 h-4"></i>
+          <span class="text-[9px] mt-0.5">外观偏好</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ============================================================== -->
+    <!-- 模块 0: 工作台 (Workbench - 全局多集群多源运维主控台)          -->
+    <!-- ============================================================== -->
+    <section id="view-bench" class="flex-1 flex flex-col overflow-y-auto bg-darkops-bg">
+      
+      <!-- 1. 顶部全局概览态势栏 (Cluster & Posture Status Bar) -->
+      <div class="border-b border-darkops-border bg-darkops-surface p-3 shrink-0 flex flex-col gap-3">
+        <!-- 上行：环境切换、时钟与健康度指示器 -->
+        <div class="flex items-center justify-between">
+          <div class="flex items-center space-x-3">
+            <div class="flex items-center gap-1.5 bg-darkops-card border border-darkops-border rounded px-2.5 py-1 text-xs">
+              <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+              <span class="text-darkops-muted">当前环境:</span>
+              <select class="bg-transparent text-zinc-100 font-bold focus:outline-none cursor-pointer">
+                <option class="bg-darkops-card text-zinc-200">生产全局核心集群 (Prod-Global-RAC)</option>
+                <option class="bg-darkops-card text-zinc-200">预发布演练环境 (Staging-East-01)</option>
+                <option class="bg-darkops-card text-zinc-200">混合云容灾机房 (DR-Site-West)</option>
+              </select>
+            </div>
+
+            <!-- 纳管资产健康统计 Pill 组 -->
+            <div class="flex items-center space-x-1.5 text-xs font-mono">
+              <span class="px-2.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1.5 font-medium">
+                <i data-lucide="check-circle-2" class="w-3 h-3"></i>
+                <span>14 正常运行</span>
+              </span>
+              <span class="px-2.5 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center gap-1.5 font-medium">
+                <i data-lucide="alert-triangle" class="w-3 h-3"></i>
+                <span>2 警告 (锁争用/高CPU)</span>
+              </span>
+              <span class="px-2.5 py-0.5 rounded bg-darkops-card text-darkops-muted border border-darkops-border flex items-center gap-1.5">
+                <i data-lucide="power-off" class="w-3 h-3"></i>
+                <span>0 离线</span>
+              </span>
+            </div>
+          </div>
+
+          <!-- 右侧精准毫秒时钟与自动化巡检倒计时 -->
+          <div class="flex items-center space-x-3 text-xs font-mono">
+            <div class="flex items-center gap-1.5 text-darkops-muted">
+              <i data-lucide="clock" class="w-3.5 h-3.5 text-cyan-400"></i>
+              <span id="bench-realtime-clock" class="text-zinc-200 font-semibold tabular-nums">2026-09-21 10:41:22 UTC+8</span>
+            </div>
+            <button onclick="triggerOneClickHealthCheck()" class="flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-400 border border-blue-500/30 font-medium transition">
+              <i data-lucide="activity" class="w-3.5 h-3.5"></i>
+              <span>全量巡检体检</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 下行：核心指标走势带 (含 SVG 矢量走势 Sparkline) -->
+        <div class="grid grid-cols-4 gap-3 font-mono">
+          <!-- 指标 1: 全局 QPS 吞吐 -->
+          <div class="bg-darkops-card/80 border border-darkops-border rounded-lg p-2.5 flex items-center justify-between">
+            <div>
+              <div class="text-[10.5px] text-darkops-muted uppercase flex items-center gap-1.5">
+                <span>全局 SQL 吞吐 (QPS)</span>
+                <span class="text-emerald-400 font-bold text-[10px]">+8.4%</span>
+              </div>
+              <div class="text-xl font-bold text-zinc-100 mt-1 tabular-nums">38,490 <span class="text-[11px] text-darkops-muted font-normal">req/s</span></div>
+              <div class="text-[10px] text-darkops-muted mt-0.5">峰值: 44,200 · 采样周期 1s</div>
+            </div>
+            <svg class="w-24 h-10 overflow-visible text-blue-500" viewBox="0 0 100 40">
+              <path d="M0,32 Q15,28 30,30 T60,18 T85,12 T100,8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+              <path d="M0,32 Q15,28 30,30 T60,18 T85,12 T100,8 L100,40 L0,40 Z" fill="currentColor" fill-opacity="0.12"></path>
+              <circle cx="100" cy="8" r="3" fill="#3b82f6" class="animate-ping"></circle>
+              <circle cx="100" cy="8" r="2.5" fill="#60a5fa"></circle>
+            </svg>
+          </div>
+
+          <!-- 指标 2: 存储 IOPS -->
+          <div class="bg-darkops-card/80 border border-darkops-border rounded-lg p-2.5 flex items-center justify-between">
+            <div>
+              <div class="text-[10.5px] text-darkops-muted uppercase flex items-center gap-1.5">
+                <span>存储 I/O 压力 (IOPS)</span>
+                <span class="text-blue-400 text-[10px]">读82% / 写18%</span>
+              </div>
+              <div class="text-xl font-bold text-zinc-100 mt-1 tabular-nums">14,210 <span class="text-[11px] text-darkops-muted font-normal">iops</span></div>
+              <div class="text-[10px] text-darkops-muted mt-0.5">读延时: 0.8ms · 写延时: 1.2ms</div>
+            </div>
+            <svg class="w-24 h-10 overflow-visible text-cyan-400" viewBox="0 0 100 40">
+              <path d="M0,25 Q20,35 40,20 T70,22 T88,14 T100,16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+              <path d="M0,25 Q20,35 40,20 T70,22 T88,14 T100,16 L100,40 L0,40 Z" fill="currentColor" fill-opacity="0.12"></path>
+              <circle cx="100" cy="16" r="2.5" fill="#22d3ee"></circle>
+            </svg>
+          </div>
+
+          <!-- 指标 3: SLA 延时水位 -->
+          <div class="bg-darkops-card/80 border border-darkops-border rounded-lg p-2.5 flex items-center justify-between">
+            <div>
+              <div class="text-[10.5px] text-darkops-muted uppercase flex items-center gap-1.5">
+                <span>平均执行延时 (P99)</span>
+                <span class="text-emerald-400 text-[10px]">SLA 达标</span>
+              </div>
+              <div class="text-xl font-bold text-emerald-400 mt-1 tabular-nums">18.4 <span class="text-[11px] text-darkops-muted font-normal">ms</span></div>
+              <div class="text-[10px] text-darkops-muted mt-0.5">警戒门限阈值: 50.0 ms</div>
+            </div>
+            <svg class="w-24 h-10 overflow-visible text-emerald-400" viewBox="0 0 100 40">
+              <path d="M0,18 Q25,12 50,16 T75,19 T90,14 T100,15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+              <path d="M0,18 Q25,12 50,16 T75,19 T90,14 T100,15 L100,40 L0,40 Z" fill="currentColor" fill-opacity="0.12"></path>
+              <circle cx="100" cy="15" r="2.5" fill="#34d399"></circle>
+            </svg>
+          </div>
+
+          <!-- 指标 4: 活跃阻塞与争用 -->
+          <div class="bg-red-950/20 border border-red-900/40 rounded-lg p-2.5 flex items-center justify-between">
+            <div>
+              <div class="text-[10.5px] text-red-400 uppercase flex items-center gap-1.5 font-bold">
+                <span>活跃阻塞链与等待</span>
+                <span class="px-1.5 py-0.2 rounded bg-red-500/20 text-red-300 text-[9.5px]">P1 告警</span>
+              </div>
+              <div class="text-xl font-bold text-red-400 mt-1 tabular-nums">2 <span class="text-[11px] text-red-300/70 font-normal">活跃阻塞链</span></div>
+              <div class="text-[10px] text-red-400/80 mt-0.5">最大阻塞时长: <strong class="text-red-300">42.6s</strong></div>
+            </div>
+            <div class="w-10 h-10 rounded-full bg-red-500/10 border border-red-500/30 flex items-center justify-center text-red-400 animate-pulse">
+              <i data-lucide="shield-alert" class="w-5 h-5"></i>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 工作台核心内容滚动区 -->
+      <div class="p-4 space-y-4">
+        
+        <!-- 2. 活跃阻塞与排障看板 (Active Lock & Bottleneck Chain - 极具工业价值的杀手级功能) -->
+        <div class="bg-darkops-surface border border-red-900/40 rounded-xl overflow-hidden shadow-lg">
+          <div class="h-9 px-3.5 bg-red-950/30 border-b border-red-900/30 flex items-center justify-between text-xs">
+            <div class="flex items-center gap-2">
+              <span class="w-2 h-2 rounded-full bg-red-500 animate-ping"></span>
+              <span class="font-bold text-red-300 font-mono flex items-center gap-1.5">
+                <i data-lucide="lock" class="w-3.5 h-3.5 text-red-400"></i>
+                活跃死锁/阻塞拓扑链 (Real-time Blocking Tree)
+              </span>
+              <span class="text-[11px] text-red-400/80 font-mono">检测到 2 个数据库存在高耗时互斥排它锁等待</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <button onclick="copyBlockingIncidentReport()" class="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-darkops-card border border-darkops-border text-zinc-300 hover:text-white transition">
+                <i data-lucide="copy" class="w-3 h-3"></i>
+                <span>复制排障简报</span>
+              </button>
+              <button onclick="switchView('sql')" class="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-blue-600/20 text-blue-400 border border-blue-500/30 hover:bg-blue-600/30 transition">
+                <i data-lucide="external-link" class="w-3 h-3"></i>
+                <span>转至 SQL 跟踪</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 阻塞层级展示 -->
+          <div class="p-3 divide-y divide-darkops-border/40 font-mono text-xs space-y-2.5">
+            <!-- 阻塞事件 1: MSSQL SPID 54 挂起 4 个下游会话 -->
+            <div class="pt-2 first:pt-0">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                  <span class="px-1.5 py-0.2 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 text-[10px] font-bold">MSSQL</span>
+                  <span class="text-zinc-200 font-bold">Local-MSSQL (127.0.0.1:1433)</span>
+                  <span class="text-darkops-muted">· 库名:</span>
+                  <span class="text-zinc-300 font-semibold">billing_production</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="text-red-400 font-bold tabular-nums">阻塞时长: 42.6s (超阈值)</span>
+                  <button onclick="openKillSessionModal('54', 'MSSQL', 'Local-MSSQL', 'dbo.inventory', 'sa')" class="px-2.5 py-1 rounded bg-red-600 hover:bg-red-500 text-white font-semibold text-[11px] shadow transition flex items-center gap-1">
+                    <i data-lucide="octagon-alert" class="w-3 h-3"></i>
+                    <span>终止阻塞源 (KILL 54)</span>
+                  </button>
+                  <button onclick="jumpToTrace('sql', '54')" class="px-2 py-1 rounded bg-darkops-card border border-darkops-border hover:border-blue-500 text-blue-400 text-[11px] transition">
+                    深入诊断
+                  </button>
+                </div>
+              </div>
+
+              <!-- 根因节点与级联受害者展开 -->
+              <div class="mt-2 bg-darkops-card/90 rounded-lg p-2.5 border border-darkops-border space-y-2">
+                <!-- 根因 Block Master -->
+                <div class="flex items-start gap-2 text-[11.5px]">
+                  <span class="px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 font-bold text-[10px] shrink-0 mt-0.5">ROOT BLOCKER</span>
+                  <div class="flex-1 overflow-hidden">
+                    <div class="text-zinc-200">
+                      <strong class="text-amber-400 font-bold">SPID 54</strong> (User: <span class="text-zinc-300">sa</span>, Host: <span class="text-zinc-400">app-pay-worker-01</span>, 锁类型: <span class="text-red-400 font-bold">X (Exclusive 排他锁)</span>)
+                    </div>
+                    <div class="text-cyan-300 truncate mt-0.5 text-[11px] bg-darkops-bg p-1.5 rounded border border-darkops-border">
+                      BEGIN TRAN; UPDATE dbo.inventory SET reserved_stock = reserved_stock + 1 WHERE sku_id = 'SKU-9902' <span class="text-amber-400 font-semibold">/* 事务未提交已达 42s */</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 级联挂起节点 -->
+                <div class="ml-6 pl-3 border-l-2 border-red-900/60 space-y-1.5 text-[11px] text-zinc-400">
+                  <div class="flex items-center justify-between">
+                    <span>↳ 挂起会话: <strong class="text-zinc-200">SPID 72</strong> (w3wp.exe · API网关) 等待 <span class="text-amber-400 font-semibold">LCK_M_X</span> 达 41.2s</span>
+                    <span class="text-darkops-muted text-[10.5px]">SELECT balance FROM wallets WHERE user_id = 9021 FOR UPDATE;</span>
+                  </div>
+                  <div class="flex items-center justify-between">
+                    <span>↳ 挂起会话: <strong class="text-zinc-200">SPID 88</strong> (JDBC Thin · 财务结算) 等待 <span class="text-amber-400 font-semibold">LCK_M_U</span> 达 38.5s</span>
+                    <span class="text-darkops-muted text-[10.5px]">UPDATE wallets SET balance = balance - 100 WHERE ...</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 阻塞事件 2: Oracle RAC TX 锁争用 -->
+            <div class="pt-2">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                  <span class="px-1.5 py-0.2 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 text-[10px] font-bold">ORACLE</span>
+                  <span class="text-zinc-200 font-bold">生产核心 Oracle-RAC (10.20.1.18:1521)</span>
+                  <span class="text-darkops-muted">· 实例:</span>
+                  <span class="text-zinc-300 font-semibold">orclpdb1</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="text-amber-400 font-bold tabular-nums">锁等待时长: 18.2s</span>
+                  <button onclick="openKillSessionModal('142,49021', 'ORACLE', 'Oracle-RAC', 'hr.employees', 'APPS')" class="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold text-[11px] shadow transition flex items-center gap-1">
+                    <i data-lucide="power" class="w-3 h-3"></i>
+                    <span>断开会话 (SID 142)</span>
+                  </button>
+                  <button onclick="jumpToTrace('ora', '142')" class="px-2 py-1 rounded bg-darkops-card border border-darkops-border hover:border-amber-500 text-amber-400 text-[11px] transition">
+                    进入 TNS 跟踪
+                  </button>
+                </div>
+              </div>
+
+              <div class="mt-2 bg-darkops-card/90 rounded-lg p-2.5 border border-darkops-border flex items-start gap-2 text-[11.5px]">
+                <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold text-[10px] shrink-0 mt-0.5">TX CONTENTION</span>
+                <div class="flex-1 overflow-hidden">
+                  <div class="text-zinc-200">
+                    <strong class="text-amber-400 font-bold">SID 142, Serial# 49021</strong> (APPS) 占用 <span class="text-cyan-300">hr.employees</span> 表行级锁，阻塞后继 <strong class="text-zinc-200">SID 198</strong>
+                  </div>
+                  <div class="text-zinc-400 truncate mt-0.5 text-[11px]">
+                    等待事件: <span class="text-amber-400 font-semibold">enq: TX - row lock contention</span> (SQL_ID: <span class="text-blue-300 font-mono">89fca801nmm3z</span>)
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. 常用纳管实例矩阵 (Pinned Database & Host Cards) -->
+        <div>
+          <div class="flex items-center justify-between mb-2">
+            <div class="flex items-center gap-2">
+              <i data-lucide="server" class="w-4 h-4 text-blue-400"></i>
+              <h3 class="text-xs font-bold text-zinc-100 uppercase tracking-wider">常用纳管数据库与主机 (Pinned Assets)</h3>
+              <span class="text-[11px] text-darkops-muted font-mono">(4 / 16 实例在线监控)</span>
+            </div>
+            <button onclick="switchView('config')" class="text-xs text-blue-400 hover:text-blue-300 flex items-center gap-1 font-medium">
+              <span>管理全部资产</span>
+              <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
+
+          <div class="grid grid-cols-4 gap-3">
+            <!-- 实例卡片 1: 本机 MSSQL -->
+            <div class="bg-darkops-surface border border-darkops-border rounded-xl p-3 hover:border-blue-500/60 transition shadow-sm flex flex-col justify-between space-y-3">
+              <div>
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                    <span class="font-bold text-xs text-zinc-100 font-mono">Local-MSSQL (本机)</span>
+                  </div>
+                  <span class="px-1.5 py-0.2 rounded text-[10px] font-mono bg-blue-500/10 text-blue-400 border border-blue-500/20 font-bold">MSSQL</span>
+                </div>
+                <div class="text-[11px] font-mono text-darkops-muted mt-1">127.0.0.1:1433 · TDS v15.0</div>
+
+                <!-- 水线与指标 -->
+                <div class="mt-3 space-y-2 font-mono text-[11px]">
+                  <div>
+                    <div class="flex justify-between text-darkops-muted text-[10px] mb-0.5">
+                      <span>CPU 使用率</span>
+                      <span class="text-zinc-200 tabular-nums">42%</span>
+                    </div>
+                    <div class="w-full bg-darkops-card rounded-full h-1.5 overflow-hidden">
+                      <div class="bg-blue-500 h-full rounded-full" style="width: 42%;"></div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="flex justify-between text-darkops-muted text-[10px] mb-0.5">
+                      <span>内存已用 (Buffer Pool)</span>
+                      <span class="text-zinc-200 tabular-nums">24.8G / 32G (78%)</span>
+                    </div>
+                    <div class="w-full bg-darkops-card rounded-full h-1.5 overflow-hidden">
+                      <div class="bg-purple-500 h-full rounded-full" style="width: 78%;"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="pt-2 border-t border-darkops-border/60 flex items-center justify-between text-xs">
+                <span class="text-[11px] font-mono text-darkops-muted">连接池: <strong class="text-zinc-200">128/200</strong></span>
+                <div class="flex gap-1.5">
+                  <button onclick="switchView('sql')" class="px-2 py-0.5 rounded bg-darkops-card border border-darkops-border text-blue-400 hover:text-white text-[11px] font-medium transition">跟踪</button>
+                  <button onclick="switchView('query')" class="px-2 py-0.5 rounded bg-blue-600/20 border border-blue-500/30 text-blue-400 hover:bg-blue-600/40 text-[11px] font-medium transition">查询</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 实例卡片 2: 生产核心 Oracle-RAC -->
+            <div class="bg-darkops-surface border border-amber-500/40 rounded-xl p-3 hover:border-amber-400 transition shadow-sm flex flex-col justify-between space-y-3 bg-amber-950/5">
+              <div>
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2">
+                    <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+                    <span class="font-bold text-xs text-zinc-100 font-mono">生产核心 Oracle-RAC</span>
+                  </div>
+                  <span class="px-1.5 py-0.2 rounded text-[10px] font-mono bg-amber-500/10 text-amber-400 border border-amber-500/20 font-bold">ORACLE</span>
+                </div>
+                <div class="text-[11px] font-mono text-darkops-muted mt-1">10.20.1.18:1521 · orclpdb1</div>
+
+                <div class="mt-3 space-y-2 font-mono text-[11px]">
+                  <div>
+                    <div class="flex justify-between text-darkops-muted text-[10px] mb-0.5">
+                      <span>CPU 使用率</span>
+                      <span class="text-amber-400 font-bold tabular-nums">89% (高压)</span>
+                    </div>
+                    <div class="w-full bg-darkops-card rounded-full h-1.5 overflow-hidden">
+                      <div class="bg-amber-500 h-full rounded-full" style="width: 89%;"></div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="flex justify-between text-darkops-muted text-[10px] mb-0.5">
+                      <span>SGA + PGA 内存</span>
+                      <span class="text-zinc-200 tabular-nums">54G / 64G (84%)</span>
+                    </div>
+                    <div class="w-full bg-darkops-card rounded-full h-1.5 overflow-hidden">
+                      <div class="bg-purple-500 h-full rounded-full" style="width: 84%;"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="pt-2 border-t border-darkops-border/60 flex items-center justify-between text-xs">
+                <span class="text-[11px] font-mono text-amber-400 font-medium">1 活跃等待事件</span>
+                <div class="flex gap-1.5">
+                  <button onclick="switchView('ora')" class="px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/30 text-amber-400 hover:bg-amber-600/40 text-[11px] font-medium transition">TNS嗅探</button>
+                  <button onclick="switchView('ora')" class="px-2 py-0.5 rounded bg-darkops-card border border-darkops-border text-zinc-300 hover:text-white text-[11px] font-medium transition">诊断</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 实例卡片 3: 账单从库 PostgreSQL -->
+            <div class="bg-darkops-surface border border-darkops-border rounded-xl p-3 hover:border-blue-500/60 transition shadow-sm flex flex-col justify-between space-y-3">
+              <div>
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                    <span class="font-bold text-xs text-zinc-100 font-mono">账单从库 PG-Cluster</span>
+                  </div>
+                  <span class="px-1.5 py-0.2 rounded text-[10px] font-mono bg-purple-500/10 text-purple-400 border border-purple-500/20 font-bold">POSTGRES</span>
+                </div>
+                <div class="text-[11px] font-mono text-darkops-muted mt-1">10.20.1.25:5432 · db_billing</div>
+
+                <div class="mt-3 space-y-2 font-mono text-[11px]">
+                  <div>
+                    <div class="flex justify-between text-darkops-muted text-[10px] mb-0.5">
+                      <span>CPU 使用率</span>
+                      <span class="text-zinc-200 tabular-nums">16%</span>
+                    </div>
+                    <div class="w-full bg-darkops-card rounded-full h-1.5 overflow-hidden">
+                      <div class="bg-blue-500 h-full rounded-full" style="width: 16%;"></div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="flex justify-between text-darkops-muted text-[10px] mb-0.5">
+                      <span>Shared Buffers</span>
+                      <span class="text-zinc-200 tabular-nums">11.2G / 32G (35%)</span>
+                    </div>
+                    <div class="w-full bg-darkops-card rounded-full h-1.5 overflow-hidden">
+                      <div class="bg-blue-500 h-full rounded-full" style="width: 35%;"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="pt-2 border-t border-darkops-border/60 flex items-center justify-between text-xs">
+                <span class="text-[11px] font-mono text-emerald-400">复制延迟: 0.02s</span>
+                <div class="flex gap-1.5">
+                  <button onclick="switchView('query')" class="px-2 py-0.5 rounded bg-darkops-card border border-darkops-border text-zinc-300 hover:text-white text-[11px] font-medium transition">执行SQL</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 实例卡片 4: 运维跳板机 srv-prod-db01 -->
+            <div class="bg-darkops-surface border border-darkops-border rounded-xl p-3 hover:border-blue-500/60 transition shadow-sm flex flex-col justify-between space-y-3">
+              <div>
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                    <span class="font-bold text-xs text-zinc-100 font-mono">跳板机 srv-prod-db01</span>
+                  </div>
+                  <span class="px-1.5 py-0.2 rounded text-[10px] font-mono bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 font-bold">LINUX</span>
+                </div>
+                <div class="text-[11px] font-mono text-darkops-muted mt-1">172.21.68.79:22 · Ubuntu 22.04</div>
+
+                <div class="mt-3 space-y-2 font-mono text-[11px]">
+                  <div>
+                    <div class="flex justify-between text-darkops-muted text-[10px] mb-0.5">
+                      <span>Load 5m / 15m</span>
+                      <span class="text-zinc-200 tabular-nums">0.42, 0.58</span>
+                    </div>
+                    <div class="w-full bg-darkops-card rounded-full h-1.5 overflow-hidden">
+                      <div class="bg-emerald-500 h-full rounded-full" style="width: 25%;"></div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="flex justify-between text-darkops-muted text-[10px] mb-0.5">
+                      <span>NVMe 存储 (/data)</span>
+                      <span class="text-zinc-200 tabular-nums">820G / 2.0T (43%)</span>
+                    </div>
+                    <div class="w-full bg-darkops-card rounded-full h-1.5 overflow-hidden">
+                      <div class="bg-blue-500 h-full rounded-full" style="width: 43%;"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="pt-2 border-t border-darkops-border/60 flex items-center justify-between text-xs">
+                <span class="text-[11px] font-mono text-darkops-muted">SSH 在线 · 12d</span>
+                <div class="flex gap-1.5">
+                  <button onclick="switchView('ssh')" class="px-2 py-0.5 rounded bg-blue-600/20 border border-blue-500/30 text-blue-400 hover:bg-blue-600/40 text-[11px] font-medium transition">终端</button>
+                  <button onclick="switchView('ssh'); toggleSFTPDrawer();" class="px-2 py-0.5 rounded bg-darkops-card border border-darkops-border text-zinc-300 hover:text-white text-[11px] font-medium transition">SFTP</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. 底部双列布局：常用运维快捷发射台 + 审计任务流 -->
+        <div class="grid grid-cols-12 gap-4">
+          
+          <!-- 快捷发射台 (Ops Launchpad) -->
+          <div class="col-span-5 bg-darkops-surface border border-darkops-border rounded-xl p-4 flex flex-col justify-between space-y-3 shadow-sm">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <i data-lucide="zap" class="w-4 h-4 text-amber-400"></i>
+                <h3 class="text-xs font-bold text-zinc-100 uppercase tracking-wider">运维快捷发射台 (Ops Launchpad)</h3>
+              </div>
+              <span class="text-[11px] font-mono text-darkops-muted">⌘K 快速唤醒</span>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 text-xs font-mono">
+              <button onclick="switchView('query')" class="p-2.5 rounded-lg bg-darkops-card border border-darkops-border hover:border-blue-500 hover:bg-darkops-hover transition flex items-center gap-2.5 text-left">
+                <div class="w-7 h-7 rounded bg-blue-500/10 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
+                  <i data-lucide="file-plus" class="w-4 h-4"></i>
+                </div>
+                <div>
+                  <div class="font-bold text-zinc-200 text-xs">新建 SQL 查询</div>
+                  <div class="text-[10px] text-darkops-muted">带入默认模板执行</div>
+                </div>
+              </button>
+
+              <button onclick="switchView('ora'); if (!isOraProxyRunning) toggleOraProxy();" class="p-2.5 rounded-lg bg-darkops-card border border-darkops-border hover:border-cyan-500 hover:bg-darkops-hover transition flex items-center gap-2.5 text-left">
+                <div class="w-7 h-7 rounded bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
+                  <i data-lucide="radio" class="w-4 h-4"></i>
+                </div>
+                <div>
+                  <div class="font-bold text-zinc-200 text-xs">启动 TNS 嗅探</div>
+                  <div class="text-[10px] text-darkops-muted">监听 1521 转发流量</div>
+                </div>
+              </button>
+
+              <button onclick="switchView('ssh')" class="p-2.5 rounded-lg bg-darkops-card border border-darkops-border hover:border-purple-500 hover:bg-darkops-hover transition flex items-center gap-2.5 text-left">
+                <div class="w-7 h-7 rounded bg-purple-500/10 border border-purple-500/30 flex items-center justify-center text-purple-400 shrink-0">
+                  <i data-lucide="terminal" class="w-4 h-4"></i>
+                </div>
+                <div>
+                  <div class="font-bold text-zinc-200 text-xs">SSH 终端连接</div>
+                  <div class="text-[10px] text-darkops-muted">直连生产默认跳板机</div>
+                </div>
+              </button>
+
+              <button onclick="switchView('format'); loadSampleDirtySQL();" class="p-2.5 rounded-lg bg-darkops-card border border-darkops-border hover:border-emerald-500 hover:bg-darkops-hover transition flex items-center gap-2.5 text-left">
+                <div class="w-7 h-7 rounded bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                  <i data-lucide="sparkles" class="w-4 h-4"></i>
+                </div>
+                <div>
+                  <div class="font-bold text-zinc-200 text-xs">剪贴板一键美化</div>
+                  <div class="text-[10px] text-darkops-muted">格式化 SQL/JSON</div>
+                </div>
+              </button>
+            </div>
+
+            <!-- 危险高危操作安全护栏提示 -->
+            <div class="p-2.5 rounded bg-darkops-card/50 border border-darkops-border flex items-center justify-between text-[11px] text-darkops-muted">
+              <span class="flex items-center gap-1.5"><i data-lucide="shield-check" class="w-3.5 h-3.5 text-emerald-400"></i> DDL 变更防误触与审计拦截模式已就绪</span>
+              <button onclick="showToast('主密钥状态正常，审计日志已强制加密')" class="text-blue-400 hover:underline">校验凭据</button>
+            </div>
+          </div>
+
+          <!-- 5. 审计与历史任务流 (Recent Activity Trail) -->
+          <div class="col-span-7 bg-darkops-surface border border-darkops-border rounded-xl p-4 flex flex-col justify-between space-y-2 shadow-sm">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <i data-lucide="history" class="w-4 h-4 text-cyan-400"></i>
+                <h3 class="text-xs font-bold text-zinc-100 uppercase tracking-wider">最近运维排查与审计事件 (Activity Trail)</h3>
+              </div>
+              <button onclick="showToast('已导出近期 200 条操作审计记录为 CSV')" class="text-xs text-darkops-muted hover:text-white flex items-center gap-1">
+                <i data-lucide="download" class="w-3 h-3"></i>
+                <span>导出审计</span>
+              </button>
+            </div>
+
+            <!-- 事件流列表 -->
+            <div class="divide-y divide-darkops-border/50 font-mono text-xs overflow-y-auto max-h-48 pr-1 space-y-1">
+              <div class="py-1.5 flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                  <span class="text-darkops-muted text-[11px]">10:38:12</span>
+                  <span class="px-1.5 py-0.2 rounded text-[10px] bg-purple-500/10 text-purple-400 border border-purple-500/20 font-bold">SSH</span>
+                  <span class="text-zinc-200">用户 @root 执行了快捷脚本:</span>
+                  <code class="text-cyan-300 bg-darkops-card px-1 rounded text-[11px]">top -b -n 1 | head -n 12</code>
+                </div>
+                <span class="text-emerald-400 text-[11px]">成功 (Exit 0)</span>
+              </div>
+
+              <div class="py-1.5 flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                  <span class="text-darkops-muted text-[11px]">10:24:05</span>
+                  <span class="px-1.5 py-0.2 rounded text-[10px] bg-amber-500/10 text-amber-400 border border-amber-500/20 font-bold">ORACLE</span>
+                  <span class="text-zinc-200">捕获到慢 SQL_ID:</span>
+                  <span class="text-blue-400 font-bold">89fca801nmm3z</span>
+                  <span class="text-amber-400 tabular-nums font-bold">1,420 ms</span>
+                </div>
+                <button onclick="switchView('ora')" class="text-blue-400 hover:underline text-[11px]">查看明细</button>
+              </div>
+
+              <div class="py-1.5 flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                  <span class="text-darkops-muted text-[11px]">10:14:02</span>
+                  <span class="px-1.5 py-0.2 rounded text-[10px] bg-blue-500/10 text-blue-400 border border-blue-500/20 font-bold">MSSQL</span>
+                  <span class="text-zinc-200">批量捕获已保存:</span>
+                  <span class="text-zinc-400">dbo.wallets 表查询 (SPID 54)</span>
+                </div>
+                <span class="text-darkops-muted text-[11px]">18 ms</span>
+              </div>
+
+              <div class="py-1.5 flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                  <span class="text-darkops-muted text-[11px]">10:02:18</span>
+                  <span class="px-1.5 py-0.2 rounded text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-bold">API</span>
+                  <span class="text-zinc-200">POST /v1/orders/settlement 响应完成</span>
+                </div>
+                <span class="text-emerald-400 font-bold text-[11px]">200 OK · 42ms</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- 模块 1: SQL Server 实时跟踪 (MSSQL XEvents)                   -->
+    <!-- ============================================================== -->
+    <section id="view-sql" class="hidden flex-1 flex flex-col overflow-hidden bg-darkops-bg">
+      <!-- 顶栏与快速过滤 -->
+      <div class="h-11 border-b px-3 flex items-center justify-between gap-3 shrink-0 border-darkops-border bg-darkops-surface">
+        <div class="flex items-center space-x-2">
+          <div class="flex items-center bg-darkops-card border border-darkops-border rounded px-2.5 py-1 text-xs">
+            <i data-lucide="server" class="w-3.5 h-3.5 text-blue-400 mr-1.5"></i>
+            <span class="text-zinc-200 font-medium">本机 - MSSQL (LocalDB\v15.0)</span>
+            <i data-lucide="chevron-down" class="w-3 h-3 text-darkops-muted ml-2"></i>
+          </div>
+          <button onclick="showToast('MSSQL 实时捕获已激活')" class="flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition">
+            <i data-lucide="play" class="w-3.5 h-3.5 fill-current"></i>
+            <span>开始捕获</span>
+          </button>
+          <button class="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium bg-darkops-card border border-darkops-border text-zinc-300 hover:bg-darkops-hover">
+            <i data-lucide="pause" class="w-3.5 h-3.5 text-amber-400"></i>
+            <span>暂停</span>
+          </button>
+          <button class="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium bg-darkops-card border border-darkops-border text-zinc-300 hover:bg-darkops-hover">
+            <i data-lucide="trash-2" class="w-3.5 h-3.5 text-zinc-400"></i>
+            <span>清空</span>
+          </button>
+        </div>
+
+        <div class="flex items-center space-x-2">
+          <div class="relative">
+            <i data-lucide="search" class="w-3.5 h-3.5 text-darkops-muted absolute left-2.5 top-2"></i>
+            <input type="text" placeholder="过滤 SQL / SPID / 异常..." class="bg-darkops-card border border-darkops-border rounded pl-8 pr-3 py-1 text-xs text-zinc-200 placeholder-darkops-muted focus:outline-none focus:border-blue-500 w-56 font-mono" />
+          </div>
+          <label class="flex items-center gap-1.5 cursor-pointer text-zinc-400 text-xs">
+            <input type="checkbox" checked class="w-3.5 h-3.5 rounded border-darkops-border bg-darkops-card text-blue-600" />
+            <span>自动滚屏</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- 数据表格与 In-cell 热力条 -->
+      <div class="flex-1 overflow-y-auto">
+        <table class="w-full text-left border-collapse text-[11.5px]">
+          <thead class="sticky top-0 border-b border-darkops-border bg-darkops-surface text-darkops-muted uppercase font-mono text-[10.5px] z-10">
+            <tr>
+              <th class="p-2 w-10 text-center text-zinc-600">#</th>
+              <th class="p-2 w-24">时间</th>
+              <th class="p-2 w-32">事件类型</th>
+              <th class="p-2 w-20">状态</th>
+              <th class="p-2 w-36">耗时 (ms)</th>
+              <th class="p-2 w-28">逻辑读</th>
+              <th class="p-2 w-16">SPID</th>
+              <th class="p-2 w-28">数据库</th>
+              <th class="p-2">SQL 语句 / 错误信息概要</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-darkops-border/50 font-mono text-zinc-300">
+            <tr class="hover:bg-darkops-hover cursor-pointer row-selected">
+              <td class="p-2 text-center text-zinc-500">1</td>
+              <td class="p-2 text-zinc-400 tabular-nums">10:14:02.102</td>
+              <td class="p-2 text-zinc-200 font-semibold">SQL:BatchCompleted</td>
+              <td class="p-2"><span class="px-1.5 py-0.2 rounded text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">OK</span></td>
+              <td class="p-2">
+                <div class="relative w-28 bg-darkops-card border border-darkops-border rounded h-5 flex items-center px-1.5 overflow-hidden">
+                  <div class="absolute left-0 top-0 bottom-0 bg-blue-500/30" style="width: 18%;"></div>
+                  <span class="relative z-10 tabular-nums text-zinc-200 text-[11px]">18 ms</span>
+                </div>
+              </td>
+              <td class="p-2 tabular-nums text-purple-300">142</td>
+              <td class="p-2 text-zinc-400 tabular-nums">54</td>
+              <td class="p-2 text-zinc-300">billing_production</td>
+              <td class="p-2 truncate max-w-[420px] text-blue-300">SELECT TOP 1 balance FROM dbo.wallets WHERE user_id = 9021;</td>
+            </tr>
+            <tr class="hover:bg-darkops-hover cursor-pointer bg-red-950/10">
+              <td class="p-2 text-center text-zinc-500">2</td>
+              <td class="p-2 text-zinc-400 tabular-nums">10:14:03.480</td>
+              <td class="p-2 text-red-400 font-semibold">Lock:Deadlock</td>
+              <td class="p-2"><span class="px-1.5 py-0.2 rounded text-[10px] bg-red-500/20 text-red-400 border border-red-500/30">DEADLOCK</span></td>
+              <td class="p-2">
+                <div class="relative w-28 bg-darkops-card border border-darkops-border rounded h-5 flex items-center px-1.5 overflow-hidden">
+                  <div class="absolute left-0 top-0 bottom-0 bg-amber-500/35" style="width: 82%;"></div>
+                  <span class="relative z-10 tabular-nums text-amber-400 font-bold text-[11px]">1,240 ms</span>
+                </div>
+              </td>
+              <td class="p-2 tabular-nums text-purple-300">32,400</td>
+              <td class="p-2 text-zinc-400 tabular-nums">66</td>
+              <td class="p-2 text-zinc-300">billing_production</td>
+              <td class="p-2 truncate max-w-[420px] text-red-300">UPDATE dbo.inventory WITH (ROWLOCK) SET reserved_stock = reserved_stock + 1</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- 模块 2: Oracle 性能与会话跟踪 (TNS 代理捕获 - 对应新截图 1)   -->
+    <!-- ============================================================== -->
+    <section id="view-ora" class="hidden flex-1 flex flex-col overflow-hidden bg-darkops-bg">
+      
+      <!-- 顶层 TNS 代理操控工具条 (彻底摒弃粉紫，替换为工业级分层控制) -->
+      <div class="h-11 border-b px-3 flex items-center justify-between gap-2 shrink-0 border-darkops-border bg-darkops-surface">
+        <div class="flex items-center space-x-2">
+          <!-- 捕获模式 -->
+          <div class="flex items-center bg-darkops-card border border-darkops-border rounded px-2 py-1 text-xs">
+            <i data-lucide="shield-check" class="w-3.5 h-3.5 text-cyan-400 mr-1.5"></i>
+            <span class="text-zinc-200 font-medium">TNS 代理捕获 (无需权限)</span>
+            <i data-lucide="chevron-down" class="w-3 h-3 text-darkops-muted ml-2"></i>
+          </div>
+
+          <!-- 转发目标与监听端口 -->
+          <div class="flex items-center gap-1 text-xs bg-darkops-card border border-darkops-border rounded px-2 py-1 font-mono">
+            <span class="text-darkops-muted">转发目标:</span>
+            <input id="ora-target-host" type="text" value="10.20.1.18:1521" class="bg-transparent text-zinc-200 focus:outline-none w-28 text-xs font-mono" />
+          </div>
+
+          <div class="flex items-center gap-1 text-xs bg-darkops-card border border-darkops-border rounded px-2 py-1 font-mono">
+            <span class="text-darkops-muted">监听端口:</span>
+            <input id="ora-listen-port" type="text" value="1521" class="bg-transparent text-zinc-200 focus:outline-none w-12 text-xs font-mono text-center" />
+          </div>
+
+          <!-- 启动/停止代理主按钮 -->
+          <button id="btn-ora-proxy" onclick="toggleOraProxy()" class="flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition">
+            <i id="ora-proxy-icon" data-lucide="play" class="w-3.5 h-3.5 fill-current"></i>
+            <span id="ora-proxy-text">启动代理</span>
+          </button>
+
+          <button onclick="pauseOraStream()" class="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium bg-darkops-card border border-darkops-border text-zinc-300 hover:bg-darkops-hover">
+            <i data-lucide="pause" class="w-3.5 h-3.5 text-amber-400"></i>
+            <span>暂停</span>
+          </button>
+          <button onclick="clearOraTable()" class="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium bg-darkops-card border border-darkops-border text-zinc-300 hover:bg-darkops-hover">
+            <i data-lucide="trash-2" class="w-3.5 h-3.5 text-zinc-400"></i>
+            <span>清空</span>
+          </button>
+        </div>
+
+        <!-- 右侧：过滤与状态 -->
+        <div class="flex items-center space-x-2">
+          <div class="relative">
+            <i data-lucide="search" class="w-3.5 h-3.5 text-darkops-muted absolute left-2.5 top-2"></i>
+            <input id="ora-search-input" oninput="filterOraRecords()" type="text" placeholder="搜索 SQL / 程序 / 服务名..." class="bg-darkops-card border border-darkops-border rounded pl-8 pr-3 py-1 text-xs text-zinc-200 placeholder-darkops-muted focus:outline-none focus:border-blue-500 w-52 font-mono" />
+          </div>
+
+          <label class="flex items-center gap-1.5 cursor-pointer text-zinc-400 text-xs">
+            <input id="ora-autoscroll-toggle" type="checkbox" checked class="w-3.5 h-3.5 rounded border-darkops-border bg-darkops-card text-blue-600 focus:ring-0" />
+            <span>滚屏</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Oracle 核心捕获数据表与分屏检视器 -->
+      <div id="ora-split-wrapper" class="flex-1 flex flex-col overflow-hidden relative">
+        <!-- 主表格 -->
+        <div id="ora-table-scroll" class="flex-1 overflow-y-auto bg-darkops-bg">
+          <table class="w-full text-left border-collapse text-[11.5px]">
+            <thead class="sticky top-0 border-b border-darkops-border bg-darkops-surface text-darkops-muted uppercase font-mono text-[10.5px] z-10 shadow-sm">
+              <tr>
+                <th class="p-2 w-10 text-center text-zinc-600">#</th>
+                <th class="p-2 w-24">时间</th>
+                <th class="p-2 w-48">等待事件 (Event)</th>
+                <th class="p-2 w-32">程序 (Program)</th>
+                <th class="p-2 w-28">服务 (Service)</th>
+                <th class="p-2 w-32">SQL_ID</th>
+                <th class="p-2 w-36">耗时 (ms)</th>
+                <th class="p-2">SQL 摘要 (TNS Buffer Digest)</th>
+              </tr>
+            </thead>
+            <tbody id="ora-tbody" class="divide-y divide-darkops-border/50 font-mono text-zinc-300">
+              <!-- JS 动态注入 Oracle 会话事件 -->
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 底部/右侧详情检视器 (Inspector Panel) -->
+        <div id="ora-inspector" class="h-60 border-t border-darkops-border bg-darkops-surface flex flex-col shrink-0 z-10">
+          <div class="h-8 px-3 border-b border-darkops-border flex items-center justify-between bg-darkops-card/50 text-xs shrink-0">
+            <div class="flex items-center space-x-1">
+              <button onclick="switchOraDetailTab('sql')" id="ora-tab-sql" class="px-2.5 py-0.5 text-xs font-semibold rounded bg-blue-600 text-white">完整 SQL</button>
+              <button onclick="switchOraDetailTab('conn')" id="ora-tab-conn" class="px-2.5 py-0.5 text-xs font-medium rounded text-zinc-400 hover:text-zinc-200">连接与会话信息 (v$session)</button>
+              <button onclick="switchOraDetailTab('plan')" id="ora-tab-plan" class="px-2.5 py-0.5 text-xs font-medium rounded text-zinc-400 hover:text-zinc-200">执行计划 (Explain)</button>
+            </div>
+
+            <div class="flex items-center space-x-2">
+              <button onclick="copyOraDetailSQL()" class="flex items-center gap-1 text-[11px] text-zinc-300 hover:text-white bg-darkops-card border border-darkops-border px-2 py-0.5 rounded transition">
+                <i data-lucide="copy" class="w-3 h-3"></i>
+                <span>复制 SQL</span>
+              </button>
+              <button onclick="sendOraToQuery()" class="flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 bg-blue-500/10 border border-blue-500/30 px-2 py-0.5 rounded transition font-medium">
+                <i data-lucide="external-link" class="w-3 h-3"></i>
+                <span>带入 SQL 分析器</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 详情内容 -->
+          <div class="flex-1 p-3 overflow-y-auto font-mono text-xs">
+            <!-- 完整 SQL -->
+            <div id="ora-detail-pane-sql" class="space-y-1">
+              <div class="flex items-center justify-between text-[11px] text-darkops-muted">
+                <span id="ora-sqlid-indicator">SQL_ID: 7m4b8v6a90kqx | Parsing Schema: APPS</span>
+                <span class="text-zinc-500">Oracle PL/SQL Dynamic Statement</span>
+              </div>
+              <pre id="ora-detail-sql-text" class="p-2.5 rounded bg-darkops-bg border border-darkops-border text-cyan-300 font-mono text-[12px] leading-5 whitespace-pre-wrap overflow-x-auto selection:bg-blue-600 selection:text-white">SELECT /*+ INDEX(e emp_department_ix) */ employee_id, first_name, salary, department_id 
+FROM hr.employees e 
+WHERE department_id = :b1 
+  AND salary >= :b2
+FOR UPDATE OF salary NOWAIT;</pre>
+            </div>
+
+            <!-- 连接与会话信息 -->
+            <div id="ora-detail-pane-conn" class="hidden grid grid-cols-4 gap-2 text-xs">
+              <div class="p-2 rounded bg-darkops-card border border-darkops-border">
+                <div class="text-[10px] text-darkops-muted uppercase">SID & SERIAL#</div>
+                <div class="font-bold text-zinc-100 mt-0.5">SID: 142, Serial: 49021</div>
+              </div>
+              <div class="p-2 rounded bg-darkops-card border border-darkops-border">
+                <div class="text-[10px] text-darkops-muted uppercase">CLIENT MACHINE / OS</div>
+                <div class="font-bold text-zinc-100 mt-0.5">app-billing-node02 (Linux)</div>
+              </div>
+              <div class="p-2 rounded bg-darkops-card border border-darkops-border">
+                <div class="text-[10px] text-darkops-muted uppercase">MODULE & ACTION</div>
+                <div class="font-bold text-amber-400 mt-0.5">JDBC Thin Client [BatchPay]</div>
+              </div>
+              <div class="p-2 rounded bg-darkops-card border border-darkops-border">
+                <div class="text-[10px] text-darkops-muted uppercase">LOCK BLOCKING SID</div>
+                <div class="font-bold text-emerald-400 mt-0.5">None (Not Blocked)</div>
+              </div>
+            </div>
+
+            <!-- 执行计划 -->
+            <div id="ora-detail-pane-plan" class="hidden">
+              <pre class="p-2.5 rounded bg-darkops-bg border border-darkops-border text-zinc-400 font-mono text-[11px] leading-relaxed">
+--------------------------------------------------------------------------------------
+| Id  | Operation                     | Name                | Rows  | Bytes | Cost   |
+--------------------------------------------------------------------------------------
+|   0 | SELECT STATEMENT              |                     |    10 |   420 |      3 |
+|   1 |  FOR UPDATE                   |                     |       |       |        |
+|   2 |   TABLE ACCESS BY INDEX ROWID | EMPLOYEES           |    10 |   420 |      3 |
+|*  3 |    INDEX RANGE SCAN           | EMP_DEPARTMENT_IX   |    10 |       |      1 |
+--------------------------------------------------------------------------------------</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- 模块 3: SQL 查询与分析器 (Query Console)                       -->
+    <!-- ============================================================== -->
+    <section id="view-query" class="hidden flex-1 flex overflow-hidden bg-darkops-bg">
+      <!-- 左侧对象树 -->
+      <aside class="w-60 border-r flex flex-col border-darkops-border bg-darkops-surface shrink-0">
+        <div class="h-9 px-3 border-b border-darkops-border flex items-center justify-between text-xs font-semibold text-zinc-300">
+          <div class="flex items-center gap-1.5">
+            <i data-lucide="database" class="w-3.5 h-3.5 text-blue-400"></i>
+            <span>数据库对象 (Schema)</span>
+          </div>
+          <button class="hover:text-white"><i data-lucide="refresh-cw" class="w-3 h-3 text-darkops-muted"></i></button>
+        </div>
+        <div class="p-2 border-b border-darkops-border">
+          <input type="text" placeholder="筛选表、视图、过程..." class="w-full bg-darkops-card border border-darkops-border rounded px-2 py-1 text-xs text-zinc-200 placeholder-darkops-muted focus:outline-none focus:border-blue-500 font-mono" />
+        </div>
+        <div class="flex-1 overflow-y-auto p-2 text-xs font-mono space-y-1 text-zinc-300">
+          <div class="flex items-center gap-1 text-blue-400 font-semibold py-0.5">
+            <i data-lucide="chevron-down" class="w-3.5 h-3.5"></i>
+            <i data-lucide="database" class="w-3.5 h-3.5"></i>
+            <span>billing_production</span>
+          </div>
+          <div class="ml-4 pl-1 border-l border-darkops-border space-y-0.5 text-zinc-400">
+            <div class="flex items-center gap-1.5 py-0.5 hover:text-zinc-100 cursor-pointer">
+              <i data-lucide="table" class="w-3 h-3 text-amber-400"></i>
+              <span>dbo.orders (2.4M)</span>
+            </div>
+            <div class="flex items-center gap-1.5 py-0.5 hover:text-zinc-100 cursor-pointer">
+              <i data-lucide="table" class="w-3 h-3 text-amber-400"></i>
+              <span>dbo.payment_ledger</span>
+            </div>
+            <div class="flex items-center gap-1.5 py-0.5 hover:text-zinc-100 cursor-pointer">
+              <i data-lucide="table" class="w-3 h-3 text-amber-400"></i>
+              <span>dbo.merchants</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 编辑器主体 -->
+      <div class="flex-1 flex flex-col overflow-hidden">
+        <div class="h-9 border-b border-darkops-border px-3 flex items-center justify-between bg-darkops-surface shrink-0">
+          <div class="flex items-center space-x-1">
+            <div class="flex items-center gap-2 bg-darkops-bg border border-darkops-border border-b-0 px-3 py-1.5 rounded-t text-xs font-mono text-zinc-100">
+              <i data-lucide="file-code" class="w-3.5 h-3.5 text-blue-400"></i>
+              <span>Console_Diagnostic.sql</span>
+            </div>
+          </div>
+          <div class="text-xs text-darkops-muted font-mono">MSSQL 15.0 · UTF-8</div>
+        </div>
+
+        <div class="h-10 border-b border-darkops-border px-3 flex items-center justify-between bg-darkops-card/40 shrink-0">
+          <div class="flex items-center space-x-2">
+            <button onclick="executeSQLConsole()" class="flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow">
+              <i data-lucide="play" class="w-3.5 h-3.5 fill-current"></i>
+              <span>运行 (F5)</span>
+            </button>
+            <button class="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium bg-darkops-card border border-darkops-border text-zinc-400 hover:text-white">
+              <i data-lucide="square" class="w-3 h-3"></i>
+              <span>中断</span>
+            </button>
+            <button onclick="formatSQLConsole()" class="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium bg-darkops-card border border-darkops-border text-zinc-300 hover:text-white">
+              <i data-lucide="sparkles" class="w-3 h-3 text-amber-400"></i>
+              <span>美化 SQL</span>
+            </button>
+          </div>
+          <span class="text-xs text-darkops-muted font-mono">会话 SPID: 59</span>
+        </div>
+
+        <textarea id="sql-console-input" spellcheck="false" class="h-44 p-3 bg-darkops-bg text-zinc-100 border-b border-darkops-border font-mono text-[12.5px] leading-5 focus:outline-none resize-none">SELECT TOP 50 
+    o.order_id, 
+    o.order_no, 
+    o.amount, 
+    o.order_status, 
+    o.created_at
+FROM dbo.orders o WITH (NOLOCK)
+WHERE o.order_status = 'PAID'
+ORDER BY o.amount DESC;</textarea>
+
+        <!-- 结果表格 -->
+        <div class="flex-1 flex flex-col overflow-hidden bg-darkops-surface">
+          <div class="h-8 px-3 border-b border-darkops-border flex items-center justify-between bg-darkops-card/50 text-xs">
+            <span class="font-semibold text-blue-400">结果集 1 (3 行返回 · 耗时 16ms)</span>
+            <button class="text-darkops-muted hover:text-white flex items-center gap-1"><i data-lucide="download" class="w-3 h-3"></i> 导出 CSV</button>
+          </div>
+          <div class="flex-1 overflow-y-auto">
+            <table class="w-full text-left border-collapse text-xs font-mono">
+              <thead class="sticky top-0 bg-darkops-surface border-b border-darkops-border text-darkops-muted">
+                <tr>
+                  <th class="p-2 w-10 text-center">#</th>
+                  <th class="p-2">order_id</th>
+                  <th class="p-2">order_no</th>
+                  <th class="p-2">amount</th>
+                  <th class="p-2">order_status</th>
+                  <th class="p-2">created_at</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-darkops-border/40 text-zinc-300">
+                <tr class="hover:bg-darkops-hover">
+                  <td class="p-2 text-center text-zinc-500">1</td>
+                  <td class="p-2 text-blue-400">1092841</td>
+                  <td class="p-2">ORD-2026-9901</td>
+                  <td class="p-2 text-emerald-400 tabular-nums">￥89,400.00</td>
+                  <td class="p-2"><span class="px-1.5 py-0.2 rounded text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">PAID</span></td>
+                  <td class="p-2 text-darkops-muted">2026-09-21 09:42:10</td>
+                </tr>
+                <tr class="hover:bg-darkops-hover">
+                  <td class="p-2 text-center text-zinc-500">2</td>
+                  <td class="p-2 text-blue-400">1092842</td>
+                  <td class="p-2">ORD-2026-9902</td>
+                  <td class="p-2 text-emerald-400 tabular-nums">￥45,120.00</td>
+                  <td class="p-2"><span class="px-1.5 py-0.2 rounded text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">PAID</span></td>
+                  <td class="p-2 text-darkops-muted">2026-09-21 09:45:33</td>
+                </tr>
+                <tr class="hover:bg-darkops-hover">
+                  <td class="p-2 text-center text-zinc-500">3</td>
+                  <td class="p-2 text-blue-400">1092843</td>
+                  <td class="p-2">ORD-2026-9903</td>
+                  <td class="p-2 text-emerald-400 tabular-nums">￥12,800.00</td>
+                  <td class="p-2"><span class="px-1.5 py-0.2 rounded text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">PAID</span></td>
+                  <td class="p-2 text-darkops-muted">2026-09-21 10:01:05</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- 模块 4: REST API 接口调试器 (对应新截图 2)                      -->
+    <!-- ============================================================== -->
+    <section id="view-api" class="hidden flex-1 flex flex-col overflow-hidden bg-darkops-bg">
+      
+      <!-- 顶部请求标签与环境配置 -->
+      <div class="h-9 border-b border-darkops-border px-3 flex items-center justify-between bg-darkops-surface shrink-0">
+        <div class="flex items-center space-x-1">
+          <div class="flex items-center gap-2 bg-darkops-bg border border-darkops-border border-b-0 px-3 py-1.5 rounded-t text-xs font-mono text-zinc-100">
+            <span class="w-1.5 h-1.5 rounded-full bg-blue-500"></span>
+            <span>Request1 (OrderAPI)</span>
+            <button class="hover:text-red-400 ml-1"><i data-lucide="x" class="w-3 h-3"></i></button>
+          </div>
+          <button title="新建请求" class="p-1 text-darkops-muted hover:text-white"><i data-lucide="plus" class="w-3.5 h-3.5"></i></button>
+        </div>
+
+        <div class="flex items-center gap-2 text-xs">
+          <span class="text-darkops-muted">运行环境:</span>
+          <div class="flex items-center gap-1 bg-darkops-card border border-darkops-border px-2 py-0.5 rounded text-zinc-200 font-mono text-[11px]">
+            <i data-lucide="cloud-lightning" class="w-3 h-3 text-emerald-400"></i>
+            <span>生产-ERP主库 API</span>
+            <i data-lucide="chevron-down" class="w-3 h-3 text-darkops-muted ml-1"></i>
+          </div>
+        </div>
+      </div>
+
+      <!-- URL 地址栏与发送按钮组 -->
+      <div class="p-3 border-b border-darkops-border bg-darkops-surface flex items-center gap-2 shrink-0">
+        <!-- 请求方法选择 (语义化色彩) -->
+        <select id="api-method" class="bg-darkops-card border border-darkops-border rounded px-3 py-1.5 text-xs font-bold text-emerald-400 font-mono focus:outline-none">
+          <option value="GET" class="text-emerald-400">GET</option>
+          <option value="POST" class="text-blue-400">POST</option>
+          <option value="PUT" class="text-amber-400">PUT</option>
+          <option value="DELETE" class="text-red-400">DELETE</option>
+        </select>
+
+        <!-- URL 完整路径输入 -->
+        <div class="flex-1 relative flex items-center">
+          <input id="api-url" type="text" value="https://api.internal.corp/v1/orders/1092841/settlement" class="w-full bg-darkops-card border border-darkops-border rounded px-3 py-1.5 text-xs text-zinc-100 font-mono placeholder-darkops-muted focus:outline-none focus:border-blue-500" />
+        </div>
+
+        <!-- 发送按键 -->
+        <button onclick="sendAPIRequest()" class="flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition">
+          <i data-lucide="send" class="w-3.5 h-3.5"></i>
+          <span>发送请求</span>
+        </button>
+
+        <button onclick="showToast('已生成 cURL 命令行代码并复制')" title="复制为 cURL" class="p-1.5 rounded bg-darkops-card border border-darkops-border text-zinc-400 hover:text-white">
+          <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+        </button>
+      </div>
+
+      <!-- 左右分栏：左侧请求参数配置，右侧响应数据与时延 -->
+      <div class="flex-1 flex overflow-hidden">
+        
+        <!-- 左侧：Request 配置面板 -->
+        <div class="w-1/2 border-r border-darkops-border flex flex-col bg-darkops-bg">
+          <!-- Request Tabs -->
+          <div class="h-9 border-b border-darkops-border px-3 flex items-center space-x-2 bg-darkops-surface shrink-0 text-xs">
+            <button onclick="switchApiReqTab('params')" id="api-reqtab-params" class="px-2.5 py-1 rounded text-zinc-400 hover:text-white">Params (2)</button>
+            <button onclick="switchApiReqTab('headers')" id="api-reqtab-headers" class="px-2.5 py-1 rounded text-zinc-400 hover:text-white">Headers (3)</button>
+            <button onclick="switchApiReqTab('body')" id="api-reqtab-body" class="px-2.5 py-1 rounded font-semibold bg-blue-600 text-white">Body (JSON)</button>
+            <button onclick="switchApiReqTab('auth')" id="api-reqtab-auth" class="px-2.5 py-1 rounded text-zinc-400 hover:text-white">Auth (Bearer)</button>
+          </div>
+
+          <!-- Body JSON Editor -->
+          <div id="api-req-pane-body" class="flex-1 p-3 flex flex-col font-mono text-xs">
+            <div class="flex items-center justify-between text-[11px] text-darkops-muted mb-2">
+              <span>Format: application/json</span>
+              <button onclick="beautifyApiJson()" class="text-blue-400 hover:underline">美化 JSON</button>
+            </div>
+            <textarea id="api-req-body-text" spellcheck="false" class="flex-1 p-3 rounded bg-darkops-surface border border-darkops-border text-zinc-200 font-mono text-xs leading-5 focus:outline-none resize-none">{
+  "action": "AUTO_RECONCILE",
+  "operatorId": "devops_root",
+  "threshold": 50000.00,
+  "notifyChannels": ["webhook", "sms"]
+}</textarea>
+          </div>
+
+          <!-- Params Grid -->
+          <div id="api-req-pane-params" class="hidden flex-1 p-3 font-mono text-xs space-y-2">
+            <div class="text-[11px] text-darkops-muted">Query Parameters</div>
+            <div class="space-y-1.5">
+              <div class="flex gap-2">
+                <input type="text" value="include_meta" class="w-1/3 bg-darkops-card border border-darkops-border rounded p-1.5 text-xs text-zinc-200 font-mono" />
+                <input type="text" value="true" class="w-1/2 bg-darkops-card border border-darkops-border rounded p-1.5 text-xs text-zinc-200 font-mono" />
+              </div>
+              <div class="flex gap-2">
+                <input type="text" value="sync_mode" class="w-1/3 bg-darkops-card border border-darkops-border rounded p-1.5 text-xs text-zinc-200 font-mono" />
+                <input type="text" value="strict" class="w-1/2 bg-darkops-card border border-darkops-border rounded p-1.5 text-xs text-zinc-200 font-mono" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右侧：Response 结果检视 -->
+        <div class="w-1/2 flex flex-col bg-darkops-bg">
+          <!-- 响应状态指标头 -->
+          <div class="h-9 border-b border-darkops-border px-3 flex items-center justify-between bg-darkops-surface shrink-0 text-xs">
+            <div class="flex items-center space-x-1">
+              <button class="px-2.5 py-1 rounded font-semibold bg-blue-600 text-white">Pretty</button>
+              <button class="px-2.5 py-1 rounded text-zinc-400 hover:text-white">Raw</button>
+              <button class="px-2.5 py-1 rounded text-zinc-400 hover:text-white">Headers</button>
+              <button class="px-2.5 py-1 rounded text-zinc-400 hover:text-white">Timing 耗时</button>
+            </div>
+
+            <!-- 状态码与时延 Pill -->
+            <div class="flex items-center space-x-3 font-mono text-[11px]">
+              <span id="api-resp-status" class="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-bold">200 OK</span>
+              <span class="text-zinc-400">耗时: <strong id="api-resp-time" class="text-zinc-200">42 ms</strong></span>
+              <span class="text-zinc-400">大小: <strong class="text-zinc-200">2.1 KB</strong></span>
+            </div>
+          </div>
+
+          <!-- 响应 JSON 高亮展示 -->
+          <div class="flex-1 p-3 overflow-y-auto font-mono text-xs">
+            <pre id="api-resp-body" class="p-3 rounded bg-darkops-surface border border-darkops-border text-emerald-300 font-mono text-[12px] leading-relaxed selection:bg-blue-600 selection:text-white">{
+  "code": 0,
+  "message": "SUCCESS",
+  "data": {
+    "settlementId": "STL-990218-X1",
+    "orderId": 1092841,
+    "status": "SETTLED",
+    "grossAmount": 89400.00,
+    "feeDeducted": 178.80,
+    "netSettled": 89221.20,
+    "timestamp": "2026-09-21T10:14:02.180Z"
+  }
+}</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- 模块 5: SSH 远程终端 & SFTP (对应新截图 3)                     -->
+    <!-- ============================================================== -->
+    <section id="view-ssh" class="hidden flex-1 flex flex-col overflow-hidden bg-darkops-bg relative">
+      
+      <!-- SSH 控制顶栏 (主机连接、凭据选择、SFTP 抽屉切换) -->
+      <div class="h-11 border-b px-3 flex items-center justify-between gap-2 shrink-0 border-darkops-border bg-darkops-surface">
+        <div class="flex items-center space-x-2">
+          <!-- 目标主机凭据下拉 -->
+          <div class="flex items-center bg-darkops-card border border-darkops-border rounded px-2.5 py-1 text-xs font-mono">
+            <i data-lucide="server" class="w-3.5 h-3.5 text-purple-400 mr-1.5"></i>
+            <span class="text-zinc-200 font-medium">本机 (root@172.21.68.79:22)</span>
+            <i data-lucide="chevron-down" class="w-3 h-3 text-darkops-muted ml-2"></i>
+          </div>
+
+          <!-- 连接 / 断开切换按钮 -->
+          <button id="btn-ssh-connect" onclick="toggleSSHConnection()" class="flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition">
+            <i id="ssh-connect-icon" data-lucide="link" class="w-3.5 h-3.5"></i>
+            <span id="ssh-connect-text">断开连接</span>
+          </button>
+
+          <!-- 会话标签页 -->
+          <div class="flex items-center space-x-1 pl-2 border-l border-darkops-border font-mono text-xs">
+            <div class="flex items-center gap-1.5 px-2.5 py-1 rounded bg-darkops-card border border-darkops-border text-zinc-100">
+              <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+              <span>srv-prod-db01</span>
+              <button class="hover:text-red-400 ml-1"><i data-lucide="x" class="w-3 h-3"></i></button>
+            </div>
+            <button title="新建终端会话" class="p-1 text-darkops-muted hover:text-white"><i data-lucide="plus" class="w-3.5 h-3.5"></i></button>
+          </div>
+        </div>
+
+        <div class="flex items-center space-x-2">
+          <!-- 展开 SFTP 文件树抽屉 -->
+          <button onclick="toggleSFTPDrawer()" class="flex items-center gap-1.5 text-xs bg-darkops-card border border-darkops-border px-2.5 py-1 rounded text-zinc-200 hover:bg-darkops-hover transition">
+            <i data-lucide="folder-tree" class="w-3.5 h-3.5 text-amber-400"></i>
+            <span>SFTP 文件管理器</span>
+          </button>
+
+          <!-- 快捷运维脚本菜单 -->
+          <button onclick="showToast('已打开自定义 Shell 运维脚本库')" class="flex items-center gap-1.5 text-xs bg-darkops-card border border-darkops-border px-2.5 py-1 rounded text-zinc-200 hover:bg-darkops-hover transition">
+            <i data-lucide="zap" class="w-3.5 h-3.5 text-yellow-400"></i>
+            <span>快捷脚本</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 真实交互 Linux 终端窗口 (CRT / Modern Terminal Look) -->
+      <div class="flex-1 flex overflow-hidden relative">
+        <div id="ssh-term-viewport" class="flex-1 p-4 bg-[#050608] font-mono text-[12.5px] leading-6 overflow-y-auto text-zinc-300 select-text">
+          <div class="text-zinc-500 font-mono text-xs mb-2">Linux srv-prod-db01 5.15.0-101-generic #111-Ubuntu SMP x86_64 GNU/Linux</div>
+          <div class="text-emerald-400">Welcome to DB & Ops Studio Secure Shell Agent (v2026.09)</div>
+          <div class="text-zinc-500 text-xs mb-3">Last login: Mon Sep 21 10:04:18 2026 from 10.244.0.12</div>
+
+          <!-- 终端历史日志 -->
+          <div id="ssh-history-output" class="space-y-1">
+            <div><span class="text-purple-400 font-bold">root@srv-prod-db01</span>:<span class="text-blue-400">~</span># systemctl status postgresql-14</div>
+            <div class="text-emerald-400">● postgresql-14.service - PostgreSQL RDBMS Cluster (Active: running since 12d ago)</div>
+            <div><span class="text-purple-400 font-bold">root@srv-prod-db01</span>:<span class="text-blue-400">~</span># df -h /data</div>
+            <div class="text-zinc-400">Filesystem      Size  Used Avail Use% Mounted on<br>/dev/nvme0n1p2  2.0T  820G  1.1T  43% /data</div>
+          </div>
+
+          <!-- 当前活动输入行 -->
+          <div class="flex items-center mt-2">
+            <span class="text-purple-400 font-bold">root@srv-prod-db01</span>:<span class="text-blue-400">~</span>#&nbsp;
+            <span id="ssh-live-cmd" class="text-zinc-100 font-bold"></span>
+            <span class="inline-block w-2 h-4 bg-zinc-200 ml-0.5 term-cursor"></span>
+          </div>
+        </div>
+
+        <!-- 侧滑 SFTP 抽屉面板 -->
+        <div id="sftp-drawer" class="hidden w-80 border-l border-darkops-border bg-darkops-surface flex flex-col z-20 shadow-2xl">
+          <div class="h-9 px-3 border-b border-darkops-border flex items-center justify-between text-xs font-semibold text-zinc-300">
+            <div class="flex items-center gap-1.5">
+              <i data-lucide="folder" class="w-3.5 h-3.5 text-amber-400"></i>
+              <span>SFTP 路径: /data/db_backup</span>
+            </div>
+            <button onclick="toggleSFTPDrawer()" class="text-darkops-muted hover:text-white"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
+          </div>
+          <div class="flex-1 overflow-y-auto p-2 font-mono text-xs space-y-1 text-zinc-300">
+            <div class="flex items-center justify-between p-1.5 rounded hover:bg-darkops-hover cursor-pointer">
+              <span class="flex items-center gap-2"><i data-lucide="folder" class="w-3.5 h-3.5 text-amber-400"></i> archive_wal</span>
+              <span class="text-[10px] text-darkops-muted">drwxr-xr-x</span>
+            </div>
+            <div class="flex items-center justify-between p-1.5 rounded hover:bg-darkops-hover cursor-pointer">
+              <span class="flex items-center gap-2"><i data-lucide="file-archive" class="w-3.5 h-3.5 text-cyan-400"></i> dump_20260920.tar.gz</span>
+              <span class="text-[10px] text-darkops-muted">14.2 GB</span>
+            </div>
+            <div class="flex items-center justify-between p-1.5 rounded hover:bg-darkops-hover cursor-pointer">
+              <span class="flex items-center gap-2"><i data-lucide="file-text" class="w-3.5 h-3.5 text-zinc-400"></i> restore_check.log</span>
+              <span class="text-[10px] text-darkops-muted">480 KB</span>
+            </div>
+          </div>
+          <div class="p-2 border-t border-darkops-border flex gap-2">
+            <button onclick="showToast('正在上传文件至远程服务器...')" class="flex-1 py-1 text-xs bg-blue-600 hover:bg-blue-500 text-white rounded font-medium">上传文件</button>
+            <button onclick="showToast('正在下载所选归档包...')" class="flex-1 py-1 text-xs bg-darkops-card border border-darkops-border text-zinc-200 rounded font-medium">下载</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 底部高频快捷执行胶囊 (Pills - 点击立即在终端中键入并回车执行) -->
+      <div class="h-10 border-t border-darkops-border px-3 flex items-center justify-between bg-darkops-surface shrink-0 text-xs">
+        <div class="flex items-center space-x-2">
+          <span class="text-darkops-muted text-[11px]">快捷运维:</span>
+          <button onclick="runSshQuickCommand('top -b -n 1 | head -n 12')" class="px-2.5 py-0.5 rounded bg-darkops-card border border-darkops-border font-mono text-[11px] text-zinc-300 hover:text-white hover:border-blue-500 transition">top</button>
+          <button onclick="runSshQuickCommand('df -h')" class="px-2.5 py-0.5 rounded bg-darkops-card border border-darkops-border font-mono text-[11px] text-zinc-300 hover:text-white hover:border-blue-500 transition">df -h</button>
+          <button onclick="runSshQuickCommand('free -m')" class="px-2.5 py-0.5 rounded bg-darkops-card border border-darkops-border font-mono text-[11px] text-zinc-300 hover:text-white hover:border-blue-500 transition">free -m</button>
+          <button onclick="runSshQuickCommand('tail -n 10 /var/log/syslog')" class="px-2.5 py-0.5 rounded bg-darkops-card border border-darkops-border font-mono text-[11px] text-zinc-300 hover:text-white hover:border-blue-500 transition">tail -f</button>
+          <button onclick="runSshQuickCommand('docker ps --format &quot;table {{.Names}}\t{{.Status}}\t{{.Ports}}&quot;')" class="px-2.5 py-0.5 rounded bg-darkops-card border border-darkops-border font-mono text-[11px] text-zinc-300 hover:text-white hover:border-blue-500 transition">docker ps</button>
+          <button onclick="runSshQuickCommand('netstat -tulnp | grep LISTEN')" class="px-2.5 py-0.5 rounded bg-darkops-card border border-darkops-border font-mono text-[11px] text-zinc-300 hover:text-white hover:border-blue-500 transition">netstat -tulnp</button>
+        </div>
+
+        <div class="text-[11px] text-darkops-muted font-mono">Terminal: xterm-256color · UTF-8</div>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- 模块 6: 文本格式化工具 (多语言代码美化 - 对应新截图 4)         -->
+    <!-- ============================================================== -->
+    <section id="view-format" class="hidden flex-1 flex flex-col overflow-hidden bg-darkops-bg">
+      
+      <!-- 格式化工具控制条 -->
+      <div class="h-11 border-b px-3 flex items-center justify-between shrink-0 border-darkops-border bg-darkops-surface">
+        <div class="flex items-center space-x-2">
+          <!-- 语法模式胶囊 -->
+          <div class="flex bg-darkops-card border border-darkops-border p-0.5 rounded text-xs font-mono">
+            <button onclick="setFormatMode('auto')" id="fmt-btn-auto" class="px-2.5 py-0.5 rounded bg-blue-600 text-white font-medium">自动识别</button>
+            <button onclick="setFormatMode('sql')" id="fmt-btn-sql" class="px-2.5 py-0.5 rounded text-darkops-muted hover:text-white">SQL</button>
+            <button onclick="setFormatMode('json')" id="fmt-btn-json" class="px-2.5 py-0.5 rounded text-darkops-muted hover:text-white">JSON</button>
+            <button onclick="setFormatMode('xml')" id="fmt-btn-xml" class="px-2.5 py-0.5 rounded text-darkops-muted hover:text-white">XML</button>
+            <button onclick="setFormatMode('yaml')" id="fmt-btn-yaml" class="px-2.5 py-0.5 rounded text-darkops-muted hover:text-white">YAML</button>
+          </div>
+
+          <!-- 核心操作按键 -->
+          <button onclick="executeFormatAction()" class="flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition">
+            <i data-lucide="code-2" class="w-3.5 h-3.5"></i>
+            <span>美化格式化</span>
+          </button>
+          <button onclick="minifyFormatAction()" class="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium bg-darkops-card border border-darkops-border text-zinc-300 hover:bg-darkops-hover">
+            <i data-lucide="minimize-2" class="w-3.5 h-3.5 text-zinc-400"></i>
+            <span>单行压缩</span>
+          </button>
+          <button onclick="copyFormatResult()" class="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium bg-darkops-card border border-darkops-border text-zinc-300 hover:bg-darkops-hover">
+            <i data-lucide="copy" class="w-3.5 h-3.5 text-zinc-400"></i>
+            <span>复制结果</span>
+          </button>
+          <button onclick="clearFormatInputs()" class="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium bg-darkops-card border border-darkops-border text-zinc-300 hover:bg-darkops-hover">
+            <i data-lucide="trash-2" class="w-3.5 h-3.5 text-zinc-400"></i>
+            <span>清空</span>
+          </button>
+        </div>
+
+        <!-- 快速载入演示样例 -->
+        <div class="flex items-center space-x-2 text-xs">
+          <span class="text-darkops-muted">快速填入测试:</span>
+          <button onclick="loadSampleDirtySQL()" class="px-2 py-0.5 rounded bg-darkops-card border border-darkops-border text-blue-400 hover:underline font-mono text-[11px]">乱序 SQL</button>
+          <button onclick="loadSampleCompressedJSON()" class="px-2 py-0.5 rounded bg-darkops-card border border-darkops-border text-emerald-400 hover:underline font-mono text-[11px]">压缩 JSON</button>
+        </div>
+      </div>
+
+      <!-- 双栏对照编辑区：左侧原始输入，右侧高亮美化输出 -->
+      <div class="flex-1 flex overflow-hidden">
+        <!-- 原始文本输入 -->
+        <div class="w-1/2 border-r border-darkops-border flex flex-col bg-darkops-bg">
+          <div class="h-8 px-3 border-b border-darkops-border flex items-center justify-between bg-darkops-surface text-[11px] text-darkops-muted shrink-0 font-mono">
+            <span>原始输入 (Raw Input)</span>
+            <span id="format-char-count">0 字符</span>
+          </div>
+          <textarea id="format-raw-input" oninput="updateFormatCharCount()" placeholder="在此粘贴未格式化的 SQL / JSON / XML 文本..." spellcheck="false" class="flex-1 p-3 bg-transparent text-zinc-200 font-mono text-[12px] leading-5 focus:outline-none resize-none selection:bg-blue-600 selection:text-white"></textarea>
+        </div>
+
+        <!-- 格式化成果展示 -->
+        <div class="w-1/2 flex flex-col bg-darkops-bg">
+          <div class="h-8 px-3 border-b border-darkops-border flex items-center justify-between bg-darkops-surface text-[11px] text-darkops-muted shrink-0 font-mono">
+            <span>格式化高亮输出 (Beautified Output)</span>
+            <span class="text-emerald-400 font-semibold">语法校验通过</span>
+          </div>
+          <pre id="format-output-pre" class="flex-1 p-3 overflow-y-auto text-blue-300 font-mono text-[12.5px] leading-5 bg-darkops-surface selection:bg-blue-600 selection:text-white">// 点击上方「美化格式化」按钮生成排版结果</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- 模块 7: 全局连接与凭据配置中心 (对应新截图 5、6、7、8)         -->
+    <!-- ============================================================== -->
+    <section id="view-config" class="hidden flex-1 flex flex-col overflow-hidden bg-darkops-bg">
+      
+      <!-- 凭据中心顶部子分类导航 (数据库连接库、SSH主机凭据、API环境变量、全局设置) -->
+      <div class="h-11 border-b px-3 flex items-center justify-between shrink-0 border-darkops-border bg-darkops-surface">
+        <div class="flex items-center space-x-2">
+          <button onclick="switchCredentialTab('db')" id="cred-tab-db" class="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-blue-600 text-white shadow-sm">
+            <i data-lucide="database" class="w-3.5 h-3.5"></i>
+            <span>数据库连接库 (3)</span>
+          </button>
+          <button onclick="switchCredentialTab('ssh')" id="cred-tab-ssh" class="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-darkops-muted hover:text-white">
+            <i data-lucide="terminal" class="w-3.5 h-3.5"></i>
+            <span>SSH 主机凭据 (2)</span>
+          </button>
+          <button onclick="switchCredentialTab('api')" id="cred-tab-api" class="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-darkops-muted hover:text-white">
+            <i data-lucide="radio" class="w-3.5 h-3.5"></i>
+            <span>API 环境变量 (1)</span>
+          </button>
+          <button onclick="switchView('settings')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-darkops-muted hover:text-white">
+            <i data-lucide="settings" class="w-3.5 h-3.5"></i>
+            <span>系统外观设置</span>
+          </button>
+        </div>
+
+        <button onclick="createNewAssetProfile()" class="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow transition">
+          <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+          <span>新建连接项</span>
+        </button>
+      </div>
+
+      <!-- 主从联动工作区：左侧已保存资产列表，右侧资产表单编辑器 -->
+      <div class="flex-1 flex overflow-hidden">
+        
+        <!-- 左侧：已保存资产列表 -->
+        <aside class="w-80 border-r border-darkops-border flex flex-col bg-darkops-surface shrink-0">
+          <div class="p-2.5 border-b border-darkops-border flex items-center justify-between text-xs text-darkops-muted">
+            <span id="asset-list-title" class="font-semibold text-zinc-300">已保存的数据库资产 (Profiles)</span>
+            <span class="text-[11px] font-mono">共 3 项</span>
+          </div>
+
+          <!-- 资产列表 -->
+          <div id="asset-list-container" class="flex-1 overflow-y-auto divide-y divide-darkops-border/60">
+            <!-- 资产卡片 1 -->
+            <div onclick="selectAssetCard(this, 'local_mssql')" class="asset-card p-3 hover:bg-darkops-hover cursor-pointer row-selected transition">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                  <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                  <span class="font-bold text-xs text-zinc-100 font-mono">本机 (Local-MSSQL)</span>
+                </div>
+                <span class="px-1.5 py-0.2 rounded text-[10px] font-mono bg-blue-500/10 text-blue-400 border border-blue-500/20">MSSQL</span>
+              </div>
+              <div class="text-[11px] font-mono text-darkops-muted mt-1">127.0.0.1:1433 · sa</div>
+            </div>
+
+            <!-- 资产卡片 2 -->
+            <div onclick="selectAssetCard(this, 'prod_oracle')" class="asset-card p-3 hover:bg-darkops-hover cursor-pointer transition">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                  <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                  <span class="font-bold text-xs text-zinc-100 font-mono">生产核心 Oracle-RAC</span>
+                </div>
+                <span class="px-1.5 py-0.2 rounded text-[10px] font-mono bg-amber-500/10 text-amber-400 border border-amber-500/20">ORACLE</span>
+              </div>
+              <div class="text-[11px] font-mono text-darkops-muted mt-1">10.20.1.18:1521 · orclpdb1</div>
+            </div>
+
+            <!-- 资产卡片 3 -->
+            <div onclick="selectAssetCard(this, 'prod_pg')" class="asset-card p-3 hover:bg-darkops-hover cursor-pointer transition">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                  <span class="w-2 h-2 rounded-full bg-zinc-500"></span>
+                  <span class="font-bold text-xs text-zinc-100 font-mono">账单从库 PG-Cluster</span>
+                </div>
+                <span class="px-1.5 py-0.2 rounded text-[10px] font-mono bg-purple-500/10 text-purple-400 border border-purple-500/20">POSTGRES</span>
+              </div>
+              <div class="text-[11px] font-mono text-darkops-muted mt-1">10.20.1.25:5432 · db_billing</div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- 右侧：资产编辑表单 (Sleek Master-Detail Form) -->
+        <main class="flex-1 p-6 overflow-y-auto bg-darkops-bg">
+          <div class="max-w-2xl bg-darkops-surface border border-darkops-border rounded-xl p-6 shadow-xl space-y-5">
+            <!-- 头部操作与标题 -->
+            <div class="flex items-center justify-between border-b border-darkops-border pb-4">
+              <div>
+                <h2 id="edit-form-title" class="text-sm font-bold text-zinc-100">编辑数据库连接: 本机</h2>
+                <p class="text-[11px] text-darkops-muted mt-0.5">配置此连接以用于实时跟踪、指标探测与查询调试。</p>
+              </div>
+
+              <div class="flex items-center gap-2">
+                <button id="btn-test-conn" onclick="testConnectionPing()" class="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-darkops-card border border-darkops-border text-zinc-200 hover:bg-darkops-hover transition">
+                  <i data-lucide="zap" class="w-3.5 h-3.5 text-amber-400"></i>
+                  <span>测试连接</span>
+                </button>
+                <button onclick="showToast('连接项已删除')" class="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium text-red-400 hover:bg-red-500/10 transition">
+                  <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                  <span>删除</span>
+                </button>
+                <button onclick="showToast('配置已保存并安全加密同步')" class="flex items-center gap-1.5 px-3.5 py-1.5 rounded text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow transition">
+                  <i data-lucide="save" class="w-3.5 h-3.5"></i>
+                  <span>保存配置</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 表单输入栅格 -->
+            <div class="grid grid-cols-2 gap-4 text-xs">
+              <div class="space-y-1.5">
+                <label class="font-medium text-zinc-300">连接别名 (Profile Name)</label>
+                <input id="form-name" type="text" value="本机" class="w-full bg-darkops-card border border-darkops-border rounded px-3 py-1.5 text-zinc-100 font-mono focus:outline-none focus:border-blue-500" />
+              </div>
+
+              <div class="space-y-1.5">
+                <label class="font-medium text-zinc-300">数据库引擎驱动 (Driver)</label>
+                <select class="w-full bg-darkops-card border border-darkops-border rounded px-3 py-1.5 text-zinc-100 font-mono focus:outline-none focus:border-blue-500">
+                  <option>Microsoft SQL Server (TDS / go-mssqldb)</option>
+                  <option>Oracle Database (TNS / go-ora)</option>
+                  <option>PostgreSQL (pgx / native)</option>
+                  <option>MySQL / MariaDB</option>
+                </select>
+              </div>
+
+              <div class="space-y-1.5">
+                <label class="font-medium text-zinc-300">主机地址 (Host / IP)</label>
+                <input id="form-host" type="text" value="127.0.0.1" class="w-full bg-darkops-card border border-darkops-border rounded px-3 py-1.5 text-zinc-100 font-mono focus:outline-none focus:border-blue-500" />
+              </div>
+
+              <div class="space-y-1.5">
+                <label class="font-medium text-zinc-300">端口号 (Port)</label>
+                <input id="form-port" type="text" value="1433" class="w-full bg-darkops-card border border-darkops-border rounded px-3 py-1.5 text-zinc-100 font-mono focus:outline-none focus:border-blue-500" />
+              </div>
+
+              <div class="space-y-1.5">
+                <label class="font-medium text-zinc-300">登录用户名 (Username)</label>
+                <input type="text" value="sa" class="w-full bg-darkops-card border border-darkops-border rounded px-3 py-1.5 text-zinc-100 font-mono focus:outline-none focus:border-blue-500" />
+              </div>
+
+              <div class="space-y-1.5">
+                <label class="font-medium text-zinc-300">登录密码 (Password)</label>
+                <input type="password" value="SuperSecretP@ss2026" class="w-full bg-darkops-card border border-darkops-border rounded px-3 py-1.5 text-zinc-100 font-mono focus:outline-none focus:border-blue-500" />
+              </div>
+
+              <div class="col-span-2 space-y-1.5">
+                <label class="font-medium text-zinc-300">数据库名 / Service Name</label>
+                <input type="text" value="billing_production" class="w-full bg-darkops-card border border-darkops-border rounded px-3 py-1.5 text-zinc-100 font-mono focus:outline-none focus:border-blue-500" />
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- 模块 8: 系统外观与偏好设置 (对应新截图 8)                      -->
+    <!-- ============================================================== -->
+    <section id="view-settings" class="hidden flex-1 flex overflow-hidden bg-darkops-bg">
+      
+      <!-- 左侧设置子菜单 -->
+      <aside class="w-56 border-r border-darkops-border flex flex-col bg-darkops-surface shrink-0">
+        <div class="p-3 border-b border-darkops-border font-bold text-xs text-zinc-200 flex items-center gap-1.5">
+          <i data-lucide="settings" class="w-4 h-4 text-blue-400"></i>
+          <span>系统首选项</span>
+        </div>
+        <nav class="p-2 space-y-0.5 text-xs font-medium">
+          <a href="#" class="flex items-center gap-2 px-3 py-2 rounded bg-blue-500/10 text-blue-400 font-semibold border border-blue-500/20">
+            <i data-lucide="palette" class="w-4 h-4"></i>
+            <span>外观 / 主题</span>
+          </a>
+          <a href="#" class="flex items-center gap-2 px-3 py-2 rounded text-darkops-muted hover:text-zinc-100 hover:bg-darkops-hover">
+            <i data-lucide="type" class="w-4 h-4"></i>
+            <span>编辑器偏好</span>
+          </a>
+          <a href="#" class="flex items-center gap-2 px-3 py-2 rounded text-darkops-muted hover:text-zinc-100 hover:bg-darkops-hover">
+            <i data-lucide="terminal" class="w-4 h-4"></i>
+            <span>SSH 与终端</span>
+          </a>
+          <a href="#" class="flex items-center gap-2 px-3 py-2 rounded text-darkops-muted hover:text-zinc-100 hover:bg-darkops-hover">
+            <i data-lucide="shield" class="w-4 h-4"></i>
+            <span>主密码与安全</span>
+          </a>
+        </nav>
+      </aside>
+
+      <!-- 右侧设置主体 -->
+      <main class="flex-1 p-6 overflow-y-auto max-w-4xl space-y-6 text-xs">
+        <div>
+          <h2 class="text-base font-bold text-zinc-100">外观 / 主题与色彩体系</h2>
+          <p class="text-darkops-muted mt-1">切换工业级深色/浅色工程风格，并调整系统强调色与高密紧凑度。</p>
+        </div>
+
+        <!-- 主题切换卡片 (Dark Ops vs Slate Pro) -->
+        <div class="space-y-2">
+          <label class="font-bold text-zinc-300">主题预设 (Theme Presets)</label>
+          <div class="grid grid-cols-2 gap-4">
+            <!-- Dark Ops Card -->
+            <div onclick="setTheme('dark')" class="p-4 rounded-xl border-2 border-blue-600 bg-darkops-surface cursor-pointer shadow-lg hover:border-blue-500 transition space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-bold text-zinc-100 flex items-center gap-1.5"><i data-lucide="moon" class="w-4 h-4 text-blue-400"></i> Dark Ops (工业曜黑)</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] bg-blue-500/20 text-blue-400 font-semibold font-mono">当前启用</span>
+              </div>
+              <p class="text-darkops-muted text-[11px] leading-relaxed">
+                彻底剔除刺眼粉紫色。采用 #08090d 冷曜基底，状态指示灯与热力条具备最强辨识度，长时盯盘无疲劳感。
+              </p>
+            </div>
+
+            <!-- Slate Pro Card -->
+            <div onclick="setTheme('slate')" class="p-4 rounded-xl border border-darkops-border bg-slate-100 text-slate-900 cursor-pointer hover:border-blue-400 transition space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-bold text-slate-900 flex items-center gap-1.5"><i data-lucide="sun" class="w-4 h-4 text-amber-500"></i> Slate Pro (冷灰浅调)</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] bg-slate-300 text-slate-800 font-semibold font-mono">高对比</span>
+              </div>
+              <p class="text-slate-600 text-[11px] leading-relaxed">
+                专为白天办公或报表导出设计的高对比冷灰工程风，告别低对比泛紫，所有边框线条干净锐利。
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 强调色选择 (Accent Color) -->
+        <div class="space-y-2">
+          <label class="font-bold text-zinc-300">强调色 (Accent Color)</label>
+          <div class="flex items-center space-x-3">
+            <button onclick="setAccentColor('blue')" class="w-8 h-8 rounded-full bg-blue-600 ring-2 ring-blue-400 ring-offset-2 ring-offset-darkops-bg"></button>
+            <button onclick="setAccentColor('cyan')" class="w-8 h-8 rounded-full bg-cyan-500 hover:scale-105 transition"></button>
+            <button onclick="setAccentColor('emerald')" class="w-8 h-8 rounded-full bg-emerald-500 hover:scale-105 transition"></button>
+            <button onclick="setAccentColor('amber')" class="w-8 h-8 rounded-full bg-amber-500 hover:scale-105 transition"></button>
+            <button onclick="setAccentColor('rose')" class="w-8 h-8 rounded-full bg-rose-600 hover:scale-105 transition"></button>
+            <button onclick="setAccentColor('purple')" class="w-8 h-8 rounded-full bg-purple-600 hover:scale-105 transition"></button>
+          </div>
+        </div>
+
+        <!-- 界面密度 -->
+        <div class="space-y-2">
+          <label class="font-bold text-zinc-300">界面密度与缩放 (UI Density)</label>
+          <div class="flex items-center space-x-4 max-w-sm">
+            <input type="range" min="80" max="120" value="100" class="w-full accent-blue-600 cursor-pointer" />
+            <span class="font-mono text-zinc-200 text-xs">1.00x</span>
+          </div>
+        </div>
+      </main>
+    </section>
+
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- 3. 全局技术状态栏与通用弹出层                                -->
+  <!-- ============================================================== -->
+  <footer class="h-6 border-t px-3 flex items-center justify-between text-[10.5px] font-mono border-darkops-border bg-darkops-surface text-darkops-muted shrink-0 z-30">
+    <div class="flex items-center space-x-3">
+      <div class="flex items-center gap-1.5">
+        <span id="footer-live-indicator" class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+        <span id="footer-status-text" class="text-zinc-300 font-semibold">TNS 代理引擎就绪 | 监听 1521</span>
+      </div>
+      <span class="text-zinc-600">|</span>
+      <span>捕获会话吞吐: <span id="footer-throughput" class="text-cyan-400 font-bold tabular-nums">34.8 KB/s · 182 pkts/s</span></span>
+      <span class="text-zinc-600">|</span>
+      <span>本地加密密钥: <span class="text-emerald-400">AES-256-GCM (已启用)</span></span>
+    </div>
+
+    <div class="flex items-center space-x-4">
+      <span>版本: 20260921-Enterprise</span>
+      <span>windows/amd64</span>
+      <span>运行时内存: <span class="text-zinc-200">142.6 MB</span></span>
+    </div>
+  </footer>
+
+  <!-- 轻量级操作反馈 Toast 浮层 -->
+  <div id="toast" class="fixed bottom-10 right-6 px-3.5 py-2 rounded-lg shadow-2xl bg-darkops-surface border border-darkops-borderLight text-white text-xs font-mono flex items-center gap-2 transform translate-y-12 opacity-0 transition-all duration-200 z-50">
+    <i data-lucide="check-circle" class="w-4 h-4 text-emerald-400"></i>
+    <span id="toast-text">操作已完成</span>
+  </div>
+
+  <!-- 高危会话终止二次确认模态框 (Kill Session Hazard Dialog) -->
+  <div id="kill-session-modal" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="bg-darkops-surface border border-red-800/80 max-w-md w-full rounded-xl p-5 space-y-4 shadow-2xl text-zinc-200">
+      <div class="flex items-center gap-2.5 text-red-400 border-b border-red-900/40 pb-3">
+        <div class="w-8 h-8 rounded-full bg-red-500/10 border border-red-500/30 flex items-center justify-center shrink-0">
+          <i data-lucide="octagon-alert" class="w-4 h-4"></i>
+        </div>
+        <div>
+          <h3 class="text-sm font-bold text-white">确认终止阻塞源会话？</h3>
+          <p class="text-[11px] text-red-400/80 font-mono mt-0.5">High-Risk Production Operations</p>
+        </div>
+      </div>
+
+      <div class="bg-darkops-card p-3 rounded-lg border border-darkops-border text-xs font-mono space-y-1.5 leading-relaxed">
+        <div class="flex justify-between"><span class="text-darkops-muted">目标实例:</span><span id="kill-modal-instance" class="text-zinc-200 font-bold">Local-MSSQL</span></div>
+        <div class="flex justify-between"><span class="text-darkops-muted">阻塞会话 ID:</span><span id="kill-modal-spid" class="text-red-400 font-bold">SPID 54</span></div>
+        <div class="flex justify-between"><span class="text-darkops-muted">执行用户:</span><span id="kill-modal-user" class="text-zinc-300">sa</span></div>
+        <div class="flex justify-between"><span class="text-darkops-muted">争用资源:</span><span id="kill-modal-table" class="text-amber-400">dbo.inventory</span></div>
+      </div>
+
+      <p class="text-[11px] text-darkops-muted leading-relaxed">
+        终止此会话将向数据库引擎下发 <code class="text-red-300 bg-red-950/40 px-1 rounded font-mono">KILL / ALTER SYSTEM DISCONNECT</code> 指令。未提交的事务将执行回滚（Rollback），以立即释放锁资源并恢复级联业务。
+      </p>
+
+      <div class="flex justify-end gap-2 pt-1 font-mono text-xs">
+        <button onclick="closeKillSessionModal()" class="px-3 py-1.5 bg-darkops-card border border-darkops-border text-zinc-300 hover:text-white rounded">取消</button>
+        <button onclick="confirmKillSessionExecution()" class="px-4 py-1.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded shadow transition flex items-center gap-1.5">
+          <i data-lucide="flame" class="w-3.5 h-3.5"></i>
+          <span>确认强制终止</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 重构设计规范弹窗 (Design Redesign Guide Modal) -->
+  <div id="redesign-modal" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="bg-darkops-surface border border-darkops-border max-w-2xl w-full rounded-xl p-5 space-y-4 shadow-2xl text-zinc-200">
+      <div class="flex items-center justify-between border-b border-darkops-border pb-3">
+        <div class="flex items-center gap-2">
+          <i data-lucide="sparkles" class="w-5 h-5 text-amber-400"></i>
+          <h3 class="text-sm font-bold text-white">DB & Ops Studio 全套套件重构落地要点</h3>
+        </div>
+        <button onclick="closeRedesignGuide()" class="text-darkops-muted hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-3 text-xs leading-relaxed">
+        <div class="p-3 rounded-lg bg-darkops-card border border-darkops-border space-y-1">
+          <div class="font-bold text-cyan-400">1. Oracle TNS 代理流式感知</div>
+          <p class="text-darkops-muted">
+            彻底重写 Ora 跟踪顶栏。目标与监听端口直接内嵌，增加运行吞吐指标实时动态反馈，排障信息密度提升 200%。
+          </p>
+        </div>
+
+        <div class="p-3 rounded-lg bg-darkops-card border border-darkops-border space-y-1">
+          <div class="font-bold text-emerald-400">2. API 接口调试工业化</div>
+          <p class="text-darkops-muted">
+            消除大面积空白紫，采用 Postman/Insomnia 经典双栏结构：左侧 Body/Params，右侧 Status/Headers/Pretty 毫秒级结果。
+          </p>
+        </div>
+
+        <div class="p-3 rounded-lg bg-darkops-card border border-darkops-border space-y-1">
+          <div class="font-bold text-purple-400">3. SSH 终端与 SFTP 抽屉化</div>
+          <p class="text-darkops-muted">
+            保留极简终端黑底，底部配备 <code class="text-amber-300">top</code>、<code class="text-amber-300">df -h</code> 等一键执行运维胶囊，右侧抽屉无缝管理 SFTP 远程文件。
+          </p>
+        </div>
+
+        <div class="p-3 rounded-lg bg-darkops-card border border-darkops-border space-y-1">
+          <div class="font-bold text-blue-400">4. 凭据资产 Master-Detail</div>
+          <p class="text-darkops-muted">
+            将设置页面从原本混乱的平铺升级为专业资产列表 + 实时 Ping 探测编辑面板，支持密码一键加密遮罩。
+          </p>
+        </div>
+      </div>
+
+      <div class="flex justify-end pt-2">
+        <button onclick="closeRedesignGuide()" class="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded text-xs font-semibold">体验系统</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- 4. 全套套件前端业务与模拟驱动脚本                            -->
+  <!-- ============================================================== -->
+  <script>
+    // 初始化 Lucide 图标
+    lucide.createIcons();
+
+    // 全局活动状态
+    let currentTheme = 'dark';
+    let isOraProxyRunning = true;
+    let oraStreamTimer = null;
+    let oraEventCount = 2048;
+
+    // 常用 Oracle 生产环境事件模拟库
+    const mockOracleEvents = [
+      {
+        event: 'db file sequential read',
+        program: 'w3wp.exe (IIS Pool)',
+        service: 'orclpdb1',
+        sqlId: '4b09m3zq1a77k',
+        duration: 18,
+        sql: 'SELECT order_id, total_amount FROM orders WHERE customer_id = :b1 AND created_at >= TRUNC(SYSDATE);'
+      },
+      {
+        event: 'enq: TX - row lock contention',
+        program: 'JDBC Thin Client',
+        service: 'orclpdb1',
+        sqlId: '89fca801nmm3z',
+        duration: 1420,
+        sql: 'UPDATE accounts SET balance = balance - 500 WHERE account_no = :b1;'
+      },
+      {
+        event: 'direct path read temp',
+        program: 'sqlplus@db01',
+        service: 'orcl',
+        sqlId: '09ab31kkq881p',
+        duration: 490,
+        sql: 'SELECT /*+ FULL(t) */ merchant_id, SUM(amount) FROM settlement_ledger t GROUP BY merchant_id;'
+      },
+      {
+        event: 'library cache lock',
+        program: 'Toad.exe',
+        service: 'orclpdb1',
+        sqlId: '33cca701pzz11',
+        duration: 880,
+        sql: 'ALTER PACKAGE hr.pkg_payroll COMPILE BODY;'
+      },
+      {
+        event: 'SQL*Net message from client',
+        program: 'ReportDaemon',
+        service: 'orclpdb1',
+        sqlId: '11bb4599kxx20',
+        duration: 12,
+        sql: 'SELECT status FROM sync_heartbeat WHERE node_id = 4;'
+      }
+    ];
+
+    // 生成 Oracle 行
+    function createOraRow(item) {
+      oraEventCount++;
+      const now = new Date();
+      const timeStr = now.toTimeString().split(' ')[0] + '.' + String(now.getMilliseconds()).padStart(3, '0');
+      const durationPct = Math.min(100, Math.max(6, (item.duration / 1500) * 100));
+
+      let durColor = 'bg-blue-500/25';
+      let durTextColor = 'text-zinc-200';
+      let rowHighlight = '';
+
+      if (item.duration > 800) {
+        durColor = 'bg-amber-500/35';
+        durTextColor = 'text-amber-400 font-bold';
+        rowHighlight = 'bg-amber-950/15';
+      }
+
+      return `
+        <tr onclick="selectOraRow(this, ${JSON.stringify(item).replace(/"/g, '&quot;')})" class="cursor-pointer transition border-b border-darkops-border/40 hover:bg-darkops-hover ${rowHighlight}">
+          <td class="p-2 text-center text-zinc-500 tabular-nums">${oraEventCount}</td>
+          <td class="p-2 text-zinc-400 tabular-nums">${timeStr}</td>
+          <td class="p-2 text-zinc-200 font-semibold truncate max-w-[200px]" title="${item.event}">${item.event}</td>
+          <td class="p-2 text-zinc-300 truncate max-w-[140px]">${item.program}</td>
+          <td class="p-2 text-cyan-400">${item.service}</td>
+          <td class="p-2">
+            <span class="px-1.5 py-0.2 rounded font-mono text-[11px] bg-darkops-card border border-darkops-border text-blue-300 font-bold">${item.sqlId}</span>
+          </td>
+          <td class="p-2">
+            <div class="relative w-28 bg-darkops-card border border-darkops-border rounded h-5 flex items-center px-1.5 overflow-hidden">
+              <div class="absolute left-0 top-0 bottom-0 ${durColor}" style="width: ${durationPct}%;"></div>
+              <span class="relative z-10 tabular-nums ${durTextColor} text-[11px]">${item.duration} ms</span>
+            </div>
+          </td>
+          <td class="p-2 text-zinc-300 truncate max-w-[340px]" title="${item.sql}">${item.sql}</td>
+        </tr>
+      `;
+    }
+
+    // 初始化 Oracle 列表
+    function initOraRecords() {
+      const tbody = document.getElementById('ora-tbody');
+      tbody.innerHTML = '';
+      mockOracleEvents.forEach(item => {
+        tbody.innerHTML += createOraRow(item);
+      });
+      const firstRow = tbody.querySelector('tr');
+      if (firstRow) {
+        firstRow.classList.add('row-selected');
+      }
+    }
+
+    // 选中 Oracle 行
+    function selectOraRow(rowEl, data) {
+      document.querySelectorAll('#ora-tbody tr').forEach(r => r.classList.remove('row-selected'));
+      rowEl.classList.add('row-selected');
+
+      document.getElementById('ora-sqlid-indicator').innerText = `SQL_ID: ${data.sqlId} | Parsing Service: ${data.service}`;
+      document.getElementById('ora-detail-sql-text').innerText = data.sql;
+    }
+
+    // 启动/停止 TNS 代理
+    function toggleOraProxy() {
+      isOraProxyRunning = !isOraProxyRunning;
+      const btn = document.getElementById('btn-ora-proxy');
+      const icon = document.getElementById('ora-proxy-icon');
+      const text = document.getElementById('ora-proxy-text');
+      const live = document.getElementById('footer-live-indicator');
+      const status = document.getElementById('footer-status-text');
+
+      if (isOraProxyRunning) {
+        btn.className = 'flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition';
+        text.innerText = '停止代理';
+        live.className = 'w-2 h-2 rounded-full bg-emerald-500 animate-pulse';
+        status.innerText = 'TNS 代理在线监听中 | 1521 -> 10.20.1.18:1521';
+        showToast('TNS 网络嗅探代理已启动');
+      } else {
+        btn.className = 'flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold bg-zinc-700 hover:bg-zinc-600 text-zinc-300 transition';
+        text.innerText = '启动代理';
+        live.className = 'w-2 h-2 rounded-full bg-zinc-500';
+        status.innerText = 'TNS 代理已停止';
+        showToast('TNS 代理已挂起');
+      }
+      lucide.createIcons();
+    }
+
+    function pauseOraStream() {
+      isOraProxyRunning = false;
+      document.getElementById('ora-proxy-text').innerText = '启动代理';
+      document.getElementById('footer-live-indicator').className = 'w-2 h-2 rounded-full bg-amber-500';
+      showToast('流式捕获已暂停');
+    }
+
+    function clearOraTable() {
+      document.getElementById('ora-tbody').innerHTML = '';
+      showToast('Oracle 事件列表已清空');
+    }
+
+    function filterOraRecords() {
+      const q = document.getElementById('ora-search-input').value.toLowerCase();
+      document.querySelectorAll('#ora-tbody tr').forEach(row => {
+        const text = row.innerText.toLowerCase();
+        row.style.display = text.includes(q) ? '' : 'none';
+      });
+    }
+
+    // 循环模拟产生 Oracle 流量
+    function startOraSimulation() {
+      if (oraStreamTimer) clearInterval(oraStreamTimer);
+      oraStreamTimer = setInterval(() => {
+        if (!isOraProxyRunning) return;
+        const randomItem = mockOracleEvents[Math.floor(Math.random() * mockOracleEvents.length)];
+        const tbody = document.getElementById('ora-tbody');
+        tbody.insertAdjacentHTML('beforeend', createOraRow(randomItem));
+
+        if (document.getElementById('ora-autoscroll-toggle').checked) {
+          const wrapper = document.getElementById('ora-table-scroll');
+          wrapper.scrollTop = wrapper.scrollHeight;
+        }
+
+        if (tbody.children.length > 70) {
+          tbody.removeChild(tbody.firstElementChild);
+        }
+      }, 1600);
+    }
+
+    // 详情 Tab 切换
+    function switchOraDetailTab(tab) {
+      ['sql', 'conn', 'plan'].forEach(t => {
+        document.getElementById(`ora-detail-pane-${t}`).classList.add('hidden');
+        document.getElementById(`ora-tab-${t}`).className = 'px-2.5 py-0.5 text-xs font-medium rounded text-zinc-400 hover:text-zinc-200';
+      });
+      document.getElementById(`ora-detail-pane-${tab}`).classList.remove('hidden');
+      document.getElementById(`ora-tab-${tab}`).className = 'px-2.5 py-0.5 text-xs font-semibold rounded bg-blue-600 text-white';
+    }
+
+    function copyOraDetailSQL() {
+      const sql = document.getElementById('ora-detail-sql-text').innerText;
+      copyTextToClipboard(sql);
+      showToast('Oracle SQL 已复制到剪贴板');
+    }
+
+    function sendOraToQuery() {
+      const sql = document.getElementById('ora-detail-sql-text').innerText;
+      document.getElementById('sql-console-input').value = sql;
+      switchView('query');
+      showToast('选中的 Oracle SQL 已载入 SQL 分析器！');
+    }
+
+    // API 调试器交互
+    function switchApiReqTab(tab) {
+      ['body', 'params', 'headers', 'auth'].forEach(t => {
+        const p = document.getElementById(`api-req-pane-${t}`);
+        if (p) p.classList.add('hidden');
+        const b = document.getElementById(`api-reqtab-${t}`);
+        if (b) b.className = 'px-2.5 py-1 rounded text-zinc-400 hover:text-white';
+      });
+      const activeP = document.getElementById(`api-req-pane-${tab}`);
+      if (activeP) activeP.classList.remove('hidden');
+      const activeB = document.getElementById(`api-reqtab-${tab}`);
+      if (activeB) activeB.className = 'px-2.5 py-1 rounded font-semibold bg-blue-600 text-white';
+    }
+
+    function sendAPIRequest() {
+      const method = document.getElementById('api-method').value;
+      const url = document.getElementById('api-url').value;
+      showToast(`正在发送 ${method} 请求至网关...`);
+
+      setTimeout(() => {
+        const respStatus = document.getElementById('api-resp-status');
+        const respTime = document.getElementById('api-resp-time');
+        const respBody = document.getElementById('api-resp-body');
+
+        respStatus.innerText = '200 OK';
+        respStatus.className = 'px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-bold';
+        respTime.innerText = `${Math.floor(Math.random() * 30 + 15)} ms`;
+        
+        respBody.innerText = JSON.stringify({
+          status: "SUCCESS",
+          gatewayNode: "sg-edge-02",
+          endpoint: url,
+          executedAt: new Date().toISOString(),
+          responsePayload: {
+            reconcileId: "REC_" + Math.floor(Math.random() * 900000 + 100000),
+            recordsBalanced: 142,
+            hasDiscrepancy: false
+          }
+        }, null, 2);
+
+        showToast('API 请求已接收响应 (200 OK)');
+      }, 400);
+    }
+
+    function beautifyApiJson() {
+      try {
+        const raw = document.getElementById('api-req-body-text').value;
+        const parsed = JSON.parse(raw);
+        document.getElementById('api-req-body-text').value = JSON.stringify(parsed, null, 2);
+        showToast('请求 JSON 已美化');
+      } catch (e) {
+        showToast('JSON 格式有误，无法美化');
+      }
+    }
+
+    // SSH 终端交互
+    let isSshConnected = true;
+
+    function toggleSSHConnection() {
+      isSshConnected = !isSshConnected;
+      const btn = document.getElementById('btn-ssh-connect');
+      const text = document.getElementById('ssh-connect-text');
+      const out = document.getElementById('ssh-history-output');
+
+      if (isSshConnected) {
+        btn.className = 'flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition';
+        text.innerText = '断开连接';
+        out.innerHTML += `<div class="text-emerald-400 mt-2">Connecting to 172.21.68.79:22... Session established via SSH-2.0-OpenSSH_8.9p1</div>`;
+        showToast('SSH 会话已连接');
+      } else {
+        btn.className = 'flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold bg-zinc-700 hover:bg-zinc-600 text-zinc-300 transition';
+        text.innerText = '重新连接';
+        out.innerHTML += `<div class="text-amber-400 mt-2">Connection closed by client.</div>`;
+        showToast('SSH 会话已安全断开');
+      }
+      lucide.createIcons();
+    }
+
+    function toggleSFTPDrawer() {
+      const drawer = document.getElementById('sftp-drawer');
+      drawer.classList.toggle('hidden');
+    }
+
+    function runSshQuickCommand(cmd) {
+      if (!isSshConnected) {
+        showToast('请先连接 SSH 会话');
+        return;
+      }
+      const live = document.getElementById('ssh-live-cmd');
+      live.innerText = cmd;
+
+      setTimeout(() => {
+        live.innerText = '';
+        const out = document.getElementById('ssh-history-output');
+        out.innerHTML += `
+          <div class="mt-2"><span class="text-purple-400 font-bold">root@srv-prod-db01</span>:<span class="text-blue-400">~</span># ${cmd}</div>
+        `;
+
+        if (cmd.includes('free')) {
+          out.innerHTML += `<div class="text-zinc-400">               total        used        free      shared  buff/cache   available<br>Mem:           64188       18420       32100         412       13668       44920<br>Swap:           4096           0        4096</div>`;
+        } else if (cmd.includes('top')) {
+          out.innerHTML += `<div class="text-zinc-400">top - 10:14:02 up 14 days,  2 users,  load average: 0.42, 0.58, 0.61<br>Tasks: 312 total,   1 running, 311 sleeping,   0 stopped<br>%Cpu(s):  3.4 us,  1.1 sy,  0.0 ni, 95.2 id,  0.2 wa,  0.0 hi</div>`;
+        } else if (cmd.includes('docker')) {
+          out.innerHTML += `<div class="text-zinc-400">NAMES                STATUS         PORTS<br>postgres_primary     Up 14 days     0.0.0.0:5432->5432/tcp<br>redis_cache_node     Up 14 days     0.0.0.0:6379->6379/tcp</div>`;
+        } else {
+          out.innerHTML += `<div class="text-emerald-400">Command [${cmd}] executed with status 0</div>`;
+        }
+
+        const term = document.getElementById('ssh-term-viewport');
+        term.scrollTop = term.scrollHeight;
+      }, 300);
+    }
+
+    // 文本格式化
+    let currentFormatMode = 'auto';
+
+    function setFormatMode(mode) {
+      currentFormatMode = mode;
+      ['auto', 'sql', 'json', 'xml', 'yaml'].forEach(m => {
+        const b = document.getElementById(`fmt-btn-${m}`);
+        if (b) b.className = 'px-2.5 py-0.5 rounded text-darkops-muted hover:text-white';
+      });
+      const active = document.getElementById(`fmt-btn-${mode}`);
+      if (active) active.className = 'px-2.5 py-0.5 rounded bg-blue-600 text-white font-medium';
+    }
+
+    function executeFormatAction() {
+      const raw = document.getElementById('format-raw-input').value.trim();
+      if (!raw) {
+        showToast('请先输入要格式化的文本');
+        return;
+      }
+      const out = document.getElementById('format-output-pre');
+
+      // 尝试 JSON 格式化
+      try {
+        const parsed = JSON.parse(raw);
+        out.innerText = JSON.stringify(parsed, null, 2);
+        showToast('已成功识别并美化 JSON 语法');
+        return;
+      } catch (e) {}
+
+      // SQL 粗格式化
+      let sqlFmt = raw
+        .replace(/\s+/g, ' ')
+        .replace(/\b(SELECT|FROM|WHERE|AND|OR|JOIN|LEFT JOIN|INNER JOIN|GROUP BY|ORDER BY|INSERT INTO|UPDATE|SET|DELETE)\b/gi, '\n$1')
+        .trim();
+
+      out.innerText = sqlFmt;
+      showToast('已完成 SQL 语法美化与缩进对齐');
+    }
+
+    function minifyFormatAction() {
+      const raw = document.getElementById('format-raw-input').value.trim();
+      const out = document.getElementById('format-output-pre');
+      out.innerText = raw.replace(/\s+/g, ' ');
+      showToast('已压缩为紧凑单行文本');
+    }
+
+    function copyFormatResult() {
+      const text = document.getElementById('format-output-pre').innerText;
+      copyTextToClipboard(text);
+      showToast('格式化成果已复制');
+    }
+
+    function clearFormatInputs() {
+      document.getElementById('format-raw-input').value = '';
+      document.getElementById('format-output-pre').innerText = '// 已清空';
+      document.getElementById('format-char-count').innerText = '0 字符';
+      showToast('已清空格式化内容');
+    }
+
+    function updateFormatCharCount() {
+      const len = document.getElementById('format-raw-input').value.length;
+      document.getElementById('format-char-count').innerText = `${len} 字符`;
+    }
+
+    function loadSampleDirtySQL() {
+      document.getElementById('format-raw-input').value = 'select u.id,u.name,o.total from users u inner join orders o on u.id=o.user_id where o.status="PAID" and o.amount>1000 order by o.amount desc;';
+      updateFormatCharCount();
+      executeFormatAction();
+    }
+
+    function loadSampleCompressedJSON() {
+      document.getElementById('format-raw-input').value = '{"cluster":"k8s-prod","replicas":6,"active":true,"tags":["db","ops","finance"],"metrics":{"cpu":42,"memory":88}}';
+      updateFormatCharCount();
+      executeFormatAction();
+    }
+
+    // 全局凭据与配置
+    function switchCredentialTab(tab) {
+      ['db', 'ssh', 'api'].forEach(t => {
+        const b = document.getElementById(`cred-tab-${t}`);
+        if (b) b.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-darkops-muted hover:text-white';
+      });
+      const active = document.getElementById(`cred-tab-${tab}`);
+      if (active) active.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-blue-600 text-white shadow-sm';
+      showToast(`已切换至: ${active.innerText}`);
+    }
+
+    function selectAssetCard(el, profileKey) {
+      document.querySelectorAll('.asset-card').forEach(c => c.classList.remove('row-selected'));
+      el.classList.add('row-selected');
+
+      const title = document.getElementById('edit-form-title');
+      const nameInp = document.getElementById('form-name');
+      const hostInp = document.getElementById('form-host');
+      const portInp = document.getElementById('form-port');
+
+      if (profileKey === 'local_mssql') {
+        title.innerText = '编辑数据库连接: 本机 (Local-MSSQL)';
+        nameInp.value = '本机 (Local-MSSQL)';
+        hostInp.value = '127.0.0.1';
+        portInp.value = '1433';
+      } else if (profileKey === 'prod_oracle') {
+        title.innerText = '编辑数据库连接: 生产核心 Oracle-RAC';
+        nameInp.value = '生产核心 Oracle-RAC';
+        hostInp.value = '10.20.1.18';
+        portInp.value = '1521';
+      } else {
+        title.innerText = '编辑数据库连接: 账单从库 PG-Cluster';
+        nameInp.value = '账单从库 PG-Cluster';
+        hostInp.value = '10.20.1.25';
+        portInp.value = '5432';
+      }
+    }
+
+    function testConnectionPing() {
+      const btn = document.getElementById('btn-test-conn');
+      btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin text-blue-400"></i><span>正在探测...</span>`;
+      lucide.createIcons();
+
+      setTimeout(() => {
+        btn.innerHTML = `<i data-lucide="check" class="w-3.5 h-3.5 text-emerald-400"></i><span class="text-emerald-400 font-bold">探测成功 (12ms)</span>`;
+        lucide.createIcons();
+        showToast('TCP 握手成功！服务正常响应，版本匹配。');
+        setTimeout(() => {
+          btn.innerHTML = `<i data-lucide="zap" class="w-3.5 h-3.5 text-amber-400"></i><span>测试连接</span>`;
+          lucide.createIcons();
+        }, 2500);
+      }, 600);
+    }
+
+    function createNewAssetProfile() {
+      showToast('已新建空白资产项，请完善右侧配置表单');
+      document.getElementById('form-name').value = '新建数据库连接';
+      document.getElementById('form-host').value = '10.0.0.1';
+      document.getElementById('form-port').value = '3306';
+      document.getElementById('edit-form-title').innerText = '新建资产连接项';
+    }
+
+    // 全局切换视图 (View Switcher)
+    function switchView(viewId) {
+      const views = ['bench', 'sql', 'ora', 'query', 'api', 'ssh', 'format', 'config', 'settings'];
+      views.forEach(v => {
+        const el = document.getElementById(`view-${v}`);
+        if (el) el.classList.add('hidden');
+        const nav = document.getElementById(`nav-${v}`);
+        if (nav) {
+          nav.className = 'nav-item w-10 h-10 rounded flex flex-col items-center justify-center text-darkops-muted hover:text-zinc-100 hover:bg-darkops-card transition';
+        }
+      });
+
+      const targetView = document.getElementById(`view-${viewId}`);
+      if (targetView) targetView.classList.remove('hidden');
+
+      const targetNav = document.getElementById(`nav-${viewId}`);
+      if (targetNav) {
+        targetNav.className = 'nav-item active w-10 h-10 rounded flex flex-col items-center justify-center text-blue-400 bg-blue-500/10 border border-blue-500/30 transition';
+      }
+
+      // 同步顶部下拉
+      const sel = document.getElementById('quick-view-select');
+      if (sel) sel.value = viewId;
+
+      // 同步副标题
+      const sub = document.getElementById('window-subtitle');
+      const titles = {
+        bench: '[工作台 - 全局多集群运维主控台]',
+        sql: '[SQL Server 实时跟踪 - XEvents]',
+        ora: '[Oracle 性能与会话跟踪 - TNS 代理捕获]',
+        query: '[SQL 查询与分析器]',
+        api: '[REST API 接口调试]',
+        ssh: '[SSH 远程终端 & SFTP]',
+        format: '[多语法文本与 SQL 格式化]',
+        config: '[全局连接与凭据配置中心]',
+        settings: '[全局系统外观与偏好设置]'
+      };
+      if (sub && titles[viewId]) sub.innerText = titles[viewId];
+
+      lucide.createIcons();
+    }
+
+    // 工作台实时时钟与指标动态驱动
+    function initWorkbenchClock() {
+      const clockEl = document.getElementById('bench-realtime-clock');
+      setInterval(() => {
+        if (!clockEl) return;
+        const now = new Date();
+        const year = now.getFullYear();
+        const month = String(now.getMonth() + 1).padStart(2, '0');
+        const day = String(now.getDate()).padStart(2, '0');
+        const hours = String(now.getHours()).padStart(2, '0');
+        const minutes = String(now.getMinutes()).padStart(2, '0');
+        const seconds = String(now.getSeconds()).padStart(2, '0');
+        clockEl.innerText = `${year}-${month}-${day} ${hours}:${minutes}:${seconds} UTC+8`;
+      }, 1000);
+    }
+
+    // 终止会话模态框处理
+    let currentPendingKill = null;
+
+    function openKillSessionModal(spid, dbType, instance, table, user) {
+      currentPendingKill = { spid, dbType, instance };
+      document.getElementById('kill-modal-spid').innerText = `${dbType} 会话: ${spid}`;
+      document.getElementById('kill-modal-instance').innerText = instance;
+      document.getElementById('kill-modal-user').innerText = user;
+      document.getElementById('kill-modal-table').innerText = table;
+      document.getElementById('kill-session-modal').classList.remove('hidden');
+      lucide.createIcons();
+    }
+
+    function closeKillSessionModal() {
+      document.getElementById('kill-session-modal').classList.add('hidden');
+      currentPendingKill = null;
+    }
+
+    function confirmKillSessionExecution() {
+      if (!currentPendingKill) return;
+      const { spid, dbType, instance } = currentPendingKill;
+      closeKillSessionModal();
+      showToast(`已成功终止 ${instance} 上的阻塞会话 [${spid}]，事务已回滚，锁已释放！`);
+    }
+
+    // 从工作台一键精准跳转至跟踪模块
+    function jumpToTrace(viewKey, filterKeyword) {
+      switchView(viewKey);
+      if (viewKey === 'sql') {
+        showToast(`已转至 SQL Server 实时跟踪，正在过滤 SPID: ${filterKeyword}`);
+      } else if (viewKey === 'ora') {
+        showToast(`已转至 Oracle 会话跟踪，正在定位 SID: ${filterKeyword}`);
+      }
+    }
+
+    // 一键全量体检
+    function triggerOneClickHealthCheck() {
+      showToast('正在并行对 16 个纳管实例下发健康探测 ping 与死锁扫描...');
+      setTimeout(() => {
+        showToast('巡检完成！发现 1 处 MSSQL Exclusive 锁积压，已记录至排障简报。');
+      }, 1200);
+    }
+
+    // 复制排障简报
+    function copyBlockingIncidentReport() {
+      const report = `【DB & Ops Studio 生产死锁排障快照】\n时间: ${new Date().toISOString()}\n级别: P1\n根因: Local-MSSQL SPID 54 (sa) 占用 dbo.inventory 排他锁超 42s\n受阻节点: SPID 72, SPID 88\n建议: 执行 KILL 54 或优化业务事务边界。`;
+      copyTextToClipboard(report);
+      showToast('排障简报已复制至剪贴板，可直接粘贴至群聊同步');
+    }
+
+    // 切换深浅主题
+    function toggleTheme() {
+      setTheme(currentTheme === 'dark' ? 'slate' : 'dark');
+    }
+
+    function setTheme(theme) {
+      currentTheme = theme;
+      const html = document.documentElement;
+      const label = document.getElementById('theme-label');
+      const icon = document.getElementById('theme-icon');
+
+      if (theme === 'slate') {
+        html.classList.remove('dark');
+        label.innerText = '浅色模式';
+        showToast('已切换为：Slate Pro 冷灰高对比工程风');
+      } else {
+        html.classList.add('dark');
+        label.innerText = '深色模式';
+        showToast('已切换为：Dark Ops 曜黑工业风');
+      }
+      lucide.createIcons();
+    }
+
+    function setAccentColor(color) {
+      showToast(`已更新系统主强调色为: ${color}`);
+    }
+
+    // 辅助工具：复制与弹窗
+    function copyTextToClipboard(text) {
+      const el = document.createElement('textarea');
+      el.value = text;
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand('copy');
+      document.body.removeChild(el);
+    }
+
+    function showToast(msg) {
+      const toast = document.getElementById('toast');
+      document.getElementById('toast-text').innerText = msg;
+      toast.classList.remove('translate-y-12', 'opacity-0');
+      toast.classList.add('translate-y-0', 'opacity-100');
+      setTimeout(() => {
+        toast.classList.remove('translate-y-0', 'opacity-100');
+        toast.classList.add('translate-y-12', 'opacity-0');
+      }, 2400);
+    }
+
+    function openRedesignGuide() {
+      document.getElementById('redesign-modal').classList.remove('hidden');
+      lucide.createIcons();
+    }
+
+    function closeRedesignGuide() {
+      document.getElementById('redesign-modal').classList.add('hidden');
+    }
+
+    // SQL Console 简易辅助
+    function executeSQLConsole() {
+      showToast('查询已执行！耗时 16ms，返回 3 行');
+    }
+
+    function formatSQLConsole() {
+      showToast('SQL 查询语句已美化关键字');
+    }
+
+    // 页面加载运行
+    window.onload = () => {
+      initOraRecords();
+      startOraSimulation();
+      initWorkbenchClock();
+      lucide.createIcons();
+    };
+  </script>
+</body>
+</html>
