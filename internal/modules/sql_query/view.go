@@ -231,6 +231,8 @@ type View struct {
 	tabOverflowDismissTag  int
 	tabOverflowOpen        bool
 	tabOverflowClicks      []widget.Clickable
+	tabOverflowPopup       image.Point // 浮层本帧的宽高（像素）；右边缘与视图右边缘对齐
+	tabOverflowTop         int         // 浮层上边，关闭判定时用页面自己的 Max.X 还原矩形
 	activeScope            activeScope
 	status                 string
 	statusSetAt            time.Time
@@ -2309,6 +2311,19 @@ func (v *View) processTabOverflowDismiss(gtx gio.Context, wasOpen bool) {
 	if !wasOpen && !v.tabOverflowOpen {
 		return
 	}
+	// 浮层自己在那一列里是延迟绘制的，本监听排在它之后，于是成了本帧最前的命中区：
+	// 落在条目上的按下也会走到这里。若按下的那一帧就把浮层撤掉，条目的命中区随之
+	// 从命中树里消失，松开落空，一次点击永远完不成（症状：点条目只关菜单不切页签）。
+	// 所以浮层矩形内的按下要放行，交给条目的 Clickable 在松开那一帧收尾。
+	inside := func(p f32.Point) bool {
+		w, h := v.tabOverflowPopup.X, v.tabOverflowPopup.Y
+		if w <= 0 || h <= 0 {
+			return false
+		}
+		rect := image.Rect(gtx.Constraints.Max.X-w, v.tabOverflowTop, gtx.Constraints.Max.X, v.tabOverflowTop+h)
+		x, y := int(p.X), int(p.Y)
+		return x >= rect.Min.X && x < rect.Max.X && y >= rect.Min.Y && y < rect.Max.Y
+	}
 	// The popup itself is deferred by layoutTabOverflow so it is painted above
 	// the toolbar. Defer this listener as well, after that popup, making it the
 	// last hit target while keeping it pass-through.
@@ -2328,7 +2343,11 @@ func (v *View) processTabOverflowDismiss(gtx gio.Context, wasOpen bool) {
 		if !ok {
 			break
 		}
-		if _, ok := e.(pointer.Event); ok {
+		pe, ok := e.(pointer.Event)
+		if !ok {
+			continue
+		}
+		if !inside(pe.Position) {
 			v.tabOverflowOpen = false
 		}
 	}
@@ -2497,6 +2516,8 @@ func (v *View) layoutTabList(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 
 func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	if !v.tabOverflowOpen || len(v.pages) == 0 {
+		v.tabOverflowPopup = image.Point{}
+		v.tabOverflowTop = 0
 		return gio.Dimensions{}
 	}
 	if len(v.tabOverflowClicks) < len(v.pages) {
@@ -2509,8 +2530,9 @@ func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimension
 	popup := gtx
 	popup.Constraints.Min.X = width
 	popup.Constraints.Max.X = width
+	top := gtx.Dp(theme.TabBarHeight)
 	macro := op.Record(gtx.Ops)
-	components.Card(popup, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+	card := components.Card(popup, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		children := make([]gio.FlexChild, 0, len(v.pages))
 		for i, page := range v.pages {
 			idx := i
@@ -2521,20 +2543,35 @@ func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimension
 					v.tabOverflowOpen = false
 				}
 				return v.tabOverflowClicks[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					// Clickable.Layout 先排空本帧事件再调绘制回调，所以这里读到的
+					// 就是本帧的悬停电平。
+					hovered := v.tabOverflowClicks[idx].Hovered()
 					bg := theme.ColorSurfaceContainerHigh
-					if idx == v.activePage {
+					switch {
+					case idx == v.activePage:
 						bg = theme.ColorSecondaryContainer
+					case hovered:
+						bg = theme.ColorHoverControl
 					}
-					return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
+					dims := components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
 						return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 							return components.IconText(gtx, th, icons.IconNavQuery, unit.Dp(13), theme.ColorOnSurfaceVariant, page.Title, unit.Sp(11), theme.ColorOnSurface, unit.Dp(6))
 						})
 					})
+					if idx == v.activePage {
+						// 浅色彩色板里 HoverControl 与 SecondaryContainer 同色，只靠底色
+						// 分不出「当前页签」和「鼠标划过」，所以当前页签再补一条与
+						// DataGrid / SelectBox 同 token 的左侧品牌条。
+						components.FillRect(gtx, theme.ColorPrimary, image.Rect(0, 0, gtx.Dp(theme.ActiveBarWidth), dims.Size.Y))
+					}
+					return dims
 				})
 			}))
 		}
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children...)
 	})
+	v.tabOverflowPopup = image.Pt(width, card.Size.Y)
+	v.tabOverflowTop = top
 	call := macro.Stop()
 	// The toolbar is followed by the SQL action row in the parent Flex. Defer
 	// the popup so it is composited above that row, matching the SelectBox
@@ -2542,7 +2579,7 @@ func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimension
 	var deferred op.CallOp
 	func() {
 		m := op.Record(gtx.Ops)
-		trans := op.Offset(image.Pt(gtx.Constraints.Max.X-width, gtx.Dp(theme.TabBarHeight))).Push(gtx.Ops)
+		trans := op.Offset(image.Pt(gtx.Constraints.Max.X-width, top)).Push(gtx.Ops)
 		call.Add(gtx.Ops)
 		trans.Pop()
 		deferred = m.Stop()

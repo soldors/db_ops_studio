@@ -268,6 +268,16 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
 另注意命中坐标要用 `Move` 事件实测标定，别把「浮层第 N 行在第几个像素」写进断言：浮层锚在光标下，
 而编辑器工作区在窗口里随侧栏/工具栏推移，硬编码几何一改布局就静默失效（`revealRow` 即为此）。
 
+弹层的「点外面就收起」监听若登记为**本帧最后一个命中区 + `pointer.PassOp`**（全屏覆盖，好让下层控件
+照常收到按下），那么落在**弹层条目上**的按下也会一并走到它。此时在按下那一帧就把弹层关掉，等于把条目
+的命中区从命中树里撤走，Release 无处可落、`Clicked()` 永不成立——症状是「点条目只关菜单，不选条目」。
+`widget.Clickable` 需要看到同一 tag 的 Press 与 Release 才报一次点击，而真实鼠标的一次点击必然跨帧
+（按下之后窗口先重绘一帧，松开才到），所以**把 press+release 塞进同一帧的测试永远测不出这条缺陷**。
+两种正确写法：① 关闭监听记下弹层本帧的矩形，按下落在其中就不关，收尾交给条目的 `Clicked()`
+（SQL 页签浮层 `processTabOverflowDismiss`）；② 让条目的命中区排在关闭监听**之前**，不透明的条目区会在
+`hitTest` 里断链，关闭监听根本收不到这次按下（补全浮层靠 `gio.Stack` 的层序做到）。判定条件不要用
+`Pressed()`：按下后拖出弹层再松手，条目收不到 Release，`pressed` 会一直挂着，弹层就再也关不掉。
+
 ### 3.10 通用组件
 
 | 组件 | 文件 | 说明 |
@@ -836,6 +846,10 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 - SelectBox 下拉的实机手感（2026-09-22 新增，见 3.10.1）：展开后连续按方向键到端点、回车/空格提交、
   Esc 收起后输入法是否仍写不回编辑器；鼠标从主框移入菜单行时高亮是否跟上、在行内按方向键后是否被鼠标抢回；
   125%/150% DPI 下 32dp 行高与「整窗高 − 状态栏」收口是否仍然合适。
+- SQL 查询「显示所有标签」浮层（2026-09-22 新增，见 3.9）：鼠标划过条目是否当帧就亮起来（进程内闸门只能验
+  命中状态与底色取谁，验不出 Gio 是否因悬停变化补那一帧重绘）；浅色模式下「当前页签的左侧品牌条 +
+  `#E2E8F0` 底」与「划过非当前条目的 `#E2E8F0` 底」是否一眼分得开；条目多到浮层超出窗口底时，
+  贴在底部边缘的那一条能否点中（放行矩形按整卡片量，画不出的部分收不到按下）。
 
 ---
 
@@ -942,6 +956,7 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-22 | **【基线】** 授权后提交上一行挂着的基线改动，并修掉基线既有的 `cmd/themecheck` 亮色 FAIL。① 提交分两笔：`d4474d6`（四个交互缺陷 + 5 个新闸门测试 + vendored `os_windows.go`/`windows.go` 对齐，含把未跟踪的 `window_mode_windows.go`/`_test.go` 一并纳入跟踪——对齐后的 `os_windows.go` 引用 `windowStyle`/`windowModeCommand`，不带这两个文件则基线树编译不过）、`5b57320`（themecheck）。② 亮色 FAIL 的根因有两条，都不在交付产物里：`renderShell` 在 `applayout.NewShell()` **之前**调 `theme.SetMode(mode)`，而 `NewShell` 会构造 `settings.NewView()`，后者在 `applyRuntimeSettings()` 里按 `%APPDATA%\DBOpsStudio2026\app_settings.json` 的持久化偏好重设模式，于是「与本机偏好相反」的那一整轮渲染成另一套色板、五项一起 FAIL，**FAIL 落在深色还是亮色随跑工具的机器而变**（副本 `render(...)` 每轮布局前重设模式，所以副本从不复现）；`card` 采样点 (200,300) 量的其实是 `ColorSurfaceContainerLow` 面板底色，基线首页只有「快速开始」列表行的 `RoundedBackground` 用 `ColorSurfaceContainer`，故该点在两种模式下都必然差一档。改为 `NewShell` 之后 `SetMode` + 采样点 (500,340)，深浅各 5 项共 **10/10 PASS**（此前 6 FAIL 全部消除，那 6 项＝反向模式的 5 项加正向模式的 `card`）。改动只在 `cmd/themecheck`，基线两份产物哈希不变、未重建。③ 提交拓扑：`main` 退回 `origin/main`（`d1ba8e3`）以保持发布线与已交付产物一致，5 个提交放到新分支 `fix/ui-interaction-backport`，**全部未推送**；`.gitignore` 的构建缓存块由逐个列举改为 `.gocache*/`（`.gocache-quality/` 正是这样漏出来的），并忽略 `doc/fluent2.html`/`doc/vscode.html`（视觉稿只跟副本）。副本第〇节的回并流程同步改为「落基线新分支，不直接合 `main`」。 |
 | 09-22 | **【副本】** 修正 SQL 查询自动补全浮层候选词「上对齐、要求上下垂直居中」：根因是 `widget.Label` 的盒高取字体 ascent+descent，墨迹只占基线以上 capHeight 那一段，于是「盒子居中」永远比「字居中」高 1~2px（离屏 `cmd/editorprobe` 复刻整条浮层链路，在 1.0/1.25/1.4/1.45/1.5 五档缩放下量得 `dev` 为 −0.5~−1.5px）。新增 `internal/ui/components/ink.go`：`CapHeightPx`（复用 `probeLineMetric` 的按字体/字号/DPI 缓存，实测「H」的墨水高度）、`InkCenterShift`（`baseline − (boxH−capH)/2`，纯函数便于证伪）、`InkCentered`（`op.Record` 包内容 + `op.Offset` 在回放前 Push、回放后立刻 Pop，只平移内容不改回报尺寸，故卡片与行带高度不变）。`layoutCompletionPopup` 在行循环外量一次 `capH`、每行的基线 `Flex` 套 `InkCentered`，右侧 10.5sp 类型说明随同一条基线一起移动。**没有复用 gvcode 的 `editor.InkShift()`**：它按编辑器整行行盒算、descent 与 CJK 回退字体共用，实测在候选行里过冲（`dev` 由 −1.5 翻成 +1.5~+3）。修正后五档缩放全部落在 ±0.5px 内（`op.Offset` 只能走整数像素，这是下限）；SelectBox 下拉行仍是盒居中，未一并改动。新增 `ink_test.go` 6 条守住符号约定与「量不到 capHeight 就不修正」的退化分支，`editorprobe` 改为直接调这两个 helper 复核真实链路。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物 |
 | 09-22 | **【副本】** 修复「鼠标点击自动补全候选词没反应、字打不出来」：候选行的 `widget.Clickable` 在**按下**时执行 `key.FocusCmd` 把键盘焦点抢到自己身上（与 09-21「回车重复触发」同出一条 vendored 行为），而 `layoutEditor` 开头就有「编辑器失去焦点即 `Completion.visible=false`」的规则，于是按下那一帧之后浮层连同行的命中区一起被撤掉，Release 无处可落、`Clicked()` 永不成立。键盘 Tab/Enter 走 `processCompletionKeys`，完全不碰这条链路，所以现象是「键盘能选、鼠标点了没动静」。修法：`layoutCompletionPopup` 的行轮询循环顺带读 `clicks[i].Hovered()`，指针停在候选行上时在浮层布局末尾 `gtx.Execute(key.FocusCmd{Tag: &page.Editor})` 把焦点按回编辑器——命令按入队顺序在 `Router.Frame` 执行，本条排在行的抢占之后，故整次按下-松开浮层都存活，接受后直接可继续打字；没有改 vendored Gio，也没有放宽失焦收起规则（那会让浮层赖在界面上）。新增 `completion_click_test.go` 两条：`TestClickingCompletionRowInsertsCandidate`（按下→浮层仍在且焦点仍在编辑器→松开→文本变 `SELECT`、浮层收起、焦点仍在编辑器）与负对照 `TestPressOutsideCompletionPopupStillDismissesIt`（浮层外 300px 按下仍须收起且不改文本），共用 `newCompletionPopupHarness` 以真实 `input.Router` 逐帧驱动；首行可点坐标由 `revealRow` 用 `Move` 事件扫出而非写死——浮层锚在光标下，编辑器工作区在窗口里随侧栏/工具栏推移，硬编码几何一改布局即静默失效。逐条还原验证：去掉 `FocusCmd` 后第一条在「按下」断言处失败，第二条在两种实现下都通过（说明它守的是「修过头」那个方向）。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在该缺陷（同一份 vendored Gio 与同样的失焦收起规则），**回补需另行授权** |
+| 09-22 | **【副本】** 修复 SQL 查询「显示所有标签」浮层「点条目只关菜单、不切页签」，并给条目加悬停高亮。根因是页签浮层的全屏收起监听排在浮层之后登记、又带 `pointer.PassOp`，于是条目上的按下同时落到收起逻辑：按下那一帧 `tabOverflowOpen=false`，下一帧条目命中区随浮层消失，Release 落空、`Clicked()` 永不成立。修法是把关闭改成**按矩形放行**：`layoutTabOverflow` 记下浮层本帧的宽高与上边（右边缘与视图右边缘对齐，故关闭判定时用页面自己的 `Max.X` 还原矩形），`processTabOverflowDismiss` 只对矩形外的按下收起，矩形内交给条目在松开那一帧收尾。不用 `Hovered()` 做闸门是为了连浮层卡片四角与行间的亚像素缝隙一起放行，也不依赖「按下前必须先有一次 Move」；不用 `Pressed()` 是因为按下后拖出弹层松手会把 `pressed` 永久挂住（见 3.9）。既有的 `TestTabOverflowItemClickIsNotBlockedByDismissTarget` 把 press+release 压在同一帧，恰好绕过这条时序，所以它一直是绿的——真实点击必跨帧，闸门 `newTabOverflowHarness` + `TestTabOverflowItemClickAcrossFramesSwitchesPage` 按「Move→帧、Press→帧、Release→帧」重放，并逐条还原验证：把 `inside()` 短路掉即在「按下」断言处失败。高亮：条目底色改由「当前页签 `SecondaryContainer` / 鼠标划过 `HoverControl` / 其余卡片底」三态决定，`Clickable.Layout` 先排空事件再调绘制回调，故绘制里读 `Hovered()` 就是本帧真值（与 `DataGrid` 行悬停同一写法）；浅色彩色板里 `HoverControl` 与 `SecondaryContainer` 同为 `#E2E8F0`，鼠标划过会把非当前条目染成「当前页签」的样子，故当前页签再补一条与 `DataGrid`/`SelectBox` 同 token 的 `ActiveBarWidth` 左侧品牌条来区分。夹具另需把页签 ID 换成确定值：`newPage` 用 `time.Now().UnixNano()` 生成，同组用例跑得快时几页撞成同一 ID，`switchPage` 只认第一个匹配，症状看着像「切错一格」（既有那条用例已就地规避过，本次是第二次踩到，故写进注释）。新增 `TestTabOverflowItemHoverReportsRow`（划入报悬停、不得串到邻行、移出后电平必须落下）。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在该缺陷（同一份页签浮层与同一条收起链路），**回补需另行授权** |
 
 ---
 
