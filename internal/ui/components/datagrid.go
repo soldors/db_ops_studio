@@ -295,12 +295,13 @@ func (g *DataGrid) refreshAutoWidths(gtx gio.Context, th *theme.Theme) {
 	g.autoWidths = make([]unit.Dp, len(g.Columns))
 	sample := g.autoFitSample()
 	var scratch op.Ops
+	arrowPx := g.sortHeaderAllowancePx(gtx, th, &scratch)
 	for i := range g.Columns {
 		if !g.Columns[i].autoFit() {
 			continue
 		}
 		scratch.Reset()
-		g.autoWidths[i] = g.measureColumn(gtx, th, i, &scratch, sample)
+		g.autoWidths[i] = g.measureColumn(gtx, th, i, &scratch, sample, arrowPx)
 	}
 }
 
@@ -332,6 +333,10 @@ func (g *DataGrid) autoSignature() uint64 {
 		}
 		if col.Heat != nil {
 			mix(2)
+		}
+		if col.Sortable {
+			// 可排序列要为箭头预留宽度，这个开关本身也影响列宽。
+			mix(3)
 		}
 		for r := 0; r < sample; r++ {
 			cell := g.Rows[r].Cell(i)
@@ -380,10 +385,14 @@ func (g *DataGrid) autoFitSample() int {
 
 // measureColumn 按"表头与采样单元格中最宽者 + 左右内边距"给出列宽，
 // 并夹在 [ColumnMinWidth, MaxWidth] 内。sample 是本轮采样的行数。
-func (g *DataGrid) measureColumn(gtx gio.Context, th *theme.Theme, index int, ops *op.Ops, sample int) unit.Dp {
+// arrowPx 是排序箭头的宽度：可排序列把它算进表头那一侧，标题与箭头才同时放得下。
+func (g *DataGrid) measureColumn(gtx gio.Context, th *theme.Theme, index int, ops *op.Ops, sample, arrowPx int) unit.Dp {
 	col := g.Columns[index]
 	pad := gtx.Dp(theme.Pad8) * 2
 	textPx := g.measureTextPx(gtx, th, ops, col, col.Title, true)
+	if col.Sortable {
+		textPx += arrowPx
+	}
 	if col.Heat != nil {
 		// 热力条列的宽度由条本身决定，与数值文本长度无关；条宽之外仍留单元格内边距，
 		// 否则 112dp 的条会在 8dp 内缩后压到相邻列上。

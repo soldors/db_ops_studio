@@ -10,9 +10,12 @@ import (
 	"gioui.org/gesture"
 	"gioui.org/io/event"
 	"gioui.org/io/pointer"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 
 	gio "gioui.org/layout"
+
+	"db_ops_studio/internal/ui/theme"
 )
 
 // DataGrid 的排序不改写调用方给的 Rows：网格内部维护一份「视图行号 → g.Rows 下标」
@@ -124,15 +127,35 @@ func (g *DataGrid) processHeaderSort(gtx gio.Context, col int) {
 	}
 }
 
+// 排序箭头是表头里的一个独立 Rigid，宽度由下面这两个串决定。
+// 列宽测量要预留同样的宽度（见 sortHeaderAllowancePx），所以两处共用常量，
+// 不靠字面量互相同步。
+const (
+	sortArrowAsc  = " ↑"
+	sortArrowDesc = " ↓"
+)
+
 // sortIndicator 返回排序列标题后缀的箭头，未排序时为空。
 func (g *DataGrid) sortIndicator(col int) string {
 	if !g.sorted || g.sortCol != col {
 		return ""
 	}
 	if g.sortAsc {
-		return " ↑"
+		return sortArrowAsc
 	}
-	return " ↓"
+	return sortArrowDesc
+}
+
+// sortHeaderAllowancePx 是箭头在表头里占的像素宽度，与列无关（表头字体固定），
+// 整轮测量算一次即可。
+func (g *DataGrid) sortHeaderAllowancePx(gtx gio.Context, th *theme.Theme, ops *op.Ops) int {
+	widest := 0
+	for _, arrow := range []string{sortArrowAsc, sortArrowDesc} {
+		if w := g.measureTextPx(gtx, th, ops, Column{}, arrow, true); w > widest {
+			widest = w
+		}
+	}
+	return widest
 }
 
 // sortSignature 只取「行数 + 排序列首尾单元格」：调用方要么整份替换 Rows，

@@ -100,6 +100,44 @@ func TestAutoColumnWidensForLongHeader(t *testing.T) {
 	}
 }
 
+// TestSortableAutoColumnReservesSortArrow 钉住「点表头排序后列名被挤成省略号」。
+// 箭头在表头里是一个 Rigid，标题是 Flexed(1) 所以先被压：SQL 结果集里
+// patient_type_id 排序后显示成 "patient_typ…"，就是列宽只按标题量、没给箭头留位子。
+// 预留量与渲染共用 sortArrowAsc/Desc 两个串，闸门量的就是实际画出去的那一格。
+func TestSortableAutoColumnReservesSortArrow(t *testing.T) {
+	th := theme.New()
+	const title = "patient_type_id"
+	grid := NewDataGrid([]Column{{Title: title, Sortable: true}}, []Row{{Cells: []string{"01"}}})
+	plain := NewDataGrid([]Column{{Title: title}}, []Row{{Cells: []string{"01"}}})
+	size := image.Pt(600, 200)
+	layoutOnce(t, grid, th, size)
+	layoutOnce(t, plain, th, size)
+
+	var ops op.Ops
+	gtx := testGtx(&ops, size)
+	titlePx := grid.measureTextPx(gtx, th, &ops, grid.Columns[0], title, true)
+	arrowPx := grid.sortHeaderAllowancePx(gtx, th, &ops)
+	if arrowPx <= 0 {
+		t.Fatalf("箭头宽度测成 %d，shaper 不可用？", arrowPx)
+	}
+	// 排序那一帧标题实际能用上的宽度 = 列宽 − 左右内缩 − 箭头，必须放得下整个列名。
+	if got := gtx.Dp(grid.autoWidths[0]) - 2*gtx.Dp(theme.Pad8) - arrowPx; got < titlePx {
+		t.Fatalf("排序列表头放不下列名: 可用=%d 标题=%d 列宽=%d 箭头=%d",
+			got, titlePx, gtx.Dp(grid.autoWidths[0]), arrowPx)
+	}
+	// 多出来的宽度恰好是一格箭头，不让每列都白胖一截。
+	if got, want := gtx.Dp(grid.autoWidths[0])-gtx.Dp(plain.autoWidths[0]), arrowPx; got != want {
+		t.Fatalf("可排序列只比不可排序列宽 %d px, want 箭头宽度 %d px", got, want)
+	}
+	// 点下去不能引起整表重排：位子早就留好了。
+	before := grid.autoWidths[0]
+	grid.SetSort(0, true)
+	layoutOnce(t, grid, th, size)
+	if grid.autoWidths[0] != before {
+		t.Fatalf("排序后列宽跳变: %v -> %v", before, grid.autoWidths[0])
+	}
+}
+
 func TestAutoColumnHeatWidthFollowsBar(t *testing.T) {
 	th := theme.New()
 	grid := NewDataGrid(
