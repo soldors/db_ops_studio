@@ -267,6 +267,7 @@ func (v *View) handlePointer(gtx gio.Context) {
 	// FocusCmd requires the keyboard target to have an event.Op reference in
 	// the current frame, even though it does not receive pointer events.
 	event.Op(gtx.Ops, &v.inputTag)
+	components.KeepFocusHome(gtx, &v.inputTag)
 	area.Pop()
 
 	for {

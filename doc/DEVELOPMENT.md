@@ -269,7 +269,8 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
   自适应列按「表头与采样单元格中最宽者 + `Pad8`×2」测量，夹在 `ColumnMinWidth 56` ~ `ColumnMaxWidth 280`
   之间（可按列用 `Column.MaxWidth` 收紧），超出上限的部分由 `widget.Label` 的 `MaxLines=1` 省略号截断。
   采样有两条预算：每列最多 `autoFitSampleRows 200` 行、单列一触顶即停止扫描，且 `autoFitBudget 4000` 次排版
-  由所有自适应列分摊（`SELECT *` 给出 100 列时每列只测 40 行，固定/弹性列不吃预算），结果再按内容指纹缓存，
+  由所有自适应列分摊（`SELECT *` 给出 100 列时每列只测 40 行，固定/弹性列不吃预算），结果再按内容指纹缓存
+  （指纹逐字节混合，同字节数却字形更宽/更窄的替换——20 个 `M` 换成 20 个 `i`——同样触发重测），
   因此整表文本排版只在结果集更换的那一帧发生；
   拖动表头边界后该列写入 `Width` 转为固定宽度，不再随后续结果重排。
   SQL 查询结果集走自适应模式；两张跟踪表的列仍按原型固定宽度——流式刷新逐帧改列宽会让视线丢失，与热力条
@@ -357,7 +358,8 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
 | Background / Band / FillRect / VCenterLeft | `components/background.go` | 见 3.5 |
 | Card / RoundedBackground / RoundedBordered | `components/background.go` | 圆角容器与描边 |
 | HeatCell / Heat / DurationHeat | `components/heat_cell.go` | 数值 + 行内热力条 |
-| Button | `components/button.go` | Filled / Tonal / Outlined / Ghost，28dp，带 Lucide 图标 |
+| Button | `components/button.go` | Filled / Tonal / Outlined / Ghost，28dp，带 Lucide 图标；点击后键盘焦点归还见 3.13 |
+| NaturalWidths / PackRows | `components/wrap.go` | 无界约束量自然宽度 + 贪心折行装箱，见 3.14 |
 | SelectBox | `components/select_box.go` | 图标 + 名称 + 下拉箭头，覆盖层菜单点击外部关闭，键盘导航见 3.10.1 |
 | Chip | `components/chip.go` | 过滤条件 / Tab / 快捷命令 |
 | Badge | `components/badge.go` | Success / Warning / Error / Info 徽章 |
@@ -455,6 +457,61 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
 - **失效验证**：把 `layoutOption` 的 `hovered` 常量改成 `false` 复算，浅/深两板正好 4 项 FAIL
   （`row-hover`、`row-follow`），证实这两条确实咬住了悬停链路而不是碰巧通过。
 
+### 3.13 动作控件点击后的键盘焦点归还（focus home）
+
+Gio 的 `widget.Clickable` 在**鼠标按下**时执行 `key.FocusCmd` 抢走键盘焦点，所以点一次工具栏按钮，
+编辑器就失去焦点；F5（`sql_query` 按 `key.Filter{Focus: &page.Editor, Name: key.NameF5}` 过滤）、
+Ctrl+Space 这类按焦点分发的快捷键随之无人接收。上一轮为解决「回车重复触发页签」加的
+`releaseClickFocus` 只是在消费点击的那一帧把焦点**清空**，快捷键仍然要再点一次编辑器才恢复。
+
+不改 vendored `Clickable`（去掉那次 `FocusCmd` 会连带改变指针派发，见第十一节 09-21 那条），
+Gio 也不暴露「上一个焦点持有者」，于是在副本内自己记一份：
+
+- `components.KeepFocusHome(gtx, tag)` 由文本控件每帧登记，**只有 `gtx.Focused(tag)` 为真才改写**。
+  `Focused` 读的是上一帧的路由器状态，所以同帧内谁先排版不影响结果，只有一个标签会为真。
+- `releaseClickFocus` 归还给这个变量而非清空。按钮按下那一帧焦点在按钮上，输入框的登记自然被跳过，
+  标签于是留在「最后一次真正持焦的那个」——正是抬起时要归还的对象。从没登记过时它是 `nil`，
+  等价于旧的清空行为。
+- 登记点覆盖全部文本控件：`SingleLineEditor`（包住所有 `TextField` 与单行 `material.Editor`）、
+  `sql_query` 的 SQL 编辑器、`api_client` 的请求编辑器、`format` 的编辑器、SSH 终端的 `inputTag`。
+  这三处多行/终端编辑器不是 `components` 的控件，只能在各自 `Layout` 里显式登记一次。
+  DataGrid 的 `gridTag`（只接 Ctrl+C）与下拉框的 `focusTag` 刻意不登记，取舍见 10.2。
+- 目标已不在界面上时不需要清理：`FocusCmd` 对本帧没注册键盘输入的标签无效，路由器会自己收回焦点。
+  该变量只在 UI 线程读写（排版全部发生在渲染线程），不加锁。
+
+闸门 `focus_home_test.go` 两条走真实 `input.Router`：① 两个输入框排队布局、焦点给后者，点过按钮后
+断言焦点回到第二个输入框且不在按钮上；② 无焦点的输入框排在持焦者**之后**，断言归还目标没被它刷掉。
+两条都做过还原验证——把 `releaseClickFocus` 退回 `FocusCmd{Tag: nil}` 时①失败，把 `KeepFocusHome`
+的持焦判据去掉时②失败。
+
+### 3.14 一行放不下就折行：`NaturalWidths` + `PackRows`
+
+MSSQL 跟踪的筛选行是「N 个 chip + 一个定宽下拉 + 行尾复选框」，原型只有单行。窄窗口下重叠的根因不是
+字号，而是下拉的 `Width` 在 `select_box.go` 落成 `Constraints.Min.X`，而 **Min 约束在空间不足时不收缩**：
+`Flexed(1)` 报回去的宽度一旦小于内容实际占的宽度，多出来的部分就横过去盖住 `Rigid` 的复选框。
+折行是唯一能同时保住「全部筛选项可见」与「复选框不被盖」的做法，前提是**排版前先知道每项多宽**。
+
+- `components.NaturalWidths(gtx, widgets)`：在**无界约束**下量每个控件的自然宽度。测量上下文取
+  `gtx.Disabled()` 且换一条 scratch `op.Ops`——禁用事件源后 `Event()` 恒不返回、`Execute()` 空转、
+  `Focused()` 恒假，所以既不会把本帧的按下-抬起吃掉，也不会翻转 chip/复选框的选中态；换 op 流则保证
+  离屏登记的命中区不会污染真帧。不用宏回放（`op.Record` + `CallOp`）是因为 `SelectBox.Layout` 自己
+  就用 `op.Record`/`op.Defer` 画弹层，回放会把指针收集器的节点链重置回根区域。
+- `components.PackRows(widths, avail)`：贪心装箱，返回每行的控件个数；`avail <= 0`（额度未知，如离屏渲染）
+  时退成单行，保持折行之前的行为。装箱只吞掉「这一行非空且塞不下」的情况，所以单项超宽永远不会被丢掉。
+- `avail` 按 `gio.Flex` 自己的算法算，而不是估：整条额度 −（左右 `Pad12`）− `Rigid` 复选框的自然宽度 −
+  一条预留的 `filterColGap`（`SpaceBetween` 在那儿插间隙，不给就会让下拉贴上复选框）。剩下的额度按
+  `Flexed(1)` 原样下发，因此「每行之和 ≤ 额度」这条不变量成立后，结构上就不可能再重叠。
+- 带高随行数长：单行仍是原型的 `ButtonHeightMini + Pad12`，每多一行加 `InputHeight + filterRowGap`，
+  色带不会盖住第二行。折行后的行内用 `gio.Rigid(gio.Spacer{Height: filterRowGap}.Layout)` 隔开。
+- 每个控件的布局闭包因此一帧走两遍，写闭包时得当成可重入：`filterWidgets` 里那句
+  `v.TargetDB.Width = unit.Dp(120)` 是幂等赋值，可以留；往里塞计数器或消费事件就是 bug。
+
+闸门分两层：`wrap_test.go` 测原语（装箱表驱动、`avail` 1..700 全扫不断言「不丢控件且每行塞得下」）、
+`mssql_profiler/filter_layout_test.go` 测接线（700→2400 逐 10px 扫窗口宽度，断 `avail > 0`、每行之和
+不越额度、控件总数不变、窄窗口确实发生了折行，并断色带高度按行数线性增长）。
+`NaturalWidths` 的两条「不偷事件 / 不翻状态」用例做过还原验证：把 `gtx.Disabled()` 换成 `gtx` 后两条都失败
+（判据分别按 op 流指针认测量轮、在帧首记录布尔值再比较，都踩得住）。
+
 ---
 
 ## 四、工程目录与文件说明
@@ -530,6 +587,9 @@ db_ops_studio_ui/
 | Phase 6 | `cmd/themecheck` 40 项像素断言 + 14 张截图 | ✅ 全部 PASS |
 | Phase 6 | SQL 结果集列宽自适应（测量 + 上下限 + 省略号 + 拖动钉死） | ✅ 已完成，业务逻辑零改动 |
 | Phase 6 | DataGrid 列排序（三态、置换表不改 `Rows`）+ 结果集分页（200 行/页） | ✅ 已完成，业务逻辑零改动 |
+| Phase 6 | MSSQL 跟踪筛选行窄窗口折行（`NaturalWidths` + `PackRows`，见 3.14） | ✅ 已完成，业务逻辑零改动 |
+| Phase 6 | 动作控件点击后键盘焦点归还原持有者（focus home，见 3.13） | ✅ 已完成，业务逻辑零改动 |
+| Phase 6 | 自适应列宽内容指纹改逐字节混合（补等长替换漏测，见 3.7） | ✅ 已完成 |
 | Phase 6 | 原型独有功能（格式化输出面板、执行计划图、锁等待时间线） | ⏸ 按约定搁置，待产品确认 |
 | Phase 6 | Win7 SP1 裸机视觉验收与回并基线 | ⏳ 未开始 |
 
@@ -909,10 +969,15 @@ Esc 保值并交还焦点、展开高亮当前值、**鼠标移入改高亮而�
 `internal/ui/components/button_key_activation_test.go` 回归「鼠标点过一次动作控件后，回车不得再触发它」
 （Chip/Button 各一条），并反向锁住「焦点经 `FocusCmd` 落到控件时回车仍要触发」，防止修复顺手废掉键盘激活；
 SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点落在该页编辑器上」。
+`focus_home_test.go`（2 条）锁住 3.13 的归还语义：点过动作控件后焦点要回到**最近**持焦的输入框且不再留在按钮上，
+从不持焦的输入框即便排在持焦者之后也不得成为归还目标。
 `internal/ui/components/router_harness_test.go` 是上述交互用例与列宽拖动用例共用的逐帧事件夹具（`frame`/`click`/
-`dragHorizontal`）。自适应列宽的闸门在 `datagrid_autofit_test.go`：测量、上下限夹取、指纹重算、
-热力条列、内容宽度、采样预算分摊与拖拽钉死宽度各一条，另加 `cmd/themecheck` 的 `af-edge`——按表头分隔线右端像素
+`dragHorizontal`）。自适应列宽的闸门在 `datagrid_autofit_test.go`（14 条）：测量、上下限夹取、指纹重算、
+等长但字形宽窄不同的内容必须重测、热力条列、内容宽度、采样预算分摊与拖拽钉死宽度各一条，另加 `cmd/themecheck` 的 `af-edge`——按表头分隔线右端像素
 核对「固定 40 + 下限 56 + 上限 280」的落位，不依赖字体度量。
+折行原语的闸门在 `wrap_test.go`（5 条）：装箱表驱动、`avail` 1..700 全扫断「不丢控件且每行塞得下」、
+测量额度与父约束无关、测量轮不消费点击、测量轮不翻转布尔态；接线侧在 `mssql_profiler/filter_layout_test.go`（3 条），
+按窗口宽度逐 10px 扫 700→2400 断 `avail > 0`、每行不越额度、控件总数不变、窄窗口确实发生折行，并断色带高度随行数线性增长。
 排序与分页的闸门在 `datagrid_sort_test.go`（11 条）：置换表不得改写 `Rows`、三态循环、流式追加重排、
 分页切片与越界钳制、排序 + 分页下的视图→数据映射、单页不画分页条；另有三条走真实 `input.Router` 的
 交互断言——「拖动列宽不得顺手翻排序」（含 4 个列边界坐标）、「降序 + 第 2 页时行点击仍回报原始下标」、
@@ -933,8 +998,8 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 31,076,352 字节 | `4B8342B131861FAB4B06758144CDDA5EEDF4A0673085282B289C6D4AFDB0BAA3` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,528,960 字节 | `648D2868B534BC262F4B552C5466B81A3BA8EECF94EDD2BBE2A6C0963143CB6E` |
+| `bin/DbOpsStudio.exe` | x64 | 31,085,056 字节 | `D1CCF30A0075FB76E5789B82A91120C4EC192CC3894921DD422D06908797BD8B` |
+| `bin/DbOpsStudio-x86.exe` | x86 | 23,536,640 字节 | `C2BBA3AC3CC2BEE9ED1DD11D19C4B8DF306882128878D908D614516396AA3BE8` |
 
 > 窗口标题末尾带构建标记（副本为 `20260903a-ui`，冻结基线为 `20260903a`），用于确认运行的是哪一份产物。
 > 哈希只用于辨认「同一次构建」：PE 头里有链接时间戳，源码不变重新构建哈希也会变，因此比对哈希前要先看字节数是否一致。
@@ -965,11 +1030,12 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
   **仍未做**：贴近窗口下沿时把菜单翻到主框上方——Gio 不给组件绝对窗口坐标，只能像 3.10.1 那样按整窗高度收口，
   真要翻转得在 vendored `app` 层把窗口原点透出，属于改第三方分支，暂不列入换肤阶段。实机手感（连点、拖出菜单边界、
   高 DPI 缩放下的行高）仍待验收。
-- 动作控件被鼠标点击后是「放弃」键盘焦点而不是「还给原持有者」（回车重复触发页签的问题已实机验收关闭，
-  这里是修好之后剩下的次优行为）：点过执行/停止/导出等按钮后焦点无处可去，
-  F5 与 Ctrl+Space 要再点一次编辑器才生效（「新建页签」「切换页签」两条路径已由 `pendingEditorFocus` 直接聚焦编辑器）。
-  要做到自动归还原持有者，需要 Gio 暴露上一焦点标签，或改 vendored `Clickable` 的按下抢焦点行为——后者会连带
-  改变指针派发（见第十一节 09-21 那条），暂未采用。
+- 动作控件的键盘焦点已于 2026-09-22 改为「归还原持有者」（见 3.13 与第十一节 09-22 行）：`components.KeepFocusHome`
+  逐帧登记本帧真正持焦的文本控件，`releaseClickFocus` 在消费点击的同一帧把焦点还给它，点过执行/停止/导出后
+  F5、Ctrl+Space 不必再点一次编辑器才生效。
+  **登记范围只含文本控件**：DataGrid 的 `gridTag`（只接 Ctrl+C 复制）与下拉框键盘展开时的 `focusTag` 不登记，
+  因为 F5/Ctrl+Space 这类快捷键是按编辑器焦点过滤的，还给网格就等于让它们失效；代价是「点行 → 点导出」之后
+  Ctrl+C 要再点一次网格，这与归还前（焦点清空、同样失效）相比没有变差。
 - DataGrid 已支持垂直虚拟列表、横向滚动、固定/弹性/自适应三种列宽、表头拖动列宽、表头点击排序、分页、
   单元格/整行复制；SQL 查询结果集走自适应列宽并按 200 行分页，两张跟踪表与设置中心资产表已开放排序列（见 3.7）。
   列筛选尚未实现。分页只做「上一页/下一页 + 页码摘要」，没给跳页输入框和每页行数选择器——原型里没有这两处控件，
@@ -986,22 +1052,18 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
   Oracle 等待事件、结果集行数等数值列仍需按各自量级补量程/告警常量（同一把尺子量所有指标会失真）。
 - 弹窗类（关闭确认、页签溢出、对象树右键、补全浮层）刻意保留 `Card`（圆角 + 描边）：Gio 没有原生
   投影，原型的 `shadow-lg` 层次只能靠边框与更高一档容器色表达，未与主界面的平面分区强行统一。
-- 自适应列宽只测采样窗口内的行（默认前 200 行；列多时按 4000 次排版预算摊薄，100 列即每列 40 行），
-  且内容指纹只感知单元格**长度**：等长替换（例如把 8 位数字换成 8 位汉字）
-  不会触发重测，列宽可能偏窄一档，文本仍按省略号正常截断。要精确就得在每次刷新时对整个结果集排版
-  文本，代价与行数成正比。
-- **MSSQL 跟踪筛选行在窄窗口下重叠（2026-09-22 实机比对发现，经决定暂不修改）**：窗口宽 ≈1235px 时
-  「全库事件」下拉被行尾的「☑ 滚屏」复选框压住（读出来像「全☑事件屏」），最大化到 1920px 不复现。
-  根因在 `internal/modules/mssql_profiler/view.go` 的 `layoutFilters`：外层 Flex 用 `Flexed(1)` 装 11 个 chip
-  加目标库下拉、用 `Rigid` 装复选框，而下拉写死 `Width = unit.Dp(120)`，`select_box.go` 把它落成
-  `Constraints.Min.X`——**Min 约束在空间不足时不收缩**，chip 总宽一旦超过 `Flexed(1)` 的额度就横过去盖住复选框。
-  这是既有的脆弱布局，不是新引入的缺陷：字号修复让每个 chip 宽 2~4px、合计约 +30px，只是把临界点从
-  1205px 推到 1235px。**动手时按折行做**（先在无界宽度下量一次、按能容纳的 chip 数断第二行），
-  代价是带高要从 `ButtonHeightMini+Pad12` 改为随行数算、且窄窗口下偏离原型的单行排布；
-  退路是把整条塞进 `widget.List{Axis: Horizontal}`，改动最小但超出的筛选项默认看不见。
+- 自适应列宽只测采样窗口内的行（默认前 200 行；列多时按 4000 次排版预算摊薄，100 列即每列 40 行）。
+  采样窗口之外的行换成更宽的内容时列宽会停在旧值，文本仍按省略号正常截断；要精确就得在每次刷新时
+  对整个结果集排版文本，代价与行数成正比。（指纹本身已于 2026-09-22 由「只感知长度」改成逐字节混合，
+  窗口内的等长替换不再漏测，见第十一节 09-22 行。）
+- **MSSQL 跟踪筛选行的窄窗口重叠已于 2026-09-22 修掉**（根因「下拉定宽落成 `Constraints.Min.X`，Min 约束
+  不收缩，`Flexed(1)` 报宽小于实际占宽时横过去盖住行尾复选框」与折行方案见 3.14，发现过程见第十一节
+  09-22 行）。代价是窄窗口下该带变成多行、偏离原型的单行排布。
   同一类「固定宽度容器 + 更宽的字」还有三处**只是变紧、没有重叠**：Oracle 模式下拉的文案贴上了箭头
   （6dp 呼吸缝被吃掉）、Oracle 搜索框占位由「搜索 SQL / 程序…」提前截成「搜索 SQL」、
-  API 工具栏的 `USER-2026123A…` 与「0 bytes」提前省略。它们与本页其余项一样，都只在非最大化窗口显形。
+  API 工具栏的 `USER-2026123A…` 与「0 bytes」提前省略。它们都只在非最大化窗口显形，且都在自己的盒模型里
+  按 `MaxLines=1` 省略号截断，容器完好，故按「设计如此」处理而不逐项加宽度特例——真机验收若认为不可接受，
+  再按 3.14 的原语改这几处（同一套 `NaturalWidths`/`PackRows` 就能用）。
 
 ### 10.3 待验证
 
@@ -1056,7 +1118,14 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
   复核这条时注意两件事：① **成对截图容易混变量**——本轮用户给的「上排」是更早的副本构建，除了字号还带着
   「默认页签 / 常驻结果框 / 无收藏星标」三处功能差异，不能都记在清晰度头上；② `PxPerDp` 没动，
   所以两列的间距、控件高度、卡片尺寸应当逐像素一致，任何「布局也变了」的观感都要先怀疑是另一笔改动。
-  字号变宽带来的横向代价见 §10.2 的 MSSQL 筛选行重叠一条。
+  字号变宽带来的横向代价见 §10.2 与 3.14：MSSQL 筛选行曾因此重叠，现已按折行修掉。
+- MSSQL 跟踪筛选行的折行观感（2026-09-22 新增，见 3.14）：把窗口从最大化一路拉到 700px 宽，看筛选项
+  是**逐步多出一行**还是在某个宽度突然挤成一团；折行处是否切在语义相近的 chip 之间（当前按原始顺序贪心装箱，
+  不保证「错误类 chip 全在第一行」）；两行/三行时色带高度是否把第二行完整包住、行尾「☑ 滚屏」始终不被盖住；
+  125%/150% DPI 下折行点会比进程内闸门（1px/dp）更早出现，属预期。
+- 动作控件的焦点归还（2026-09-22 新增，见 3.13）：在 SQL 编辑器里点一下光标定位，再点工具栏的执行/停止/导出，
+  随后直接按 F5 与 Ctrl+Space，看是否**无需再点一次编辑器**就生效；SSH 终端里点过工具栏按钮后按键是否仍进终端；
+  反向也要看一眼——点过结果集某行再点导出，之后 Ctrl+C 复制单元格需不需要重新点网格（当前设计需要，与修复前等价）。
 
 ---
 
@@ -1171,6 +1240,9 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-22 | **【副本】** 查清「整个界面有点不清晰、文字发虚边缘糊」（实机环境：单屏 100%）的真根因并修掉。① **先证伪自己提的假设**：把 44 处 `.5sp` 字号改成整数后 `themecheck` 五张 PNG 的 md5 一字不变——`widget/label.go` 用 `fixed.I(gtx.Sp(size))` 取字号，`unit` 层的 `Sp()` 是 `math.Round(PxPerSp × v)`，100% 屏下 `10.5sp` 与 `11sp` 本来就落在同一批像素上，「整数化」对界面文字零作用，那套改动已全部回退。② **真根因在密度**：`Shell.Layout` 过去把 `UIScale × Density` 一并乘进 `PxPerSp`，紧凑档的 0.92 让整条字号阶梯集体掉一档（`FontTable 11.5sp` 12px→11px、编辑器 `12.5sp` 13px→12px、`FontNavLabel 9sp` 9px→8px），而 §3.8 的皮肤迁移会把老安装强制写成 `compact`，所以每台升级过的机器都在跑降档字号；实测每字有墨像素少 15%~20%、实心墨占比 2.4%→1.0%。③ **改法**：新增 `theme.ScaleMetrics`，`PxPerDp *= UIScale × Density`、`PxPerSp *= UIScale`，即「行更密、字不变」（与 VS Code 的密度语义一致）；整窗真像素 A/B 复核，导航栏/对象面板/顶底栏/状态栏墨量 +5.1%/+3.7%/+15.3%/+12.4%，无新增裁切（导航「Oracle跟踪」改动前后同样截断为「Ora跟踪」）。④ **顺手挖出的闸门盲区**：headless 渲染用零值 `unit.Metric{}`，而 `0 × 任意因子` 仍是 0、再由 `nonZero()` 兜回 1，于是 `themecheck`/`editorprobe` 里所有缩放与密度偏好都不生效，这条缺陷因此长期隐形；要复现缩放相关行为必须显式写 `Metric{PxPerDp: 1, PxPerSp: 1}`，已记进 §3.9。⑤ **量化过但决定不动的三条**：把浅色板次要墨色从 `#475569` 压到 `#0F172A`（Δ墨底 451→670）实心墨占比反而由 0.9% 降到 0.4%，只涨对比不涨锐度；`font.Medium`(Weight 100) 在系统字体集里没有对应字面，渲染与 Regular 逐像素相同，字重不是可用杠杆；深/浅两板的文字锐度不可横向比较（同 50% 覆盖，浅底深字回读约 27%、深底浅字约 73%，线性空间合成所致）。⑥ **闸门**：新增 `internal/ui/theme/preferences_test.go`，`TestScaleMetricsKeepsFontLadder` 断四种偏好组合下 `11.5sp` 必须落 12px（缩放 1.25 档落 14px）、`TestScaleMetricsKeepsZeroMetric` 断零值度量不被乘成非零；一次性测量夹具 `cmd/textprobe` 用完即删，不进仓库。剩下的清晰杠杆只有「每字拿到更多像素」：把字号阶梯整体抬一档（代价是横向占用与 1:1 原型偏离）或把界面缩放拖到 1.25（实测等价于 12px→14px，实心墨 2.4%→10.3%），两者都留作验收后的备选；**实机验收已通过（2026-09-22）：发虚消失、行高仍紧凑，这两条路都不必走**。Per-Monitor V2 DPI 感知（`os_windows.go` 目前只 `SetProcessDPIAware`）在 100% 单屏上零收益，只对其它机器有意义，暂未动。另修一处 hygiene：上一轮实验在 13 个 `.go` 文件里留下 CRLF，`core.autocrlf` 把差异掩成 clean 而 `gofmt -l` 整文件报花，已统一回 LF。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 40 项全绿。基线 `db_ops_studio` 同源存在该缺陷（同一份 `Shell.Layout` 乘算），**回补需另行授权** |
 
 | 09-22 | **【副本】** 对 8 张「改动前 / 改动后」成对截图做像素级比对，只记录结论、**产品代码零改动**（用户决定「暂不修改」）。① **确认收益**：首页快捷卡副标题、设置中心表单三档墨色、SSH/格式化/Oracle 的占位文字全部由灰泥状变笔画可分；`PxPerDp` 未动，所以两列的间距、控件高度、卡片尺寸逐像素一致，这条修复不改任何布局几何。② **纠正比对前提**：成对截图的「上排」是更早的副本构建，除字号还带着「默认页签 / 常驻结果框 / 无收藏星标」三处功能差异（§十一 09-22 前三条），不能都记到清晰度头上——已把这条判据写进 §10.3。③ **发现一处真回归并定位到行**：MSSQL 跟踪筛选行在窗口宽 ≈1235px 时「全库事件」下拉被行尾「☑ 滚屏」复选框压住，最大化到 1920px 不复现；根因是 `layoutFilters` 用 `Flexed(1)` 装 11 个 chip + 下拉、`Rigid` 装复选框，而下拉的 `Width = unit.Dp(120)` 在 `select_box.go` 落成 `Constraints.Min.X`，**Min 约束在空间不足时不收缩**，chip 总宽一超额度就横过去盖人。属既有脆弱布局被 +1px 字宽（每 chip 2~4px、合计约 +30px）推过临界点，不是新缺陷；动手方案（折行为主、横向滚动为退路）与代价一并记进 §10.2。④ **三处只是变紧、未重叠**：Oracle 模式下拉文案贴上箭头（6dp 缝被吃掉）、Oracle 搜索占位提前截断、API 工具栏 `USER-2026123A…` 与「0 bytes」提前省略，均只在非最大化窗口显形。⑤ 本轮取证方式留档：一次性 Go 夹具（`image/png` 解码 + 最近邻放大 + 按行统计墨色列数定位 UI 带）在临时目录运行，不进仓库——`themecheck` 的 headless 截图按 1px/dp 量，验不出这类真实缩放下的横向溢出（见 §3.9 盲区一条） |
+| 09-22 | **【副本】** 实现 §10.2 里那条「MSSQL 跟踪筛选行窄窗口折行」（同日早些时候记为「经决定暂不修改」，据实机比对结论转为动手，机制见新增的 3.14）。① 新增可复用原语 `internal/ui/components/wrap.go`：`NaturalWidths` 在**无界约束**下量每个控件的自然宽度，测量上下文取 `gtx.Disabled()` 并换一条 scratch `op.Ops`——禁用事件源后 `Event()` 恒不返回、`Execute()` 空转、`Focused()` 恒假，于是既不会吃掉本帧的按下-抬起，也不会翻转 chip/复选框的状态；不用宏回放（`op.Record`+`CallOp`）是因为 `SelectBox.Layout` 自己就用它画弹层，回放会把指针收集器的节点链重置回根区域。`PackRows` 贪心装箱返回每行的控件数，`avail <= 0`（额度未知，如离屏渲染）时退成单行＝折行之前的行为；曾误写成返回 `[0]` 把控件全部丢掉，被自己的表驱动用例抓住。② 接线：`layoutFilters` 拆成 `planFilters`（量一次、装箱、算带高）+ 排版一次，`avail` 按 `gio.Flex` 自己的算法算而不是估——整条额度 − 左右 `Pad12` − `Rigid` 复选框的自然宽度 − 预留的 `filterColGap`（`SpaceBetween` 在此插间隙，不给会让下拉贴上复选框），剩下原样下发给 `Flexed(1)`，故「每行之和 ≤ 额度」成立后结构上不可能再重叠；带高单行仍是 `ButtonHeightMini+Pad12`（34dp），每多一行加 `InputHeight+filterRowGap`。删掉只此一处使用的 `chipChild`。③ 每个闭包一帧走两遍，`filterWidgets` 因此必须可重入（`v.TargetDB.Width = unit.Dp(120)` 是幂等赋值，留着；往里塞计数器或消费事件就是 bug）。④ 闸门：`wrap_test.go` 5 条（装箱表驱动、`avail` 1..700 全扫断「不丢控件且每行塞得下」、测量额度与父约束无关、测量不偷点击、测量不双翻布尔）+ `mssql_profiler/filter_layout_test.go` 3 条（700→2400 逐 10px 扫窗口宽断 `avail > 0`／每行不越额度／控件总数不变／窄窗口确实折行，带高随行数线性增长，三次排版零 `OnClick`）。两条活性闸门做过还原验证：把 `gtx.Disabled()` 换成 `gtx` 后，第一条曾因「判不出哪一轮是测量」而假绿，改成按 op 流指针认路（`gtx.Ops != &h.ops`）、第二条改成帧首先记布尔初值，此后两条都如期失败。⑤ 顺带确认另外三处「只是变紧」不是同一病因：Oracle 模式下拉与搜索框、API 工具栏的资产名与「0 bytes」都在自己的盒模型里按 `MaxLines=1` 省略号截断，容器完整、不重叠，逐项加宽度特例只会与 token 清单打架，故不动。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 40 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在该重叠，**回补需另行授权** |
+| 09-22 | **【副本】** 动作控件点击后把键盘焦点**归还**上一个持焦的文本控件，改 `internal/ui/components/button.go` 等七处（机制见新增的 3.13）。旧行为是「消费点击那一帧清空焦点」——那是为修「回车重复触发页签」加的，副作用是点一次执行/停止/导出后 F5、Ctrl+Space 全无接收者（F5 在 `sql_query` 是按 `key.Filter{Focus: &page.Editor}` 过滤的），要再点一次编辑器才恢复。不改 vendored `Clickable`（去掉按下那次 `FocusCmd` 会连带改变指针派发，见 09-21 那条），Gio 也不暴露上一焦点标签，于是在副本内自己记一份：包级 `focusHome event.Tag` + 导出的 `KeepFocusHome(gtx, tag)`（**只在 `gtx.Focused(tag)` 为真那帧改写**；`Focused` 读上一帧状态，所以同帧内谁先排版无关），`releaseClickFocus` 改成 `FocusCmd{Tag: focusHome}`，从未登记过时为 `nil`＝等价旧行为。登记点五处：`SingleLineEditor`（一处覆盖所有 `TextField` 与单行编辑器）、`sql_query.layoutEditor`、`api_client.layoutEditorBox`、`format.layoutEditor`、`ssh_terminal.handlePointer`，后四处是多行/终端编辑器、不是 `components` 的控件，只能各自显式登记。DataGrid 的 `gridTag`（只接 Ctrl+C）与 `SelectBox` 的 `focusTag` 刻意不登记：归还给它们等于让 F5/Ctrl+Space 失效，而它们没有「按下去继续输入」的语义。按钮按下那帧焦点在按钮上、输入框的登记自动跳过，标签因此停在「最后一次真正持焦的那个」，正是抬起时要归还的对象；目标消失时路由器自己收回焦点，无需清理，变量只在渲染线程读写故不加锁。闸门 `focus_home_test.go` 2 条走真实 `input.Router`：①两个输入框排队、焦点给后者，点过按钮后断言焦点回第二个输入框且不在按钮上；②无焦点输入框排在持焦者**之后**，断言归还目标没被它刷掉。两处还原验证：`FocusCmd{Tag: nil}` 退回旧行为 → ①失败；去掉 `KeepFocusHome` 的持焦判据 → ②失败（此条要求 bystander 排在后面，第一版排在前面时是假绿）。gofmt、全量 test、vet(amd64+386)、`themecheck` 40 项、`bash build.sh` 全绿。基线同源存在该次优行为，**回补需另行授权** |
+| 09-22 | **【副本】** 补掉自适应列宽内容指纹的**等长替换盲区**，改 `internal/ui/components/datagrid.go` 的 `autoSignature`。旧实现对每个采样单元格只 `mix(uint64(len(cell)))`，所以「20 个 `M` 换成 20 个 `i`」（字节数相同、字形宽窄差几倍）不触发重测，列宽长期停在旧值；文档原先记的「8 位数字换 8 位汉字」其实已被字节长度差捕获，真正的盲区是等字节长的拉丁/符号替换——这条正是 §10.2 那条欠账描述失效的地方。现改为字节值也逐个混入，并保留每格 `mix(len)` 前置，使跨行拼接的 `["ab","c"]` 与 `["a","bc"]` 不撞值；列标题、`MaxWidth`、`Mono`、`Heat` 的混合照旧。代价是每轮多一趟纯字节扫描（采样上限与 4000 次排版预算的分摊都不变），比排版文本便宜约三个数量级，而漏测的代价是列宽偏窄一档。闸门：`TestAutoWidthRecalculationTrigger` 的「等长替换」期望由 `false` 改 `true`，新增 `TestAutoColumnRemeasuresEqualLengthContent`（20×`M` vs 20×`i`，断两档宽度都严格落在 `[ColumnMinWidth, ColumnMaxWidth]` 之内，这样断的是「重测发生了」而不是「夹取生效了」），`datagrid_autofit_test.go` 13→14 条。gofmt、全量 test、vet(amd64+386)、`themecheck` 40 项、`bash build.sh` 全绿。基线同源，**回补需另行授权** |
 
 ---
 

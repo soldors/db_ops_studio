@@ -315,9 +315,10 @@ func (g *DataGrid) refreshAutoWidths(gtx gio.Context, th *theme.Theme) {
 	}
 }
 
-// autoSignature 汇总所有影响自适应列宽的输入：列定义与采样单元格的长度。
-// 指纹只感知长度，等长的内容替换不会触发重新测量——最坏情况是列宽偏离新内容
-// 的自然宽度一档，文本照常按省略号截断，而逐帧重测整表的代价是真实的。
+// autoSignature 汇总所有影响自适应列宽的输入：列定义与采样单元格的内容。
+// 指纹逐字节混合，所以「等长但字形更宽」的替换（20 个 M 换成 20 个 i）也会重测；
+// 代价是一遍纯字节扫描，比排版便宜三个数量级，而漏掉重测的代价是列宽长期偏窄一档。
+// 长度也要单独入指纹，否则跨行的字节流拼接会让 ["ab","c"] 与 ["a","bc"] 撞成同一个值。
 func (g *DataGrid) autoSignature() uint64 {
 	const (
 		offset64 = uint64(14695981039346656037)
@@ -344,7 +345,11 @@ func (g *DataGrid) autoSignature() uint64 {
 			mix(2)
 		}
 		for r := 0; r < sample; r++ {
-			mix(uint64(len(g.Rows[r].Cell(i))))
+			cell := g.Rows[r].Cell(i)
+			mix(uint64(len(cell)))
+			for b := 0; b < len(cell); b++ {
+				mix(uint64(cell[b]))
+			}
 		}
 	}
 	return h

@@ -4,6 +4,7 @@ import (
 	"image/color"
 
 	"gioui.org/font"
+	"gioui.org/io/event"
 	"gioui.org/io/key"
 	gio "gioui.org/layout"
 	"gioui.org/unit"
@@ -13,7 +14,7 @@ import (
 	"db_ops_studio/internal/ui/theme"
 )
 
-// releaseClickFocus 在消费掉一次点击后把键盘焦点交还给路由器。
+// releaseClickFocus 在消费掉一次点击后把键盘焦点还给上一个输入控件。
 //
 // Gio 的 widget.Clickable 在鼠标按下时执行 key.FocusCmd 抢走焦点，而它自己的键盘
 // 分支又把落在焦点上的 Return/Space 折算成一次点击。本项目的回车与空格是 SQL 编辑
@@ -21,9 +22,24 @@ import (
 // 页签。这里不改 vendored Gio（去掉那次 FocusCmd 会连带改变指针派发，影响面远超
 // 本问题），只在动作控件消费点击的同一帧放弃焦点。
 //
+// 放弃之后 F5、Ctrl+Space 这类快捷键就没人接了，得再点一次编辑器——所以焦点不直接
+// 清空，而是还给最近持焦的输入控件（Gio 不提供「上一个持有者」，由 KeepFocusHome 记）。
 // 键盘激活本身保留：焦点经 FocusCmd 等其它途径落到控件时，Return/Space 仍然生效。
 func releaseClickFocus(gtx gio.Context) {
-	gtx.Execute(key.FocusCmd{Tag: nil})
+	// 从没登记过输入框时 focusHome 为 nil，等价于旧的「清空焦点」。
+	gtx.Execute(key.FocusCmd{Tag: focusHome})
+}
+
+// focusHome 是最近一次真正持有键盘焦点的输入控件标签，只在 UI 线程读写。
+var focusHome event.Tag
+
+// KeepFocusHome 由文本类控件每帧登记自己：只有本帧确实持焦才改写。
+// 失焦后标签照样留着，那就是要归还的对象。目标已不在界面上时路由器会自己收回焦点，
+// 所以这里不必担心陈旧标签。
+func KeepFocusHome(gtx gio.Context, tag event.Tag) {
+	if gtx.Focused(tag) {
+		focusHome = tag
+	}
 }
 
 // ButtonKind 区分原型中的 .btn-filled 与 .btn-tonal。

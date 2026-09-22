@@ -502,25 +502,107 @@ func (v *View) layoutExportOverlay(gtx gio.Context, th *theme.Theme) gio.Dimensi
 	return gio.Dimensions{}
 }
 
+// 筛选项排布的缝与行高：chip 之间由 filterInset 提供，filterColGap 是留给行尾
+// 复选框的最小呼吸缝，filterRowGap 是折行后的行距，一行的高度取最高控件 InputHeight。
+const (
+	filterInset  = theme.Pad4
+	filterColGap = theme.Pad8
+	filterRowGap = theme.Pad4
+)
+
+// filterPlan 是筛选行的排布方案：每行放几个控件、色带多高，外加量到的自然宽度。
+type filterPlan struct {
+	rows   []int
+	height unit.Dp
+	kids   []gio.Widget
+	check  gio.Widget
+	widths []int
+	avail  int
+}
+
+// planFilters 先按无限宽度量一遍筛选项和行尾复选框，再按当前可用宽度贪心分行。
+//
+// 目标库下拉写死 120dp，select_box.go 会把它落成 Constraints.Min.X，而 Min 约束在
+// 空间不足时不收缩：单行硬排时 chip 总宽一旦超过 Flexed(1) 的额度，下拉就横过去
+// 盖住行尾的「滚屏」。色带内容区是色带宽减左右 Pad12；gio.Flex 先排 Rigid 才轮到
+// Flexed(1)，所以复选框的自然宽度也要量一次才知道左块真正的额度，filterColGap 是
+// 额外预留的缝，保证一行放满时下拉也不会贴上复选框。
+func (v *View) planFilters(gtx gio.Context, th *theme.Theme) filterPlan {
+	kids := v.filterWidgets(th)
+	check := func(gtx gio.Context) gio.Dimensions {
+		cb := material.CheckBox(th.Theme, &v.AutoScroll, "滚屏")
+		cb.Color, cb.TextSize = theme.ColorOnSurfaceVariant, theme.FontSmall
+		return cb.Layout(gtx)
+	}
+	widths := components.NaturalWidths(gtx, kids)
+	checkW := components.NaturalWidths(gtx, []gio.Widget{check})[0]
+	avail := gtx.Constraints.Max.X - 2*gtx.Dp(theme.Pad12) - gtx.Dp(filterColGap) - checkW
+	rows := components.PackRows(widths, avail)
+	// 单行时保持原来的 34dp；每多一行按「一行控件高 + 行距」加高，色带才不会盖住第二行。
+	height := theme.ButtonHeightMini + theme.Pad12
+	if extra := len(rows) - 1; extra > 0 {
+		height += (theme.InputHeight + filterRowGap) * unit.Dp(extra)
+	}
+	return filterPlan{rows: rows, height: height, kids: kids, check: check, widths: widths, avail: avail}
+}
+
 func (v *View) layoutFilters(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return components.Band(gtx, theme.ButtonHeightMini+theme.Pad12, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+	plan := v.planFilters(gtx, th)
+	return components.Band(gtx, plan.height, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-					chipChild(v.OnlyErrors, th), chipChild(v.Deadlocks, th), chipChild(v.Hardcoded, th), chipChild(v.Slow, th), chipChild(v.HighReads, th), chipChild(v.CursorLoop, th), chipChild(v.Writes, th), chipChild(v.RPC, th), chipChild(v.Transaction, th), chipChild(v.DDL, th),
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-						v.TargetDB.Width = unit.Dp(120)
-						return v.TargetDB.Layout(gtx, th)
-					}),
-				)
+				return layoutFilterRows(gtx, plan.kids, plan.rows)
 			}),
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				cb := material.CheckBox(th.Theme, &v.AutoScroll, "滚屏")
-				cb.Color, cb.TextSize = theme.ColorOnSurfaceVariant, theme.FontSmall
-				return cb.Layout(gtx)
-			}),
+			gio.Rigid(plan.check),
 		)
 	})
+}
+
+// filterWidgets 给出筛选行的全部左侧控件（筛选项 + 目标库下拉），顺序即排布顺序。
+// 同一个闭包会被走两遍：先以禁用事件源量自然宽度，再在真实布局里排版一次。
+func (v *View) filterWidgets(th *theme.Theme) []gio.Widget {
+	chips := []*components.Chip{
+		v.OnlyErrors, v.Deadlocks, v.Hardcoded, v.Slow, v.HighReads,
+		v.CursorLoop, v.Writes, v.RPC, v.Transaction, v.DDL,
+	}
+	kids := make([]gio.Widget, 0, len(chips)+1)
+	for _, c := range chips {
+		chip := c
+		kids = append(kids, func(gtx gio.Context) gio.Dimensions {
+			return gio.Inset{Right: filterInset}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return chip.Layout(gtx, th)
+			})
+		})
+	}
+	kids = append(kids, func(gtx gio.Context) gio.Dimensions {
+		v.TargetDB.Width = unit.Dp(120)
+		return v.TargetDB.Layout(gtx, th)
+	})
+	return kids
+}
+
+// layoutFilterRows 按 rows 给出的每行个数，把 kids 排成一到多行。
+func layoutFilterRows(gtx gio.Context, kids []gio.Widget, rows []int) gio.Dimensions {
+	children := make([]gio.FlexChild, 0, len(rows)*2-1)
+	next := 0
+	for i, n := range rows {
+		if i > 0 {
+			children = append(children, gio.Rigid(gio.Spacer{Height: filterRowGap}.Layout))
+		}
+		first, end := next, next+n
+		if end > len(kids) {
+			end = len(kids)
+		}
+		next = end
+		row := make([]gio.FlexChild, 0, end-first)
+		for _, w := range kids[first:end] {
+			row = append(row, gio.Rigid(w))
+		}
+		children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx, row...)
+		}))
+	}
+	return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children...)
 }
 
 // layoutResultStatus mirrors the SQL query result footer: capture state is
@@ -540,12 +622,6 @@ func (v *View) layoutResultStatus(gtx gio.Context, th *theme.Theme) gio.Dimensio
 	})
 	components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(0, 0, dims.Size.X, 1))
 	return dims
-}
-
-func chipChild(c *components.Chip, th *theme.Theme) gio.FlexChild {
-	return gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Right: unit.Dp(4)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions { return c.Layout(gtx, th) })
-	})
 }
 
 func (v *View) layoutDetail(gtx gio.Context, th *theme.Theme) gio.Dimensions {

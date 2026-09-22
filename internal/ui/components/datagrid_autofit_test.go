@@ -123,7 +123,7 @@ func TestAutoWidthRecalculationTrigger(t *testing.T) {
 		changes bool
 	}{
 		{"相同内容重复布局", func() {}, false},
-		{"等长替换", func() { grid.Rows[0].Cells[1] = "two" }, false},
+		{"等长替换", func() { grid.Rows[0].Cells[1] = "two" }, true},
 		{"行新增", func() { grid.Rows = append(grid.Rows, Row{Cells: []string{"2", "xx"}}) }, true},
 		{"内容变长", func() { grid.Rows[0].Cells[1] = strings.Repeat("w", 60) }, true},
 		{"列标题改名", func() { grid.Columns[1].Title = "changed" }, true},
@@ -137,6 +137,25 @@ func TestAutoWidthRecalculationTrigger(t *testing.T) {
 			t.Fatalf("%s: 指纹变化判定为 %v，期望 %v", tc.name, changed, tc.changes)
 		}
 		prevSig = sig
+	}
+}
+
+// TestAutoColumnRemeasuresEqualLengthContent 是等长替换盲区的闸门：同样 20 字节，
+// 一列 "M" 比一列 "i" 宽好几倍，旧实现只把长度入指纹就会漏掉重测、列宽偏窄一档。
+func TestAutoColumnRemeasuresEqualLengthContent(t *testing.T) {
+	th := theme.New()
+	grid := NewDataGrid([]Column{{Title: "v"}}, []Row{{Cells: []string{strings.Repeat("M", 20)}}})
+	layoutOnce(t, grid, th, image.Pt(400, 100))
+	wide := grid.autoWidths[0]
+	grid.Rows[0].Cells[0] = strings.Repeat("i", 20)
+	layoutOnce(t, grid, th, image.Pt(400, 100))
+	narrow := grid.autoWidths[0]
+	// 两端都得落在上下限之间，否则这个断言量的其实是夹取而不是重测。
+	if narrow <= theme.ColumnMinWidth || wide >= theme.ColumnMaxWidth {
+		t.Fatalf("样本宽度落点不合适: 宽=%v 窄=%v 区间=[%v,%v]", wide, narrow, theme.ColumnMinWidth, theme.ColumnMaxWidth)
+	}
+	if narrow >= wide {
+		t.Fatalf("等长的窄内容没有触发重测: %v -> %v", wide, narrow)
 	}
 }
 

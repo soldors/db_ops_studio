@@ -4691,6 +4691,9 @@ func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) (dims gio.Dimensio
 		page.Completion.visible = false
 		page.Completion.count = 0
 	}
+	// 登记为「最近的输入框」：点过执行/停止/导出这类动作控件后焦点回到这里，
+	// F5 与 Ctrl+Space 不必先点一次编辑器才生效。
+	components.KeepFocusHome(gtx, &page.Editor)
 	return components.Background(gtx, theme.ColorEditorSurface, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {

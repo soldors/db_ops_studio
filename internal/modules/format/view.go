@@ -267,6 +267,7 @@ func (v *View) layoutEditor(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 					v.editor.WrapPolicy = theme.CurrentEditorWrapPolicy()
 					v.editor.HorizontalScroll = !theme.CurrentEditorWordWrap()
 					ed := material.Editor(th.Theme, &v.editor, "")
+					components.KeepFocusHome(gtx, &v.editor)
 					ed.Font = theme.CurrentEditorFont()
 					ed.TextSize = theme.CurrentEditorTextSize()
 					ed.LineHeight = theme.CurrentEditorLineHeight()

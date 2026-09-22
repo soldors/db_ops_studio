@@ -1033,6 +1033,7 @@ func (v *View) layoutEditorBox(gtx gio.Context, th *theme.Theme, editor *widget.
 		return gio.Inset{Top: unit.Dp(theme.Pad6), Right: unit.Dp(theme.Pad6), Bottom: unit.Dp(theme.Pad6), Left: unit.Dp(theme.Pad6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			editor.SingleLine = height <= 30
 			editor.ReadOnly = readonly
+			components.KeepFocusHome(gtx, editor)
 			if editor.SingleLine {
 				// 文字/占位符的垂直居中由 SingleLineEditor 内部按字形盒
 				// 度量完成（编辑器在固定高度内会被钳制，几何居中无效）。

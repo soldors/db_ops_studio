@@ -95,6 +95,7 @@ func probeLineMetric(gtx gio.Context, th *theme.Theme, f font.Font, size unit.Sp
 // 占位文本不使用 material 内置 hint（它不经过 VerticalOffset 变换，且基线
 // 固定在 ascent 处），改为空态时按提示串实测度量自绘，与正文同一居中公式。
 func SingleLineEditor(gtx gio.Context, th *theme.Theme, editor *widget.Editor, hint string) gio.Dimensions {
+	KeepFocusHome(gtx, editor)
 	editor.SingleLine = true
 	editor.HorizontalScroll = true
 	editor.Alignment = text.Start
