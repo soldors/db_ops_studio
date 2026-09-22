@@ -6,6 +6,7 @@ import (
 	"gioui.org/font"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 	gio "gioui.org/layout"
 	"gioui.org/unit"
 	"gioui.org/widget"
@@ -59,6 +60,9 @@ type Button struct {
 	Icon    string
 	Kind    ButtonKind
 	OnClick func()
+	// Disabled 让按钮保持原位但不接受点击，配色降到与 IconButton 停用档一致。
+	// 异步动作进行中要保留按钮本身：把它从布局里撤掉，用户会以为界面卡住了。
+	Disabled bool
 	// OnClickContext is useful for actions that need the current frame
 	// context, such as clipboard or invalidate commands. It takes precedence
 	// over OnClick when set.
@@ -73,7 +77,7 @@ func NewButton(label, icon string, kind ButtonKind) *Button {
 func (b *Button) Clicked() *widget.Clickable { return &b.click }
 
 func (b *Button) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	if b.click.Clicked(gtx) {
+	if !b.Disabled && b.click.Clicked(gtx) {
 		releaseClickFocus(gtx)
 		if b.OnClickContext != nil {
 			b.OnClickContext(gtx)
@@ -81,19 +85,25 @@ func (b *Button) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			b.OnClick()
 		}
 	}
+	if !b.Disabled {
+		pointer.CursorPointer.Add(gtx.Ops)
+	}
 	if b.Kind == ButtonText {
 		return b.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			// 文字按钮平时完全不铺底，鼠标经过必须浮出一档底色：它是这几类按钮里
 			// 唯一「看不出自己可点」的。实心档不补悬停底色——两套色板的 PrimarySolid
 			// 同为 #2563EB，没有更亮的一档可用，硬造一个色值会破坏 token 清单。
 			hoverBg := color.NRGBA{}
-			if b.click.Hovered() {
+			if b.click.Hovered() && !b.Disabled {
 				hoverBg = theme.ColorHoverControl
 			}
 			return RoundedBackground(gtx, hoverBg, gtx.Dp(theme.RadiusSm), func(gtx gio.Context) gio.Dimensions {
 				return gio.Inset{Left: unit.Dp(4), Right: unit.Dp(4), Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 					lbl := material.Body1(th.Theme, b.Label)
-					lbl.Color = theme.ColorPrimary
+					lbl.Color = theme.ColorOnSurfaceVariant
+					if !b.Disabled {
+						lbl.Color = theme.ColorPrimary
+					}
 					lbl.TextSize = theme.FontSmall
 					return lbl.Layout(gtx)
 				})
@@ -107,6 +117,9 @@ func (b *Button) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		fg := theme.ColorOnPrimary
 		if b.Kind == ButtonTonal {
 			fg = theme.ColorOnSurface
+		}
+		if b.Disabled {
+			fg = theme.ColorOutline
 		}
 
 		content := func(gtx gio.Context) gio.Dimensions {
@@ -130,10 +143,13 @@ func (b *Button) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			// 原型 .btn-tonal：bg-darkops-card + 1px border-darkops-border。
 			// 悬停换成列表行同一档 HoverControl，比容器色拉开得更多。
 			bg := theme.ColorSurfaceContainer
-			if b.click.Hovered() {
+			if !b.Disabled && b.click.Hovered() {
 				bg = theme.ColorHoverControl
 			}
 			return RoundedBordered(gtx, bg, theme.ColorOutlineVariant, radius, content)
+		}
+		if b.Disabled {
+			return RoundedBackground(gtx, theme.ColorSurfaceContainerLow, radius, content)
 		}
 		// 实心档必须用 PrimarySolid（#2563EB）才保证白字过 WCAG AA。
 		return RoundedBackground(gtx, theme.ColorPrimarySolid, radius, content)

@@ -25,9 +25,10 @@
 2. 原型中存在、当前代码里没有的功能（例如格式化的输出只读面板、SQL 执行计划图、锁等待热力时间线）**先搁置**，不在换肤阶段顺手造数据或造假接口。
 3. 旧版泛紫 / MD3 底色（`#141218`、`#D0BCFF`、`#4F378B`、`#f5f3f7` 等）在副本内已彻底肃清，不得回流。
 
-红线之外另有三处**经用户单独授权、按产品/内存需求新增**的例外，都不属于换肤，回并基线时须单独挑拣：
+红线之外另有四处**经用户单独授权、按产品/内存需求新增**的例外，都不属于换肤，回并基线时须单独挑拣：
 ① API 请求收藏的加密持久化（见 6.4）；② 内存削峰改造改到了结果集的持有形状与导出快照（见 3.17，
-`applyResult` 不再保留第二份单元格索引）；③ SQL 查询结果集的默认行数上限，改到了读取循环本身（见 3.19）。
+`applyResult` 不再保留第二份单元格索引）；③ SQL 查询结果集的默认行数上限，改到了读取循环本身（见 3.19）；
+④ 「执行存储过程」图形弹窗，新增了一条面向数据库的 SQL 执行路径并替换了右键菜单动作的语义（见 6.3.5）。
 除此之外，副本内没有别的改动触碰数据获取、解析或持久化。
 
 **两个可执行文件共用同一个数据目录** `%APPDATA%\DBOpsStudio2026\`（Profile、`app_config.enc`、`history.db`、`app_settings.json`）。因此：
@@ -269,6 +270,9 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
 ### 3.7 表格与行内热力条
 
 - 表格一律平面：`divide-y` 横向细线，**没有**卡片外框、**没有**竖线、**没有**斑马纹；表头 28dp + `ColorSurfaceContainerHigh` + `FontCaption` 大写标签。
+  表头那条底边横线走 `ColorBorderLight`（与网格外框同一档），行分隔线走五成强度的 `ColorOutlineVariant`（另一档）：
+  两条线同色时表头看着像又一行数据，网格与外框相接的那条边界也就分不出来。`cmd/themecheck` 的 `af-edge` 采样的是
+  这条横线的右端点，改它的 token 必须同步改断言里的色名。
 - 耗时类数值列一律走 `components.HeatCell`（`heat_cell.go`），不得只渲染裸数字；新模块的 IO/行数列按同一规范接入（当前覆盖范围见 10.2）：
   - 外观：`HeatBarWidth 112` × `HeatBarHeight 20`、圆角 `RadiusSm`、`ColorSurfaceContainer` 底 + 1px `ColorOutlineVariant` 描边，等宽数字（`tabular-nums`）压在填充之上，数值跳动时列宽与字符位不动。
   - 归一：`DurationHeat` 固定量程 1500ms 满格、最小可见柱 6%（对应原型 `Math.max(6, pct)`）、`>800ms` 切 `ColorWarningHeat`。**按结果集最大值归一会让流式刷新的柱长每帧跳动，因此禁止。**
@@ -330,6 +334,10 @@ Gio 在线性空间合成，`color.NRGBA{...,A:0x4D}` 这类半透明 token 的�
 的宽度：写成 `func(gtx) Dimensions { return Dimensions{} }` 会回报 0 宽，占位被分配的空间照样消失，后面的
 `Rigid` 子项贴回前一个子项后面——不报错、不改变整行尺寸，只有渲染出来才看得见。用 `gio.Spacer{}.Layout`
 （回报 `Constraints.Constrain`，即 Min=分配值）。同理，任何需要在 Flex 里撑开剩余空间的子项都要如实回报尺寸。
+**反向的坑是同一条规矩的另一半**：Flex 先把所有 `Rigid` 量完（每个只拿到「剩余空间」）才轮到 `Flexed`，
+所以拿一个「回报整宽的 `Rigid`」当右侧弹性占位，会让后面的按钮在 `Max.X = 0` 的约束里排版，再按它自己
+回报的自然宽度摆到容器外面——按钮不是靠左了，是**彻底画不出来**（裁剪在父级）。右对齐的弹簧只能是
+`gio.Flexed(1, …)`，见 `execProcSpring` 与 `TestExecProcedureEdgeControlsStayInsideCard`。
 
 同一区域上并存「点击」与「拖动」两种手势时，**不能靠 `pointer.PassOp` 让按下透传给下层的拖动带**：
 vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍在命中区内就发 `KindClick`，
@@ -485,6 +493,11 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
   把整列刷成 `HoverControl` 也能通过。
 - **失效验证**：把 `layoutOption` 的 `hovered` 常量改成 `false` 复算，浅/深两板正好 4 项 FAIL
   （`row-hover`、`row-follow`），证实这两条确实咬住了悬停链路而不是碰巧通过。
+- **闸门必须在色板基线上跑**：`applayout.NewShell()` 会构建设置视图，而它的 `NewView` 里就读持久化偏好并
+  `ApplyPreferences`，于是本机 `app_settings.json` 存的强调色会在第一帧渲染之前覆写整套包级色板。开发者选了
+  「紫」时，`sel-bar` 采到 `#A78BFA`、选中行采到 `#241A45`/`#EDE9FE`，三条断言在任何改动之前就是红的——
+  这不是配色不一致，是闸门把个人偏好当成了被测对象。`main()` 因此在 `NewShell()` 之后补一句
+  `theme.SetAccent(config.AccentBlue)`：像素仍对照色板基线，而基线不再取决于谁上次在设置里点过什么。
 
 ### 3.13 动作控件点击后的键盘焦点归还（focus home）
 
@@ -836,6 +849,8 @@ db_ops_studio_ui/
 │   │   ├── mssql_profiler/    # XEvents 配置、无锁 RingBuffer、死锁解析、视图
 │   │   ├── oracle_profiler/   # V$SESSION 轮询、阻塞树、10046/Kill、视图
 │   │   ├── sql_query/         # 独占连接执行器、Schema 树、查询视图
+│   │   │   ├── exec_procedure.go       # 存储过程形参目录、三方言脚本生成与执行、OUT 回读（不含 Gio）
+│   │   │   └── exec_procedure_view.go  # 执行存储过程弹窗排版（见 6.3.5）
 │   │   ├── api_client/        # REST 请求构建、变量、认证、httptrace、响应与会话历史
 │   │   ├── ssh_terminal/      # 字符网格缓冲区、SFTP 引擎、终端视图
 │   │   │   ├── sftp_engine.go
@@ -853,6 +868,7 @@ db_ops_studio_ui/
 ├── doc/
 │   ├── DEVELOPMENT.md         # 本文档
 │   ├── AGENT.md               # 开发规范
+│   ├── prototype_exec_procedure.html   # 「执行存储过程」弹窗视觉稿
 │   └── db_ops_studio_complete_suite.html  # 一比一复刻原型（视觉唯一来源）
 ├── build.ps1                  # Windows 构建脚本（x64 + x86）
 ├── build.sh                   # Linux 交叉编译脚本（x64 + x86）
@@ -890,6 +906,7 @@ db_ops_studio_ui/
 | Phase 6 | 动作控件点击后键盘焦点归还原持有者（focus home，见 3.13） | ✅ 已完成，业务逻辑零改动 |
 | Phase 6 | 自适应列宽内容指纹改逐字节混合（补等长替换漏测，见 3.7） | ✅ 已完成 |
 | Phase 6 | 查询结果集默认行数上限（设置中心「数据库与查询」，读取阶段熔断，见 3.19） | ✅ 已完成。**按用户当日要求新增的产品能力**，不在 1:1 原型里，且改动了结果集读取路径（不是纯换肤） |
+| Phase 6 | 「执行存储过程」图形弹窗（元数据形参表 + 三方言 OUT 回读 + 脚本预览，见 6.3.5） | ✅ 已完成。**按用户当日要求新增的产品能力**，不在 1:1 原型里，且新增了一条对数据库的 SQL 执行路径（不是纯换肤），回补基线需另行授权 |
 | Phase 6 | 原型独有功能（格式化输出面板、执行计划图、锁等待时间线） | ⏸ 按约定搁置，待产品确认 |
 | Phase 6 | Win7 SP1 裸机视觉验收与回并基线 | ⏳ 未开始 |
 
@@ -1086,6 +1103,49 @@ db_ops_studio_ui/
   闸门里这条不是靠眼看：`revealClose` 从浮层右边缘往左扫，命中点若不在右端 40px 内就直接失败。
 - 悬停档沿用 `IconButton` 的口径（`ColorPrimaryHighlight` 底 + `ColorPrimary` 墨 + 手型光标），
   与「所有可点条目划过都要有主题色背景」那条要求一致。
+
+### 6.3.5 「执行存储过程」图形弹窗
+
+2026-09-22 按用户要求实现（原话：「存储过程右键执行存储过程功能，增加图形化功能，现在只是一个代码，参考截图的界面」）。
+此前右键存储过程只往编辑器吐一句裸 `EXEC`/`CALL`/`BEGIN…END`，形参得肉眼对着目录抄，OUT 参数执行完更是无声无息。
+视觉稿见 `doc/prototype_exec_procedure.html`（先出原型再落地的既定流程）。
+
+- **形态选弹窗，不选页签**：执行存储过程是一次性动作（填值 → 跑 → 看结果），不是一份要留存、要改名、要参与
+  页签栏排序的文档。做成页签会把「跑一次」的成本抬到和「写一段 SQL」同级，而且参数表要占整块高度，
+  编辑器那套页签布局没有地方放它。需要留档的出口另有其人：「在查询页签中打开」把生成的脚本原样交给页签。
+  右键菜单这一层因此不再产出 SQL——`schemaMenuSQL("execute_procedure", …)` 现在返回空串，
+  `mysql_test.go` 里那条「菜单生成裸 CALL」的旧断言同步改成断言空串，防止两条入口并存。
+- **文件划分**：`exec_procedure.go` 是不含任何 Gio import 的那一半（脚本生成、执行、OUT 回读、目录查询），
+  `exec_procedure_view.go` 只管排版，`exec_procedure_test.go` 两组闸门。业务侧新增的唯一一条 SQL 执行路径
+  就在这两个文件里，既有查询/页签/结果集链路一行未改（见第〇节例外 ④）。
+- **脚本与执行语句同源**：预览框、复制、「在查询页签中打开」和真正发出去的那条语句都出自
+  `execProcedureCall.script()`／`oracleBlock()`，不是两份近似实现。预览看到什么就是跑什么，这一点靠代码结构
+  保证而不是靠人记得同步改两处。
+- **OUT 参数按方言各走各路**（三家没有共同子集，逐条实测/查文档确定，见各函数注释）：
+
+  | 方言 | 执行形态 | OUT 回读 |
+  |---|---|---|
+  | MSSQL | 单批处理：`DECLARE @p …; EXEC [dbo].[x] @p = @p OUTPUT; SELECT …` | 同一次调用的**最后一条**语句是 `SELECT N'名' AS [参数], CONVERT(nvarchar(max), @p) AS [值]`（多参数用 `UNION ALL` 串成一条）。`readProcedureBatch` 就是靠「它是批量里的最后一个结果集」把它从业务结果集中分出来的 |
+  | MySQL / MariaDB | `CALL db.p(7, @P_SP_OUT_1)` | go-sql-driver 不支持 OUT 参数，服务端却认会话变量：在**同一条 `*sql.Conn`** 上补发 `SELECT @P_SP_OUT_1 AS \`p_cnt\``，再由 `narrowMySQLOutParams` 把宽表收成与另两家同形的「参数 / 值」两列。`INOUT` 先 `SET @P_SP_OUT_n = <字面量>;`。第二次查询必须用同一条连接，换个连接会话变量就是 NULL |
+  | Oracle | 执行走绑定变量：`sql.Named(槽位, sql.Out{Dest: &x, In: dir==IN OUT})` + `BEGIN … END;` | 复制/页签里那份脚本用 `DECLARE` + 局部变量，**不回显 OUT 值**（PL/SQL 的 OUT 只能靠宿主变量带出来）。弹窗里想看 OUT 就走「执行」，别抄脚本 |
+- **值一律按类型落成字面量**（仓库里没有参数化 SQL 的构造惯例，脚本要能整段复制去 SSMS 跑）：空值恒为 `NULL`；
+  MSSQL 宽文本加 `N'…'`；Oracle `DATE` 用 `DATE 'YYYY-MM-DD'`／`TO_DATE(…)`，`BOOLEAN` 用 `TRUE`/`FALSE`
+  （写 `1` 会撞 PLS-00382），其余方言用 `1`/`0`；数字先 `strconv.ParseFloat` 校验再落。手工行的参数名与类型
+  分别过 `procParamNamePattern`/`procTypePattern`，否则「类型」这一栏就会变成注入向量。
+- **目录读不到就退化成手工填参**，并把数据库原话留在提示条里（`startExecProcParamLoad` 的失败分支）：
+  没权限、过程确实无参、目录视图名字对不上是三种不同的事，弹窗没有权利把它糊成一句「加载失败」。
+  元数据行只读（名称/类型/方向锁死，行内没有「×」），手工行三栏可编且带「×」——两种行共用一套列宽常量，
+  表头与数据行才对得齐。
+- **忙碌与取消**：`execProcBusy` 期间执行/取消/关闭/编辑全部收口，`execProcCancel` 挂在 `View.Shutdown` 上，
+  关窗口不会留下一个还在跑的 goroutine；超时统一 `execProcedureTimeout = 20s`。Esc 在执行中不关窗
+  （`closeExecProcedure` 自己判 `execProcBusy`），下拉展开时也不接 Esc，否则一次按键同时关掉菜单和弹窗。
+  结果集沿用设置里的行数上限（传的是 `v.queryRowLimit`），与 3.19 同一条熔断，不给弹窗开后门。
+- **与原型的唯一偏差**：参数行高取 `InputHeight` 28dp 而不是表格的 26dp——值那一列是输入框，
+  压到 26dp 会把文字顶到边框上（原型用 CSS 行高掩盖了这个差别）。
+- 闸门：`exec_procedure_test.go` 前半是逐字节脚本断言（三家方言各一份完整文本 + 按类型取字面量 + 校验首个
+  问题 + 对象名引号 + MySQL 宽表收形），后半是四张走真实 `input.Router` 的 UI 图（行内「×」只删自己那一行、
+  元数据行的「×」点不到、执行中 Esc 不关窗、卡片右缘控件不出框）。坐标全部由命中区扫出来（`revealKick`/
+  `revealFromRight`），没有写死像素。
 
 ### 6.4 API 调试器核心实现
 
@@ -1349,6 +1409,10 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 回报宽度拽回文字后面时（3.9 那条 Flex 不变量）这条会立刻失败。结果框收起/展开按钮改成图标后，
 `result_panel_test.go` 原先比 `Label` 的两条断言改成比 `Icon`（展开态 `chevron-down`、收起态
 `chevron-up`），命中扫描与条带下移/比例保持的断言一字未动。
+执行存储过程弹窗的闸门在 `sql_query/exec_procedure_test.go`：脚本层逐字节比对三家方言的完整输出（含 MSSQL 的
+OUT `SELECT` 必须排在批处理最后、MySQL 的会话变量别名与 `INOUT` 的 `SET` 前置、Oracle 的绑定槽位与方向），
+UI 层 4 条走真实 `input.Router` 的跨帧点击（行内「×」只删自己那一行、元数据行的「×」点不到、执行中 Esc 不关窗、
+卡片右缘控件不出框），可点坐标一律由命中区扫出。
 列表行三态的闸门分两层：`select_box_popup_test.go` 的 `TestOptionVisualRowsDistinguishable` 与
 `TestOptionVisualSelectedIsThemePrimary` 纯函数断言（三档两两 ≥16 通道、选中档必须取自主色且不得等于
 `SecondaryContainer`），`cmd/themecheck` 的 `dropdownLadderShots` 则合成真实指针事件，把展开后的下拉渲染成像素，
@@ -1365,8 +1429,10 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 31,235,584 字节 | `14A8C346BD1C7F4328CE14C7D4BE1C815E8FAB7802124282F172CD45E2FE5D6F` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,680,000 字节 | `8B4292CD8DA6667C9999952D60A20730A5BD0178D4884ECDAD208B051FCC3D0C` |
+| `bin/DbOpsStudio.exe` | x64 | 31,404,544 字节 | `BAB40CA4DB08523AE4BB96EBB5087C92A26FA85A7BA9EFB10D25D8F10B1D640E` |
+| `bin/DbOpsStudio-x86.exe` | x86 | 23,838,208 字节 | `5435748EBDD8D68105F9EA8E78BE3AAC4A99FCB0017FD13F6414445858AE2BF7` |
+
+> 2026-09-22 随「执行存储过程」图形弹窗一并重建（见 6.3.5 与第十一节同日行）。
 
 > 窗口标题末尾带构建标记（副本为 `20260903a-ui`，冻结基线为 `20260903a`），用于确认运行的是哪一份产物。
 > 哈希只用于辨认「同一次构建」：PE 头里有链接时间戳，源码不变重新构建哈希也会变，因此比对哈希前要先看字节数是否一致。
@@ -1382,6 +1448,10 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 - MSSQL XEvent 临时会话的真实创建 / 销毁。
 - Oracle V$SESSION 轮询与 10046 Trace 的真实数据库验证。
 - SQL 查询模块真实执行、Schema 树真实加载已实现；仍需在 MSSQL/Oracle/MySQL/MariaDB 真实库验证权限、超大结果集、中文对象名、特殊字符标识符和不同字符集。
+- 「执行存储过程」弹窗（6.3.5）的三方言 OUT 回读目前只有单测覆盖脚本与结果集分类，真实库仍需逐条确认：
+  MSSQL 依赖「OUT 的 `SELECT` 是批量里最后一条语句」这个前提，过程体内自带 `SELECT` 或触发器回显时排序要复验；
+  MySQL 走会话变量，必须确认两次查询落在同一条连接上（换连接读到的是 NULL）且 `IN OUT` 的 `SET` 前置生效；
+  Oracle 的绑定变量对 `REF CURSOR`、对象类型与超长 `VARCHAR2` 的组合未实测。
 - API 模块真实业务接口联调；核心 HTTP 请求链路已完成，仍需使用实际环境验证鉴权、代理、自签名证书和大响应接口。
 - SSH/SFTP 已完成引擎与仿真层并通过本地回显服务器端到端测试；待真实 Linux 主机联调（top/vim 全屏程序、CJK 输入、大文件传输）。
 - 设置中心 Profile 与各模块 `SelectBox` 已接入；仍需验证新增/删除/改名 Profile 后各模块在运行中的边界状态。
@@ -1528,6 +1598,13 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
   画像机制本身不用再造轮子：越线即落盘，日志里写明路径，`go tool pprof -top/-base/-peek` 足够定位到调用栈。
   削峰还剩两刀**未授权**：`applyResult` 的双写（3.17 实测 78MB）与流式导出（3.19 已说明它同时是导出口径的变更），
   以及一行 `debug.SetGCPercent`。
+- 「执行存储过程」图形弹窗（2026-09-22 新增，见 6.3.5）：① 三种方言各挑一个真带 OUT 参数的手工过程跑一遍，
+  看 OUT 表里的**值**是否回得来（MySQL 那条最可疑：会话变量必须在同一条连接上读，闸门只测了脚本与收形）；
+  ② 参数表 6 行以上时列表内滚动手感、行高 28dp 在 125%/150% DPI 下输入框是否仍可点可编辑（进程内闸门按 1px/dp 量）；
+  ③ 脚本预览框在长语句（十几个参数）下的换行与横向溢出；④ 「在查询页签中打开」后连接/数据库上下文是否跟着过去；
+  ⑤ 中文参数名、带 `%`/括号/空格的类型文本是否被校验拦在弹窗里而不是拼进脚本；⑥ 执行中点「取消」是否真的
+  立刻回到可编辑状态（`context.Cancel` 到驱动层的生效延迟只有实机量得出来）。
+  **Oracle 用户需知**：复制出去或在页签里跑的那份 `DECLARE … BEGIN … END;` 不回显 OUT 值，要看 OUT 只能点「执行」。
 
 ---
 
@@ -1653,6 +1730,9 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-22 | **【副本】** 按用户决定**整体撤掉结果集分页条**（机制、删除清单与代价全写在新增的 3.20）。起因是用户拿一张「网络结果 (第 1 页 · 1000 行) ＋ `« < [1] > 第 1-1000 行 · 每页 1000 行`」的截图要求「点下一页再查 1000 行，而不是现在这种查出 1000 行然后上一页下一页的翻看」——这句话点破了 3.19 之后真实存在的错位：网格里的分页条翻的是**已读回的那 1000 行**，长得像服务端翻页、做的是本地滚动。就问「用户 SQL 没写 ORDER BY 时怎么办」（服务端翻页的先决条件，见 3.19），答复是**「那就去掉上一页下一页的功能，就只使用系统设置中的行数限制」**，于是整条能力删除而不是留着误导人。删的是 `DataGrid.PageSize` 字段与 `page`/`pagePrev`/`pageNext`/`pagerReady` 状态、`SetPage`/`Page`/`PageCount`/`pageOffset`/`viewCount`/`layoutPager`/`pagerSummary`/`ensurePager` 九个方法、纵向 Flex 末尾那条带，以及 `sql_query` 的 `resultPageSize = 200` 与两处接线；**没有留「把 `PageSize` 设成 0 就关掉」的分支**，因为那是一条没人走也没人测的代码。`viewCount()` 的五个调用点直接换成 `len(g.Rows)`，`dataIndex(view)` 不再叠加页偏移、只剩排序置换。排序完整保留且契约一字未动（置换不改写 `Rows`、行点击回报原始下标、换结果 `SetSort(-1, true)`）：`datagrid_sort_test.go` 11→8 条（两条「排序 + 第 2 页」组合断言改成纯排序，新增越界行号返回 -1），`TestApplyResultResetsSortAndPage` 改名 `TestApplyResultResetsSort` 并补「30 行结果全部进网格」；`cmd/themecheck` 撤掉 `pager-line`/`pager-bg`/`pager-sum` 三条像素断言，**40 项→37 项**（第〇节回并验收口径同步改了）。与原型对账：`db_ops_studio_complete_suite.html` 里搜不到任何分页条/每页行数/跳页控件，撤掉之后结果区反而更贴 1:1，§10.2 那条「分页没给跳页输入框和每页行数选择器」的欠账描述随之作废。代价写在 §10.3 实机项里：「不限」档两万六千行是一条到底的长列表，只能滚不能跳。gofmt、全量 test、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建为 x64 `31,229,952` / x86 `23,674,880` 字节（见第九节）。基线同源（基线也有这批分页代码），**回补需另行授权** |
 | 09-22 | **【副本】** 按用户要求「收起展开改成按钮不要文字」，把结果框条带末端的 `resultCollapse` 从 `components.Button`（`ButtonTonal`，文字「收起」/「展开」）换成 `components.IconButton`：展开态 `chevron-down`、收起态 `chevron-up`，箭头指向结果框移动的方向，文字改由 `Hint` 悬停提示给出（机制与取舍写在 6.3.2 新增的那条）。方向选 `chevron-*` 而不是对象浏览器那对 `«`/`»`（`collapse`/`expand`）：纵向折叠的面板配横向箭头读不出方向，这条「同轴」规矩记进 3.11。`chevron-up` 字形仓库里没有——顺手把「`lucide_data.go` 的 `DO NOT EDIT MANUAL` 已名存实亡」查清了：`cmd/genicon` 是个空目录、没有任何生成器，而 `collapse`/`expand`/`window-*`/`copy` 连 `doc/index.html` 都没有，历次都是手抄（`IconCopy` 见 `8040e6a`、`IconCollapse` 见 `68a6a54`），于是按同一惯例补 `IconChevronUp`（`chevron-down` 沿 `y=12` 镜像，`y' = 24 - y`）。几何零改动：`IconButtonSize` 与 `ButtonHeight` 同为 28dp、条带仍 32dp。闸门侧 `result_panel_test.go` 两条比 `Label` 的断言改成比 `Icon`，命中扫描/条带下移/比例保持的断言一字未动。**一个已知的边角**：`IconButton` 的提示卡固定画在按钮下方，收起态条带紧贴 24dp 的全局状态栏，按 1px/dp 算余量只剩 3dp——没为它加「放不下就朝上画」的分支（那要改共享组件），改成实机项挂在 10.3。目测靠一次性 headless 夹具（`PEEK=1` 渲染四张 PNG 后删除，未入库）确认两条箭头都真画出来 |
 | 09-22 | **【副本】** 按用户要求「查看全部标签页功能，展开后，右侧增加关闭按钮」，给「显示所有标签」浮层每行右端加「×」（新增 6.3.4 记录全部要点）。三处不是想当然就能写对的地方：① **动作走 `askClosePage` 而不是 `closePage`**——前者才带「编辑器有内容先弹确认」+ `delete(v.pageChips, id)` + `syncPageSelection()`，直接关会悄悄丢掉用户写的 SQL 并留下脏 chip；② **父子命中区不互相屏蔽**：第一版按「子区更晚登记、吃掉按下」的直觉写，实测点「×」同时触发了整行的 `switchPage`（`activePage` 先被指到 2、`closePage` 再夹回 1，症状是「关一个标签，选中跳一格」）。翻 vendored 源码定性：`io/pointer/doc.go` 那句「events go to h2」讲的是**兄弟**，父子走 `io/input/pointer.go` 的 `hitTest`（沿命中树向上收，只要 `pass` 为真）+ `deliverEvent`（对整串 handler 逐个投递，只给最前的那个标 `pointer.Foremost`，而 `gesture.Click` 不看它），于是父子同帧都报 `Clicked()`；正确写法是在行那一层先判「×」再判行（`components.Chip` 靠 `OnClose` 后直接 `return` 达到同一互斥）。这条不变量记进 3.9；③ 行内用 `Flexed(1)` 把「×」顶到右端时，标题项必须如实回报整宽（`Constraints.Min.X = Max.X`），否则撞上 3.9 那条「Flex 按回报尺寸累加」——「×」会贴回文字后面，且**不报错、只有渲染出来才看得见**。浮层关掉一个后保持打开便于连续清理，两个例外当帧撤：弹了确认框（浮层是延迟绘制的真命中区，压在弹窗上会抢按下）、列表空了（否则 `tabOverflowOpen` 悬真，下次新建页签自己冒出来）。行末右内缩 4dp→6dp 让「×」离开卡片边框。新增闸门 2 条（`TestTabOverflowCloseRemovesThatTabOnly` 断 `activePage` 纹丝不动 + `pageChips` 不残留 + 浮层仍开；`TestTabOverflowCloseWithUnsavedSQLAsksConfirm` 断有内容先弹确认、页签不掉、浮层当帧撤），夹具 `revealClose` 从右边缘往左扫且**断命中点落在右端 40px 内**（②③两条缺陷都会让它失败）。gofmt、全量 test（13 包）、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建为 x64 `31,235,584` / x86 `23,680,000` 字节（见第九节）。基线同源，**回补需另行授权** |
+
+| 09-22 | **【副本】** 按用户要求「存储过程右键执行存储过程功能，增加图形化功能，现在只是一个代码……是弹窗方便还是单独一个标签页方便」实现「执行存储过程」图形弹窗（形态定为**弹窗**，理由与全部细节见新增的 6.3.5；视觉稿 `doc/prototype_exec_procedure.html` 先行）。新增 `internal/modules/sql_query/exec_procedure.go`（不含任何 Gio import：形参目录读取、三方言脚本生成、执行与 OUT 回读）+ `exec_procedure_view.go`（排版）。① **脚本与执行同源**：预览框、复制、「在查询页签中打开」和真正发出去的语句都出自 `execProcedureCall.script()`／`oracleBlock()`，不是两份近似实现。② **OUT 回读三家没有共同子集**：MSSQL 把 `SELECT … AS [参数], … AS [值]` 钉成批处理的最后一条语句，由 `readProcedureBatch` 按「最后一个结果集」分拣；MySQL 的 go-sql-driver 根本不支持 OUT，改走会话变量 `@P_SP_OUT_n` 并在**同一条 `*sql.Conn`** 上补发第二条 SELECT（换连接读到的是 NULL），再由 `narrowMySQLOutParams` 收成与前两家同形的两列；Oracle 执行用 `sql.Named(槽位, sql.Out{…})` 绑定变量，**复制出去的脚本不回显 OUT**（PL/SQL 的 OUT 只能靠宿主变量带出），这一条按原样写进注释与文档而不是假装做得到。③ 值全部按类型落成字面量（空=`NULL`、MSSQL 宽文本 `N'…'`、Oracle `DATE '…'`/`TO_DATE(…)`、`BOOLEAN` 用 `TRUE`/`FALSE` 而不是 `1`，否则 PLS-00382），手工行的参数名与类型分别过 `procParamNamePattern`/`procTypePattern`——不过这道门，「类型」那一栏就是注入向量。④ 目录读不到就退化成手工填参、并把数据库的原话留在提示条里；元数据行锁死、手工行可编且带「×」。⑤ 右键动作语义变更：`schemaMenuSQL("execute_procedure", …)` 改为返回空串（弹窗独占这条 SQL），`mysql_test.go` 里「菜单生成裸 CALL」的旧断言随之改写。⑥ 踩到 3.9 那条 Flex 规矩的**反向**分支（该段本次一并补齐）：卡片右缘三个控件原本用「回报整宽的 `Rigid`」当弹簧，结果按钮在 `Max.X=0` 的约束里排版、再按自然宽度被摆到容器外彻底画不出来；改 `gio.Flexed(1, execProcSpring)`，并由 `TestExecProcedureEdgeControlsStayInsideCard` 锁住。闸门 `exec_procedure_test.go`：三家方言各一份逐字节脚本断言 + 按类型字面量 + 校验首个问题 + 对象名引号 + MySQL 宽表收形，另加 4 条走真实 `input.Router` 的 UI 用例（行内「×」只删自己那一行、元数据行的「×」点不到、执行中 Esc 不关窗、右缘控件不出框），可点坐标全部由命中区扫出。gofmt、全量 test（13 包）、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建为 x64 `31,404,544` / x86 `23,838,208` 字节（见第九节）。**这是新增的一条对数据库的 SQL 执行路径，不属换肤；基线没有此功能，回补需另行授权** |
+| 09-22 | **【副本】** DataGrid 表头横线改用 `ColorBorderLight`（原 `ColorOutlineVariant`），改 `internal/ui/components/datagrid.go` 一行：表头那条是网格与外框相接的边界，与五成强度的行分隔线同色时表头看着像又一行数据（两档分工写进 3.7）。连带 `cmd/themecheck` 的 `af-edge`——它采的就是这条线的右端点，断言里的色名跟着换成 `gp.BorderLight`，几何含义一字未动。同批**查清 `themecheck` 三条长期误报的根因，产品配色代码零改动**：`sel-bar` 与深浅两板 `row-sel` 在本次动手之前就是红的（把 `datagrid.go` 临时还原回 HEAD 复跑做了对照定性），症状是采到 `#A78BFA`/`#241A45`/`#EDE9FE`——这三个值正是强调色 **purple** 的 dark / darkContainer / lightContainer 三档，不是色板漂移也不是选中色不跟主题：`applayout.NewShell()` 会构建设置视图，其 `NewView` 里就按 `%APPDATA%\DBOpsStudio2026\app_settings.json` 的持久化偏好调 `ApplyPreferences`，本机「设置 → 强调色」选中的紫于是把整套断言染了色。修法是在 `NewShell()` 之后补 `theme.SetAccent(config.AccentBlue)` 把闸门钉回色板基线（机制与理由写进 3.12），闸门从此与个人偏好解耦；用户选紫时界面本就该是紫，这与「选中色要和主题色一致」那条要求并不冲突。gofmt、全量 test、vet(amd64+386) 全绿，`themecheck` 由 3 红转 37 项全绿 |
 
 ---
 

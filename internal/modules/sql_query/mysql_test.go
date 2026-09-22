@@ -59,8 +59,9 @@ func TestMySQLSchemaActions(t *testing.T) {
 	}
 	procedure := &SchemaNode{Name: "refresh_orders", Kind: SchemaProcedure, Database: "sales"}
 	procedureName := quoteMySQLIdentifier("sales") + "." + quoteMySQLIdentifier("refresh_orders")
-	if got := v.schemaMenuSQL("execute_procedure", procedure, procedureName, p); got != "CALL "+procedureName+";" {
-		t.Fatalf("procedure SQL = %q", got)
+	// 执行存储过程不再吐一句裸 CALL：右键动作改开图形弹窗，菜单这一层没有 SQL 生成。
+	if got := v.schemaMenuSQL("execute_procedure", procedure, procedureName, p); got != "" {
+		t.Fatalf("procedure SQL = %q, want empty (dialog owns it)", got)
 	}
 	function := &SchemaNode{Name: "order_total", Kind: SchemaFunction, Database: "sales"}
 	functionName := quoteMySQLIdentifier("sales") + "." + quoteMySQLIdentifier("order_total")

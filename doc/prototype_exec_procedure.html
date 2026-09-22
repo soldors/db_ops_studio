@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>原型 · 执行存储过程图形化弹窗</title>
+<style>
+  /* ============================================================
+     Token 基底：色值 1:1 取自 internal/ui/theme/palette.go，
+     尺寸/字号取自 internal/ui/theme/size.go（1dp = 1px @100%）。
+     与 doc/db_ops_studio_complete_suite.html 的 Tailwind 色阶若有
+     出入，以本文件（即 token 清单）为准 —— 见 DEVELOPMENT.md 3.3。
+     ============================================================ */
+  html[data-theme="dark"] {
+    --surface:#08090D; --c-low:#0B0C12; --c-mid:#12141C; --c-high:#181B26; --c-highest:#1F2430;
+    --primary:#3B82F6; --primary-solid:#2563EB; --on-primary:#FFFFFF;
+    --primary-border:rgba(59,130,246,.30);
+    --primary-container:#1E3A5F; --on-primary-container:#60A5FA;
+    --secondary-container:#202636; --on-secondary-container:#94A3B8;
+    --outline:#475569; --outline-variant:#202636; --border-light:#2A3247;
+    --on-surface:#F1F5F9; --on-surface-variant:#94A3B8;
+    --success:#10B981; --success-c:#0F2E23; --on-success-c:#6EE7B7;
+    --warning:#F59E0B; --warning-c:#33240A; --on-warning-c:#FCD34D;
+    --error:#EF4444; --error-c:#3B1114; --on-error-c:#F49696;
+    --info:#38BDF8; --info-c:#12303F; --on-info-c:#7DD3FC;
+    --scrim:rgba(0,0,0,.80);
+    --hl:rgba(59,130,246,.16); --subtle:rgba(59,130,246,.10); --selected:rgba(59,130,246,.24);
+    --hover:#1A202E; --editor:#08090D; --sel-text:rgba(37,99,235,.60);
+    --shadow:0 24px 60px rgba(0,0,0,.62);
+  }
+  html[data-theme="light"] {
+    --surface:#F8FAFC; --c-low:#FFFFFF; --c-mid:#F1F5F9; --c-high:#E8EDF3; --c-highest:#DFE7EF;
+    --primary:#2563EB; --primary-solid:#2563EB; --on-primary:#FFFFFF;
+    --primary-border:rgba(37,99,235,.30);
+    --primary-container:#BFDBFE; --on-primary-container:#1E40AF;
+    --secondary-container:#E2E8F0; --on-secondary-container:#334155;
+    --outline:#94A3B8; --outline-variant:#E2E8F0; --border-light:#CBD5E1;
+    --on-surface:#0F172A; --on-surface-variant:#475569;
+    --success:#059669; --success-c:#DCFCE7; --on-success-c:#065F46;
+    --warning:#B45309; --warning-c:#FEF3C7; --on-warning-c:#92400E;
+    --error:#DC2626; --error-c:#FEE2E2; --on-error-c:#991B1B;
+    --info:#0284C7; --info-c:#E0F2FE; --on-info-c:#075985;
+    --scrim:rgba(15,23,42,.40);
+    --hl:rgba(37,99,235,.12); --subtle:rgba(37,99,235,.08); --selected:rgba(37,99,235,.20);
+    --hover:#E2E8F0; --editor:#FFFFFF; --sel-text:rgba(37,99,235,.35);
+    --shadow:0 24px 60px rgba(15,23,42,.24);
+  }
+
+  * { box-sizing:border-box; }
+  html,body { margin:0; padding:0; }
+  body {
+    background:var(--surface); color:var(--on-surface);
+    font-family:"Segoe UI","Microsoft YaHei UI",-apple-system,BlinkMacSystemFont,Roboto,sans-serif;
+    font-size:12px; line-height:1.45; -webkit-font-smoothing:antialiased;
+  }
+  .mono { font-family:"Cascadia Mono","JetBrains Mono",Consolas,"Sarasa Mono SC",monospace; }
+  .num { font-variant-numeric:tabular-nums; font-feature-settings:"tnum"; }
+
+  /* SVG 基座：缺了它浏览器按 300x150 渲染，图标会炸出容器 */
+  .l-icon {
+    width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.6;
+    stroke-linecap:round; stroke-linejoin:round; display:inline-block;
+    vertical-align:middle; flex-shrink:0;
+  }
+  .l-icon.s13 { width:13px; height:13px; }
+  .l-icon.s11 { width:11px; height:11px; }
+  .l-icon.s18 { width:18px; height:18px; }
+
+  ::-webkit-scrollbar { width:6px; height:6px; }
+  ::-webkit-scrollbar-track { background:transparent; }
+  ::-webkit-scrollbar-thumb { background:var(--border-light); border-radius:3px; }
+
+  /* ---------- 原型工具条（不属于产品界面） ---------- */
+  .proto-bar {
+    position:sticky; top:0; z-index:60; display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+    padding:8px 14px; background:var(--c-highest); border-bottom:1px solid var(--outline-variant);
+    font-size:11px; color:var(--on-surface-variant);
+  }
+  .proto-bar b { color:var(--on-surface); font-weight:600; }
+  .proto-bar .seg { display:flex; gap:2px; padding:2px; background:var(--surface); border:1px solid var(--outline-variant); border-radius:6px; }
+  .proto-bar .seg button {
+    height:22px; padding:0 9px; border:0; border-radius:4px; background:transparent; cursor:pointer;
+    color:var(--on-surface-variant); font-size:11px; font-family:inherit;
+  }
+  .proto-bar .seg button:hover { background:var(--hover); color:var(--on-surface); }
+  .proto-bar .seg button[aria-pressed="true"] { background:var(--primary-solid); color:var(--on-primary); }
+
+  .stage { display:flex; align-items:flex-start; gap:18px; padding:18px; }
+
+  /* ---------- 主窗口 mock（弹窗的背景） ---------- */
+  .win {
+    position:relative; width:1280px; height:860px; flex-shrink:0; overflow:hidden;
+    display:flex; flex-direction:column; background:var(--surface);
+    border:1px solid var(--outline-variant); border-radius:8px; box-shadow:var(--shadow);
+  }
+  .w-title { height:40px; flex-shrink:0; display:flex; align-items:center; gap:10px; padding:0 10px 0 12px;
+    background:var(--c-low); border-bottom:1px solid var(--outline-variant); }
+  .w-title .logo { width:20px; height:20px; border-radius:5px; background:var(--primary-solid); color:var(--on-primary);
+    display:flex; align-items:center; justify-content:center; }
+  .w-title .name { font-weight:600; font-size:12px; }
+  .w-title .sub { color:var(--on-surface-variant); font-size:11px; }
+  .w-title .sp { flex:1; }
+  .w-title .winbtn { width:34px; height:26px; display:flex; align-items:center; justify-content:center;
+    color:var(--on-surface-variant); border-radius:4px; }
+  .w-body { flex:1; display:flex; min-height:0; }
+  .nav { width:52px; flex-shrink:0; background:var(--c-low); border-right:1px solid var(--outline-variant);
+    display:flex; flex-direction:column; align-items:center; gap:6px; padding:8px 0; }
+  .nav .nitem { width:40px; height:40px; border-radius:6px; display:flex; align-items:center; justify-content:center;
+    color:var(--on-surface-variant); }
+  .nav .nitem.on { background:var(--hl); color:var(--on-primary-container); box-shadow:inset 3px 0 0 var(--primary); }
+  .pane { width:266px; flex-shrink:0; border-right:1px solid var(--outline-variant); background:var(--c-mid);
+    display:flex; flex-direction:column; min-height:0; }
+  .pane-h { height:36px; flex-shrink:0; display:flex; align-items:center; gap:8px; padding:0 10px;
+    border-bottom:1px solid var(--outline-variant); font-size:11.5px; color:var(--on-surface); }
+  .pane-h .sp { flex:1; }
+  .pane-h .ic { width:22px; height:22px; display:flex; align-items:center; justify-content:center; color:var(--on-surface-variant); border-radius:4px; }
+  .tree { flex:1; overflow:hidden; padding:4px 0; font-size:11.5px; }
+  .trow { height:24px; display:flex; align-items:center; gap:5px; padding:0 8px; color:var(--on-surface-variant); white-space:nowrap; }
+  .trow .tw { width:12px; display:flex; justify-content:center; }
+  .trow.on { background:var(--hl); color:var(--on-primary-container); }
+  .trow.hov { background:var(--hover); color:var(--on-surface); }
+  .main { flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; }
+  .tabbar { height:36px; flex-shrink:0; display:flex; align-items:stretch; background:var(--c-low);
+    border-bottom:1px solid var(--outline-variant); }
+  .tab { display:flex; align-items:center; gap:6px; padding:0 10px; font-size:11.5px; color:var(--on-surface-variant);
+    border-right:1px solid var(--outline-variant); }
+  .tab.on { background:var(--surface); color:var(--on-surface); box-shadow:inset 0 -2px 0 var(--primary); }
+  .tab .x { width:14px; height:14px; display:flex; align-items:center; justify-content:center; border-radius:3px; }
+  .tab .x:hover { background:var(--hover); color:var(--on-surface); }
+  .execbar { height:40px; flex-shrink:0; display:flex; align-items:center; gap:8px; padding:0 10px;
+    background:var(--c-mid); border-bottom:1px solid var(--outline-variant); }
+  .editor { flex:1; min-height:0; background:var(--editor); padding:8px 12px; font-size:11.5px; line-height:1.6;
+    color:var(--on-surface-variant); white-space:pre; overflow:hidden; }
+  .editor .kw { color:var(--on-primary-container); }
+  .band { height:32px; flex-shrink:0; display:flex; align-items:center; gap:8px; padding:0 10px;
+    background:var(--c-mid); border-top:1px solid var(--outline-variant); font-size:11px; color:var(--on-surface-variant); }
+  .w-status { height:24px; flex-shrink:0; display:flex; align-items:center; gap:12px; padding:0 10px;
+    background:var(--c-low); border-top:1px solid var(--outline-variant); font-size:10px; color:var(--on-surface-variant); }
+  .dot { width:7px; height:7px; border-radius:50%; background:var(--success); }
+
+  /* ---------- 遮罩 + 弹窗 ---------- */
+  .scrim { position:absolute; inset:0; background:var(--scrim); z-index:20; }
+  .dlg {
+    position:absolute; z-index:21; left:50%; top:50%; transform:translate(-50%,-50%);
+    width:920px; max-width:calc(100% - 40px); height:752px; max-height:calc(100% - 40px);
+    display:flex; flex-direction:column; overflow:hidden;
+    background:var(--c-high); border:1px solid var(--outline-variant); border-radius:8px; box-shadow:var(--shadow);
+  }
+  .dlg-h { height:40px; flex-shrink:0; display:flex; align-items:center; gap:8px; padding:0 6px 0 12px;
+    border-bottom:1px solid var(--outline-variant); background:var(--c-highest); }
+  .dlg-h .t { font-size:13px; font-weight:600; color:var(--on-surface); }
+  .dlg-h .sp { flex:1; }
+  .dlg-b { flex:1; min-height:0; display:flex; flex-direction:column; padding:10px 14px 0; gap:6px; }
+  .dlg-f { height:44px; flex-shrink:0; display:flex; align-items:center; gap:10px; padding:0 14px;
+    border-top:1px solid var(--outline-variant); background:var(--c-mid); }
+
+  /* ---------- 通用控件 ---------- */
+  .lbl { font-size:10.5px; color:var(--on-surface-variant); letter-spacing:.02em; }
+  .row { display:flex; align-items:center; gap:8px; }
+  .sec-h { display:flex; align-items:center; gap:8px; }
+  .sec-h .t { font-size:10.5px; color:var(--on-surface-variant); }
+  .sec-h .t b { color:var(--on-surface); font-weight:600; font-size:11.5px; }
+  .sec-h .sp { flex:1; }
+
+  .btn { height:28px; display:inline-flex; align-items:center; gap:6px; padding:0 11px; border-radius:6px;
+    border:1px solid var(--outline-variant); background:var(--c-mid); color:var(--on-surface);
+    font-size:11px; font-family:inherit; cursor:pointer; white-space:nowrap; }
+  .btn:hover { background:var(--hover); border-color:var(--border-light); }
+  .btn.primary { background:var(--primary-solid); border-color:var(--primary-solid); color:var(--on-primary); font-weight:600; }
+  .btn.primary:hover { background:var(--primary); border-color:var(--primary); }
+  .btn.tonal { background:var(--primary-container); border-color:transparent; color:var(--on-primary-container); }
+  .btn.tonal:hover { background:var(--primary-container); filter:brightness(1.12); }
+  .btn.ghost { background:transparent; border-color:transparent; color:var(--on-surface-variant); }
+  .btn.ghost:hover { background:var(--hover); color:var(--on-surface); }
+  .btn.mini { height:22px; padding:0 8px; font-size:10.5px; border-radius:4px; }
+  .btn[disabled] { opacity:.45; cursor:not-allowed; }
+  .btn.danger-o { border-color:var(--error); color:var(--on-error-c); background:transparent; }
+
+  .ib { width:28px; height:28px; display:inline-flex; align-items:center; justify-content:center; border-radius:6px;
+    border:1px solid transparent; background:transparent; color:var(--on-surface-variant); cursor:pointer; }
+  .ib:hover { background:var(--hl); color:var(--primary); }
+
+  .inp { height:28px; display:inline-flex; align-items:center; padding:0 9px; border-radius:6px;
+    border:1px solid var(--border-light); background:var(--surface); color:var(--on-surface); font-size:11.5px; }
+  .inp.ro { background:var(--c-mid); color:var(--on-surface-variant); border-color:var(--outline-variant); }
+  .inp.focus { border-color:var(--primary); box-shadow:0 0 0 2px var(--primary-border); }
+  .inp.err { border-color:var(--error); box-shadow:0 0 0 2px rgba(239,68,68,.22); }
+  .caret { display:inline-block; width:1px; height:14px; background:var(--primary); margin-left:1px; animation:blink 1.1s steps(1) infinite; }
+  @keyframes blink { 0%,49%{opacity:1} 50%,100%{opacity:0} }
+
+  /* ---------- 参数网格 ---------- */
+  .grid { border:1px solid var(--outline-variant); border-radius:6px; overflow:hidden; background:var(--surface);
+    display:flex; flex-direction:column; }
+  .g-scroll { flex:1; min-height:0; overflow:auto; }
+  /* 参数区默认 210dp（表头 28 + 7 行 × 26）；出现校验/截断横幅时可压缩到 84dp 内部滚动，
+     但结果区必须保住 120dp 以上 —— 它是这个弹窗存在的理由。 */
+  #param-grid { flex:0 1 auto; max-height:210px; min-height:84px; }
+  table.g { width:100%; border-collapse:separate; border-spacing:0; }
+  table.g th { height:28px; padding:0 10px; text-align:left; font-size:10.5px; font-weight:600; letter-spacing:.04em;
+    color:var(--on-surface-variant); background:var(--c-high); border-bottom:1px solid var(--outline-variant); white-space:nowrap; }
+  table.g td { height:26px; padding:0 10px; font-size:11.5px; color:var(--on-surface);
+    border-bottom:1px solid var(--outline-variant); white-space:nowrap; }
+  table.g tr:last-child td { border-bottom:0; }
+  table.g tr.hov td { background:var(--hover); }
+  table.g tr.sel td { background:var(--hl); }
+  table.g tr.sel td:first-child { box-shadow:inset 3px 0 0 var(--primary); }
+  td.cell-edit { padding:0; }
+  td.cell-edit .cell { display:flex; align-items:center; height:26px; padding:0 9px; border:1px solid transparent; }
+  td.cell-edit .cell.hov { border-color:var(--border-light); border-radius:4px; background:var(--c-mid); }
+  td.cell-edit .cell.focus { border-color:var(--primary); border-radius:4px; background:var(--surface); box-shadow:0 0 0 2px var(--primary-border); }
+  td.cell-edit .cell.err { border-color:var(--error); border-radius:4px; background:var(--error-c); color:var(--on-error-c); }
+  /* ColorOutline(#475569) 在 11px 文本上只有 2.5:1，达不到 AA；
+     弱化文字一律用 ColorOnSurfaceVariant，Outline 只留给装饰性描边/图标。 */
+  .null { color:var(--on-surface-variant); font-style:italic; }
+  .tag { display:inline-flex; align-items:center; height:16px; padding:0 5px; border-radius:4px; font-size:9.5px;
+    background:var(--secondary-container); color:var(--on-secondary-container); }
+  .tag.out { background:var(--info-c); color:var(--on-info-c); }
+  .tag.req { background:var(--warning-c); color:var(--on-warning-c); }
+  .cb { width:13px; height:13px; border-radius:3px; border:1px solid var(--border-light); display:inline-flex;
+    align-items:center; justify-content:center; background:var(--surface); color:var(--on-primary); }
+  .cb.on { background:var(--primary-solid); border-color:var(--primary-solid); }
+  .rowx { width:18px; height:18px; display:inline-flex; align-items:center; justify-content:center; border-radius:4px;
+    color:var(--on-surface-variant); }
+  .rowx:hover { background:var(--hl); color:var(--primary); }
+  .empty-box { flex:1; display:flex; align-items:center; justify-content:center; gap:8px; padding:14px 12px;
+    font-size:11.5px; color:var(--on-surface-variant); text-align:center; }
+
+  /* ---------- 分隔条 ---------- */
+  .splitter { height:8px; flex-shrink:0; display:flex; align-items:center; justify-content:center; gap:3px;
+    cursor:row-resize; border-radius:4px; }
+  .splitter:hover { background:var(--hl); }
+  .splitter i { width:3px; height:3px; border-radius:50%; background:var(--border-light); }
+
+  /* ---------- 结果区 ---------- */
+  .res { flex:1; min-height:0; display:flex; flex-direction:column; gap:6px; }
+  .res .grid { flex:1 1 auto; min-height:120px; }
+  .res .g-scroll { flex:1; min-height:0; }
+  td.r { text-align:right; }
+  th.r { text-align:right; }
+  .cell-sel { background:var(--selected) !important; box-shadow:inset 0 0 0 1px var(--primary); border-radius:2px; }
+  .bar { height:4px; border-radius:2px; background:var(--primary); opacity:.75; }
+  .bar.warnc { background:var(--warning); }
+
+  /* ---------- 消息区 ---------- */
+  .msg { flex-shrink:0; height:70px; overflow:auto; border:1px solid var(--outline-variant); border-radius:6px;
+    background:var(--editor); padding:7px 10px; font-size:11px; line-height:1.7; color:var(--on-surface);
+    white-space:pre-wrap; }
+  .msg .e { color:var(--on-error-c); }
+  .msg .ok { color:var(--success); }
+  .msg .dim { color:var(--on-surface-variant); }
+  .msg .kw { color:var(--on-surface); }
+
+  .script { display:flex; align-items:center; gap:8px; flex-shrink:0; }
+  .script code { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+    font-family:"Cascadia Mono",Consolas,monospace; font-size:10.5px; color:var(--on-surface-variant);
+    background:var(--surface); border:1px solid var(--outline-variant); border-radius:4px; padding:3px 8px; }
+
+  .banner { display:flex; align-items:flex-start; gap:8px; padding:6px 10px; border-radius:6px; font-size:11px; flex-shrink:0; }
+  .banner.err { background:var(--error-c); color:var(--on-error-c); border:1px solid rgba(239,68,68,.35); }
+  .banner.warn { background:var(--warning-c); color:var(--on-warning-c); border:1px solid rgba(245,158,11,.35); }
+  .banner.info { background:var(--info-c); color:var(--on-info-c); border:1px solid rgba(56,189,248,.30); }
+
+  .progress { height:3px; border-radius:2px; background:var(--secondary-container); overflow:hidden; }
+  .progress i { display:block; height:100%; width:34%; border-radius:2px; background:var(--primary);
+    animation:slide 1.15s ease-in-out infinite; }
+  @keyframes slide { 0%{transform:translateX(-100%)} 100%{transform:translateX(320%)} }
+  .pulse { animation:pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.45} }
+
+  .hidden { display:none !important; }
+
+  /* ---------- 右侧标注 ---------- */
+  .notes { width:430px; flex-shrink:0; display:flex; flex-direction:column; gap:12px; }
+  .card { border:1px solid var(--outline-variant); border-radius:8px; background:var(--c-mid); overflow:hidden; }
+  .card > h4 { margin:0; padding:9px 12px; font-size:11.5px; font-weight:600; color:var(--on-surface);
+    background:var(--c-high); border-bottom:1px solid var(--outline-variant); }
+  .card .bd { padding:10px 12px; font-size:11px; line-height:1.75; color:var(--on-surface-variant); }
+  .card .bd b { color:var(--on-surface); font-weight:600; }
+  .card .bd code { font-family:"Cascadia Mono",Consolas,monospace; font-size:10.5px; color:var(--on-primary-container);
+    background:var(--surface); padding:1px 4px; border-radius:3px; }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:2px 10px; }
+  .kv span:nth-child(odd) { color:var(--on-surface-variant); }
+  .kv span:nth-child(even) { color:var(--on-surface); font-family:"Cascadia Mono",Consolas,monospace; font-size:10.5px; }
+  .card .bd ul { margin:0; padding-left:16px; }
+  .card .bd li { margin:3px 0; }
+  .q { color:var(--warning); }
+</style>
+</head>
+<body>
+
+<!-- Lucide 图标：path 逐条取自 internal/ui/icons/lucide_data.go，与程序实际渲染一致 -->
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M 6 3 L 20 12 L 6 21 L 6 3 Z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><path d="M 6 6 L 18 6 L 18 18 L 6 18 Z"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M 18 6 L 6 18"/><path d="M 6 6 L 18 18"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M 5 12 L 19 12"/><path d="M 12 5 L 12 19"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M 3 12 C 3 7.03 7.03 3 12 3 C 14.52 3.01 16.93 3.99 18.74 5.74 L 21 8"/><path d="M 21 3 L 21 8 L 16 8"/><path d="M 21 12 C 21 16.97 16.97 21 12 21 C 9.48 20.99 7.07 20.01 5.26 18.26 L 3 16"/><path d="M 8 16 L 3 16 L 3 21"/></symbol>
+  <symbol id="i-export" viewBox="0 0 24 24"><path d="M 21 15 L 21 19 C 21 20.1 20.1 21 19 21 L 5 21 C 3.9 21 3 20.1 3 19 L 3 15"/><path d="M 7 10 L 12 15 L 17 10"/><path d="M 12 15 L 12 3"/></symbol>
+  <symbol id="i-database" viewBox="0 0 24 24"><path d="M 21 5 C 21 6.66 16.97 8 12 8 C 7.03 8 3 6.66 3 5 C 3 3.34 7.03 2 12 2 C 16.97 2 21 3.34 21 5 Z"/><path d="M 3 5 L 3 19 C 3 20.66 7 22 12 22 C 17 22 21 20.66 21 19 L 21 5"/><path d="M 3 12 C 3 13.66 7 15 12 15 C 17 15 21 13.66 21 12"/></symbol>
+  <symbol id="i-table" viewBox="0 0 24 24"><path d="M 3 3 L 21 3 L 21 21 L 3 21 Z"/><path d="M 3 9 L 21 9"/><path d="M 3 15 L 21 15"/><path d="M 9 9 L 9 21"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M 16 18 L 22 12 L 16 6"/><path d="M 8 6 L 2 12 L 8 18"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M 6 9 L 12 15 L 18 9"/></symbol>
+  <symbol id="i-chevron-up" viewBox="0 0 24 24"><path d="M 6 15 L 12 9 L 18 15"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M 9 6 L 15 12 L 9 18"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M 15 2 L 6 2 C 4.89 2 4 2.89 4 4 L 4 20 C 4 21.1 4.89 22 6 22 L 18 22 C 19.1 22 20 21.1 20 20 L 20 7 Z"/></symbol>
+  <symbol id="i-nav-query" viewBox="0 0 24 24"><path d="M 4 4 L 20 4 L 20 20 L 4 20 Z"/><path d="M 8 9 L 16 9"/><path d="M 8 13 L 13 13"/></symbol>
+  <symbol id="i-nav-trace" viewBox="0 0 24 24"><path d="M 3 12 L 7 12 L 10 5 L 14 19 L 17 12 L 21 12"/></symbol>
+  <symbol id="i-nav-api" viewBox="0 0 24 24"><path d="M 4 4 L 20 4 L 20 20 L 4 20 Z"/><path d="M 4 9 L 20 9"/></symbol>
+  <symbol id="i-nav-ssh" viewBox="0 0 24 24"><path d="M 3 4 L 21 4 L 21 20 L 3 20 Z"/><path d="M 7 10 L 10 13 L 7 16"/><path d="M 12 16 L 17 16"/></symbol>
+  <symbol id="i-nav-settings" viewBox="0 0 24 24"><path d="M 12 8 C 14.21 8 16 9.79 16 12 C 16 14.21 14.21 16 12 16 C 9.79 16 8 14.21 8 12"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M 21 12.79 C 20.2 13.12 19.32 13.3 18.4 13.3 C 14.76 13.3 11.8 10.34 11.8 6.7 C 11.8 5.78 11.98 4.9 12.31 4.11 C 9.61 4.96 7.7 7.51 7.7 10.5 C 7.7 14.14 10.66 17.1 14.3 17.1 C 17.29 17.1 19.84 15.19 20.69 12.49"/></symbol>
+  <symbol id="i-window-min" viewBox="0 0 24 24"><path d="M 5 12 L 19 12"/></symbol>
+  <symbol id="i-window-max" viewBox="0 0 24 24"><path d="M 5 5 L 19 5 L 19 19 L 5 19 Z"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M 19 21 L 5 21 C 3.9 21 3 20.1 3 19 L 3 5 C 3 3.89 3.89 3 5 3 L 16 3 L 21 8 L 21 19 C 21 20.1 20.1 21 19 21 Z"/><path d="M 17 21 L 17 13 L 7 13 L 7 21"/><path d="M 7 3 L 7 8 L 15 8"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><path d="M 10 8 L 20 8 C 21.1 8 22 8.9 22 10 L 22 18 C 22 19.1 21.1 20 20 20 L 10 20 C 8.9 20 8 19.1 8 18 L 8 10 C 8 8.9 8.9 8 10 8 Z"/><path d="M 4 16 C 2.9 16 2 15.1 2 14 L 2 4 C 2 2.9 2.9 2 4 2 L 14 2 C 15.1 2 16 2.9 16 4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M 20 6 L 9 17 L 4 12"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><path d="M 13 2 L 3 14 L 12 14 L 11 22 L 21 10 L 12 10 L 13 2 Z"/></symbol>
+</svg>
+
+<div class="proto-bar">
+  <b>原型 · 执行存储过程图形化</b>
+  <span>形态：<b>模态弹窗</b>（非标签页）</span>
+  <span class="seg" id="seg-theme">
+    <button data-v="dark" aria-pressed="true">深色 Dark Ops</button>
+    <button data-v="light" aria-pressed="false">浅色 Slate Pro</button>
+  </span>
+  <span class="seg" id="seg-state">
+    <button data-v="empty" aria-pressed="false">① 未读取参数</button>
+    <button data-v="ready" aria-pressed="true">② 已读取待执行</button>
+    <button data-v="running" aria-pressed="false">③ 执行中</button>
+    <button data-v="done" aria-pressed="false">④ 已出结果</button>
+    <button data-v="error" aria-pressed="false">⑤ 执行报错</button>
+  </span>
+  <span>提示：网格里的行/单元格可悬停查看 hover 档</span>
+</div>
+
+<div class="stage">
+  <!-- ================= 主窗口 + 遮罩 + 弹窗 ================= -->
+  <div class="win">
+    <div class="w-title">
+      <div class="logo"><svg class="l-icon s13"><use href="#i-database"/></svg></div>
+      <span class="name">DB Ops Studio</span>
+      <span class="sub">/ SQL 查询与分析器</span>
+      <span class="sp"></span>
+      <span class="winbtn"><svg class="l-icon s13"><use href="#i-moon"/></svg></span>
+      <span class="winbtn"><svg class="l-icon s13"><use href="#i-nav-settings"/></svg></span>
+      <span class="winbtn"><svg class="l-icon s13"><use href="#i-window-min"/></svg></span>
+      <span class="winbtn"><svg class="l-icon s13"><use href="#i-window-max"/></svg></span>
+      <span class="winbtn"><svg class="l-icon s13"><use href="#i-x"/></svg></span>
+    </div>
+
+    <div class="w-body">
+      <div class="nav">
+        <div class="nitem on"><svg class="l-icon"><use href="#i-database"/></svg></div>
+        <div class="nitem"><svg class="l-icon"><use href="#i-nav-trace"/></svg></div>
+        <div class="nitem"><svg class="l-icon"><use href="#i-table"/></svg></div>
+        <div class="nitem"><svg class="l-icon"><use href="#i-nav-query"/></svg></div>
+        <div class="nitem"><svg class="l-icon"><use href="#i-nav-api"/></svg></div>
+        <div class="nitem"><svg class="l-icon"><use href="#i-nav-ssh"/></svg></div>
+        <div class="nitem"><svg class="l-icon"><use href="#i-code"/></svg></div>
+      </div>
+
+      <div class="pane">
+        <div class="pane-h">
+          <span>对象资源管理器</span><span class="sp"></span>
+          <span class="ic"><svg class="l-icon s13"><use href="#i-plus"/></svg></span>
+          <span class="ic"><svg class="l-icon s13"><use href="#i-refresh"/></svg></span>
+        </div>
+        <div class="tree mono">
+          <div class="trow"><span class="tw"><svg class="l-icon s11"><use href="#i-chevron-down"/></svg></span><svg class="l-icon s13"><use href="#i-database"/></svg> HISDB</div>
+          <div class="trow" style="padding-left:20px"><span class="tw"><svg class="l-icon s11"><use href="#i-chevron-down"/></svg></span>存储过程</div>
+          <div class="trow" style="padding-left:38px"><svg class="l-icon s13"><use href="#i-file"/></svg>dbo.p_hip_ocl</div>
+          <div class="trow" style="padding-left:38px"><svg class="l-icon s13"><use href="#i-file"/></svg>dbo.p_mtas_appointme…</div>
+          <div class="trow hov" style="padding-left:38px"><svg class="l-icon s13"><use href="#i-file"/></svg>dbo.p_si_settle_list_…</div>
+          <div class="trow on" style="padding-left:38px"><svg class="l-icon s13"><use href="#i-file"/></svg>dbo.Prc_pivas_fee</div>
+          <div class="trow" style="padding-left:38px"><svg class="l-icon s13"><use href="#i-file"/></svg>dbo.proc_allergy_inter…</div>
+          <div class="trow" style="padding-left:38px"><svg class="l-icon s13"><use href="#i-file"/></svg>dbo.PROC_APPT_AUTO_c…</div>
+          <div class="trow" style="padding-left:38px"><svg class="l-icon s13"><use href="#i-file"/></svg>dbo.PROC_APPT_GET_DE…</div>
+        </div>
+      </div>
+
+      <div class="main">
+        <div class="tabbar">
+          <div class="tab on"><svg class="l-icon s13"><use href="#i-nav-query"/></svg> 查询 · HISDB <span class="x"><svg class="l-icon s11"><use href="#i-x"/></svg></span></div>
+          <div class="tab"><svg class="l-icon s13"><use href="#i-nav-query"/></svg> 查询 2 <span class="x"><svg class="l-icon s11"><use href="#i-x"/></svg></span></div>
+        </div>
+        <div class="execbar">
+          <span class="btn"><svg class="l-icon s13"><use href="#i-database"/></svg> HISDB <svg class="l-icon s11"><use href="#i-chevron-down"/></svg></span>
+          <span class="btn primary"><svg class="l-icon s13"><use href="#i-play"/></svg> 执行</span>
+          <span class="btn"><svg class="l-icon s13"><use href="#i-save"/></svg> 保存</span>
+          <span class="sp" style="flex:1"></span>
+          <span class="lbl">行数上限 1000</span>
+        </div>
+        <div class="editor mono"><span class="kw">SELECT</span> TOP (100) * <span class="kw">FROM</span> dbo.DRUG_REQUISITION_M <span class="kw">ORDER BY</span> CREATE_TIME <span class="kw">DESC</span>;
+<span class="kw">EXEC</span> dbo.Prc_pivas_fee;</div>
+        <div class="band">
+          <span>结果集 1（1,208 行）</span><span class="sp" style="flex:1"></span>
+          <span class="btn mini"><svg class="l-icon s11"><use href="#i-export"/></svg> 导出</span>
+          <span class="ib"><svg class="l-icon s13"><use href="#i-chevron-up"/></svg></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="w-status">
+      <span class="dot"></span><span>TDS: localhost,1433</span><span>HISDB</span>
+      <span class="sp" style="flex:1"></span><span>UTF-8</span><span>CRLF</span><span>SQL</span><span>v0.27.47</span>
+    </div>
+
+    <div class="scrim"></div>
+
+    <!-- ================= 弹窗本体 ================= -->
+    <div class="dlg" role="dialog" aria-label="执行存储过程">
+      <div class="dlg-h">
+        <svg class="l-icon s13" style="color:var(--primary)"><use href="#i-play"/></svg>
+        <span class="t">执行存储过程</span>
+        <span class="lbl mono">dbo.Prc_pivas_fee</span>
+        <span class="sp"></span>
+        <span class="ib" title="关闭（Esc）"><svg class="l-icon s13"><use href="#i-x"/></svg></span>
+      </div>
+
+      <div class="dlg-b">
+        <!-- 存储过程名 + 读取参数 -->
+        <div class="row">
+          <span class="lbl" style="width:64px">存储过程</span>
+          <span class="inp ro mono" style="flex:1">[HISDB].[dbo].[Prc_pivas_fee]</span>
+          <button class="btn" id="btn-read"><svg class="l-icon s13"><use href="#i-refresh"/></svg> 读取参数</button>
+        </div>
+
+        <!-- 入参区 -->
+        <div class="sec-h">
+          <span class="t"><b>入参</b>（名称 / 类型 / 值；空值按 NULL 处理）</span>
+          <span class="sp"></span>
+          <span class="lbl" id="param-count">7 个参数 · 2 个输出</span>
+          <button class="btn mini" id="btn-add"><svg class="l-icon s11"><use href="#i-plus"/></svg> 添加参数</button>
+        </div>
+
+        <div class="grid" id="param-grid">
+          <div class="g-scroll" id="param-scroll"></div>
+        </div>
+
+        <div class="banner err hidden" id="b-valid">
+          <svg class="l-icon s13" style="margin-top:2px"><use href="#i-x"/></svg>
+          <span><b>@OperatorNo</b> 超长：<code class="mono">varchar(20)</code> 最多 20 个字符，当前 21 个。修正后才能执行。</span>
+        </div>
+        <div class="banner err hidden" id="b-server">
+          <svg class="l-icon s13" style="margin-top:2px"><use href="#i-x"/></svg>
+          <span><b>执行失败</b> · 消息 2812，级别 16，状态 61，过程 <span class="mono">Prc_pivas_fee</span> 第 12 行：无法找到对象
+            <span class="mono">dbo.V_WARD_FEE</span>（完整消息见下方）。</span>
+        </div>
+        <div class="banner warn hidden" id="b-limit">
+          <svg class="l-icon s13" style="margin-top:2px"><use href="#i-zap"/></svg>
+          <span>结果集已按设置的行数上限截断：仅返回前 <b>1,000</b> 行（实际匹配 1,208 行）。要取全部数据，请到「设置 · 查询」把行数上限改为「不限制」。</span>
+        </div>
+        <div class="banner info hidden" id="b-empty">
+          <svg class="l-icon s13" style="margin-top:2px"><use href="#i-refresh"/></svg>
+          <span>尚未读取参数。点「读取参数」从 <code class="mono">sys.parameters</code> 载入形参列表；输出参数（OUT）的值会在执行后回填。</span>
+        </div>
+
+        <div class="splitter" title="拖动调整参数区 / 结果区高度"><i></i><i></i><i></i></div>
+
+        <!-- 脚本预览：单行省略，完整脚本可复制 -->
+        <div class="script">
+          <span class="lbl" style="flex-shrink:0">将执行</span>
+          <code id="script">—</code>
+          <span class="ib" title="复制脚本"><svg class="l-icon s13"><use href="#i-copy"/></svg></span>
+        </div>
+
+        <!-- 执行条 -->
+        <div class="row">
+          <button class="btn primary" id="btn-run"><svg class="l-icon s13"><use href="#i-play"/></svg> 执行</button>
+          <button class="btn danger-o hidden" id="btn-cancel"><svg class="l-icon s13"><use href="#i-stop"/></svg> 取消执行</button>
+          <span class="lbl" id="run-status">值留空即传 <span class="mono">NULL</span>；<span class="mono">Ctrl+Enter</span> 执行，<span class="mono">Esc</span> 关闭</span>
+          <span class="sp" style="flex:1"></span>
+          <span class="progress hidden" id="prog" style="width:180px"><i></i></span>
+        </div>
+
+        <!-- 结果区 -->
+        <div class="res">
+          <div class="sec-h">
+            <span class="t"><b>结果</b></span>
+            <span class="sp"></span>
+            <span class="lbl" id="res-meta">消息 1 条</span>
+            <button class="btn mini"><svg class="l-icon s11"><use href="#i-export"/></svg> 导出</button>
+          </div>
+          <div class="grid" id="res-grid"><div class="g-scroll" id="res-scroll"></div></div>
+          <div class="msg mono" id="msg"></div>
+        </div>
+      </div>
+
+      <div class="dlg-f">
+        <span class="lbl" id="foot-hint">输出参数（OUT）在执行后回填；结果集可导出 CSV / XLS / XLSX</span>
+        <span class="sp" style="flex:1"></span>
+        <button class="btn ghost">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 标注 ================= -->
+  <aside class="notes">
+    <div class="card">
+      <h4>形态决策：为什么是弹窗</h4>
+      <div class="bd">
+        <ul>
+          <li><b>一次性表单</b>：开 → 填 → 跑 → 关。做成标签页会每执行一个过程留一个页签，而页签栏正是刚加过「×」批量清理的地方，不该再灌临时页。</li>
+          <li><b>复用现成基建</b>：<code>components.ModalDialog</code> 已带整屏遮罩并屏蔽下层输入（<code>modal.go:47</code> 特意不用 <code>PassOp</code>），确认框/重命名框同一条路。</li>
+          <li><b>代价</b>：Gio 做不出可最大化、可拖出主窗口的独立 OS 窗口（单窗口 + 自绘标题栏），所以是一张 <b>920×752 固定卡片</b>（在 860dp 高的主窗里上下各留 54dp），参数区与结果区靠中间的 <code>Splitter</code> 抢高度。</li>
+          <li><b>高度分配</b>：参数区 210dp（表头 28 + 7 行 × 26，可压缩到 84dp 内部滚动），结果区吃掉剩余（实测 157dp ≈ 6 行），消息区固定 70dp。校验/截断横幅出现时先压参数区，<b>结果区有 120dp 下限</b> —— 它是这个弹窗存在的理由。</li>
+          <li><b>取舍</b>：标签页能白拿整个 body 和现成结果框；若后面要求「结果集要能全屏看/要和编辑器并存」，再改成标签页，参数表单部分可原样搬走。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <h4>组件映射（本仓库已有，无需新造）</h4>
+      <div class="bd">
+        <div class="kv">
+          <span>遮罩+卡片</span><span>ModalDialog / components.Card R=8</span>
+          <span>标题行</span><span>40dp · ColorSurfaceContainerHighest</span>
+          <span>只读过程名</span><span>components.TextField(ReadOnly)</span>
+          <span>参数/结果网格</span><span>components.DataGrid（列宽自适应+拖动+省略号）</span>
+          <span>值单元格</span><span>行内 editor.Editor（同 IME 修复）</span>
+          <span>读取参数/执行</span><span>components.Button（h=28）</span>
+          <span>行末删除</span><span>widget.Clickable + IconX 18dp</span>
+          <span>上下分割</span><span>components.Splitter（纵向）</span>
+          <span>导出</span><span>复用 exportResult 的 CSV/XLS/XLSX</span>
+          <span>消息区</span><span>只读 editor / 文本框 h=92dp</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h4>Token 用量（禁止裸字面量）</h4>
+      <div class="bd">
+        <div class="kv">
+          <span>行高</span><span>RowHeight 26 / HeaderRowHeight 28</span>
+          <span>控件</span><span>ButtonHeight 28 · InputHeight 28 · IconButtonSize 28</span>
+          <span>按钮小档</span><span>ButtonHeightMini 22</span>
+          <span>字号</span><span>FontLabel 10.5 / FontSmall 11 / FontTable 11.5 / FontSubtitle 13</span>
+          <span>圆角</span><span>RadiusLg 8（卡片）· RadiusSm 4（单元格/标签）</span>
+          <span>选中行</span><span>ColorPrimaryHighlight + 3dp 左条</span>
+          <span>悬停行</span><span>ColorHoverControl</span>
+          <span>遮罩</span><span>ColorScrimDialog 黑 80% / 浅 40%</span>
+        </div>
+        <ul>
+          <li><b>实测结论</b>：<code>ColorOutline</code>(#475569) 用在 10~11.5px 文本上只有 <b>2.5:1</b>，达不到 WCAG AA 的 4.5。原型里 <code>NULL</code> 占位、消息弱化行、空态提示全部改用 <code>ColorOnSurfaceVariant</code>（6.6:1 / 7.6:1）；<code>Outline</code> 只留给装饰性描边与图标。这条同样适用于现有界面 —— 值得单独排查一遍。</li>
+          <li>其余 15 处文本（标题/按钮/表头/标签/选中行/状态栏）在深浅两主题下逐一复测，全部 PASS，最低是实心主按钮 5.17:1。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <h4>「读取参数」按方言取元数据</h4>
+      <div class="bd">
+        <ul>
+          <li><b>MSSQL</b>：<code>SELECT name,type_name(parameter_id),is_output FROM sys.parameters … JOIN sys.types</code></li>
+          <li><b>Oracle</b>：<code>ALL_ARGUMENTS</code>（<code>in/out/in out</code>，含默认值 <code>DEFAULT_</code>）</li>
+          <li><b>MySQL</b>：<code>INFORMATION_SCHEMA.PARAMETERS</code>（<code>PARAMETER_MODE</code>）</li>
+          <li>取不到（无权限/旧版本）时退化为「手工添加参数」，即截图里的 <b>添加参数</b> 按钮 —— 所以它不是摆设，是空态兜底。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <h4>实现时必须绕开的四个坑（本仓库已踩过）</h4>
+      <div class="bd">
+        <ul>
+          <li><b>父子命中区不互斥</b>：行末「删除 ×」与整行会在同一帧同时报 <code>Clicked()</code>，互斥判定只能写在行这一层（<code>if closeClicked … else if rowClicked …</code>）。</li>
+          <li><b>Flexed 要回报整宽</b>：值列里放编辑器，必须 <code>gtx.Constraints.Min.X = Max.X</code>，否则右侧按钮会贴回文字后面。</li>
+          <li><b>弹层高度收口</b>：卡片高度按「窗高 − 上下留白」夹取，垂到窗口外的行既画不出也点不动；参数超过可视高度时靠 <code>layout.List</code> 滚动。</li>
+          <li><b>动作控件抢焦点</b>：点「执行」后键盘焦点会落到按钮上，回车重复触发；沿用 <code>components</code> 层「先放弃焦点再 OnClick」的既有处理。IME 残留同理，值输入框必须走同一个 <code>editor.Editor</code> 路径。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <h4>待你确认</h4>
+      <div class="bd">
+        <ul>
+          <li class="q">① 结果集要不要能在弹窗里「转到查询页签」（把 EXEC 脚本 + 结果丢到新标签页，便于二次编辑）？</li>
+          <li class="q">② 输出参数（OUT）回填后，是否额外提供「把本次调用连同参数值生成脚本」复制到剪贴板？</li>
+          <li class="q">③ 值的类型化输入做到什么程度：<b>纯文本</b>（当前原型）／ datetime 给日期选择／ bit 给复选框（原型已给）。建议先做纯文本 + 校验，日期选择器另开一票。</li>
+          <li class="q">④ 同一连接并发执行：允许开两个该弹窗吗？建议一次一个（模态天然互斥），执行中禁止关闭。</li>
+          <li class="q">⑤ 浅模式下弹窗卡片底（<code>ColorSurfaceContainerHigh</code>）与表头同档，网格外框（<code>ColorOutlineVariant</code>）只差 6 个色阶，边界偏虚。要么把弹窗卡片降一档到 <code>ColorSurfaceContainer</code>，要么给弹窗内网格改用 <code>ColorBorderLight</code> 描边 —— 需要你定，因为这会牵动所有弹窗。</li>
+        </ul>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<script>
+/* ---------------- 数据 ---------------- */
+const PARAMS = [
+  { name:'@BeginDate',  type:'datetime',     val:"'2026-09-01'", dir:'in',  focus:true },
+  { name:'@EndDate',    type:'datetime',     val:"'2026-09-22'", dir:'in' },
+  { name:'@DeptID',     type:'int',          val:'0',            dir:'in' },
+  { name:'@OperatorNo', type:'varchar(20)',  val:"'zs0142-zhengguoqing-1'", dir:'in' },
+  { name:'@IncludeZero',type:'bit',          val:'1',            dir:'in',  bool:true },
+  { name:'@TotalFee',   type:'decimal(18,2)',val:'',             dir:'out' },
+  { name:'@ResultMsg',  type:'varchar(500)', val:'',             dir:'out' },
+];
+const ROWS = [
+  ['住院部 · 一病区','静脉用药调配','1,284','0.60','770.40','2026-09-03'],
+  ['住院部 · 二病区','静脉用药调配','2,015','0.60','1,209.00','2026-09-05'],
+  ['ICU','肠外营养配置','318','3.20','1,017.60','2026-09-08'],
+  ['儿科病区','静脉用药调配','942','0.60','565.20','2026-09-11'],
+  ['肿瘤科','化疗药物配置','76','12.00','912.00','2026-09-14'],
+  ['急诊科','静脉用药调配','1,530','0.60','918.00','2026-09-17'],
+  ['外科 · 三病区','肠外营养配置','455','3.20','1,456.00','2026-09-19'],
+];
+const COLS = ['病区','项目','数量','单价','金额','结算日期'];
+const SCRIPT = "EXEC [HISDB].[dbo].[Prc_pivas_fee] @BeginDate='2026-09-01', @EndDate='2026-09-22', @DeptID=0, @OperatorNo='zs0142-zhengguoqing-1', @IncludeZero=1, @TotalFee=NULL OUTPUT, @ResultMsg=NULL OUTPUT;";
+
+/* ---------------- 渲染 ---------------- */
+const $ = s => document.querySelector(s);
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+function paramTable(state){
+  if(state==='empty'){
+    return `<div class="empty-box"><svg class="l-icon s13"><use href="#i-refresh"/></svg>
+      尚未读取参数 —— 点上方「读取参数」载入形参，或用「添加参数」手工填写。</div>`;
+  }
+  const rows = PARAMS.map((p,i)=>{
+    const out = p.dir==='out';
+    const cls = i===1 ? ' class="hov"' : (i===5 ? ' class="sel"' : '');
+    const cellCls = p.focus && state==='ready' ? 'focus' : (i===1 ? 'hov' : '');
+    let val;
+    if(p.bool){
+      val = `<span class="row"><span class="cb ${p.val==='1'?'on':''}">${p.val==='1'?'<svg class="l-icon s11"><use href="#i-check"/></svg>':''}</span>
+             <span class="lbl">${p.val==='1'?'1 · TRUE':'0 · FALSE'}</span></span>`;
+    } else if(p.val===''){
+      val = out ? `<span class="null">（执行后回填）</span>` : `<span class="null">NULL</span>`;
+    } else {
+      val = esc(p.val);
+    }
+    const err = (state==='ready' && i===3);
+    const valCell = `<td class="cell-edit"><span class="cell ${err?'err':cellCls}">${val}${p.focus&&state==='ready'?'<span class="caret"></span>':''}</span></td>`;
+    return `<tr${cls}>
+      <td class="mono" style="color:var(--on-surface)">${esc(p.name)}</td>
+      <td class="mono" style="color:var(--on-surface-variant)">${esc(p.type)}</td>
+      ${valCell}
+      <td>${out?'<span class="tag out">OUT</span>':'<span class="tag">IN</span>'}</td>
+      <td style="width:34px;text-align:center"><span class="rowx"><svg class="l-icon s11"><use href="#i-x"/></svg></span></td>
+    </tr>`;
+  }).join('');
+  return `<table class="g"><thead><tr>
+      <th style="width:170px">参数名</th><th style="width:120px">类型</th><th>值</th>
+      <th style="width:58px">方向</th><th style="width:34px"></th>
+    </tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function resultTable(state){
+  if(state!=='done'){
+    return `<div class="empty-box"><svg class="l-icon s13"><use href="#i-table"/></svg>
+      ${state==='running'?'正在执行，结果集将在首个行集到达时开始填充…':'执行后在此显示结果集（支持列宽自适应、拖动与导出）'}</div>`;
+  }
+  const head = COLS.map((c,i)=>`<th class="${i>=2&&i<=4?'r':''}">${c}</th>`).join('');
+  const body = ROWS.map((r,ri)=>`<tr${ri===2?' class="hov"':''}>`+r.map((v,ci)=>{
+    const num = ci>=2&&ci<=4;
+    const sel = ri===4&&ci===4;
+    return `<td class="${num?'r num':''}${sel?' cell-sel':''}">${esc(v)}</td>`;
+  }).join('')+`</tr>`).join('');
+  return `<table class="g"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+function messages(state){
+  if(state==='empty') return `<span class="dim">— 尚无消息 —</span>`;
+  if(state==='ready') return `<span class="dim">待执行。将运行：</span>\n<span class="kw">${SCRIPT}</span>`;
+  if(state==='running') return `<span class="pulse">正在执行 dbo.Prc_pivas_fee …（已 3.2 s）</span>\n<span class="dim">可安全取消；取消后参数值保留。</span>`;
+  if(state==='error') return `<span class="e">(0 行受影响)</span>\n<span class="e">消息 2812，级别 16，状态 61，过程 Prc_pivas_fee，第 12 行</span>\n<span class="e">无法找到对象 'dbo.V_WARD_FEE'，因为该对象不存在或没有权限。</span>\n<span class="dim">耗时 41 ms · 连接 HISDB / TDS: localhost,1433</span>`;
+  return `<span class="ok">(1,000 行受影响 · 已按行数上限截断)</span>\n<span class="ok">消息 0：执行成功，返回 1 个结果集 + 2 个输出参数</span>\n<span class="dim">@TotalFee = 6,848.20 · @ResultMsg = 'OK'</span>\n<span class="dim">耗时 3,214 ms · 连接 HISDB / TDS: localhost,1433</span>`;
+}
+
+function render(state){
+  document.querySelectorAll('#seg-state button').forEach(b=>b.setAttribute('aria-pressed', String(b.dataset.v===state)));
+  $('#param-scroll').innerHTML = paramTable(state);
+  $('#res-scroll').innerHTML = resultTable(state);
+  $('#msg').innerHTML = messages(state);
+  $('#param-count').textContent = state==='empty' ? '—' : '7 个参数 · 2 个输出';
+  $('#b-empty').classList.toggle('hidden', state!=='empty');
+  $('#b-valid').classList.toggle('hidden', state!=='ready');
+  $('#b-server').classList.toggle('hidden', state!=='error');
+  $('#b-limit').classList.toggle('hidden', state!=='done');
+  $('#btn-cancel').classList.toggle('hidden', state!=='running');
+  $('#btn-run').classList.toggle('hidden', state==='running');
+  $('#prog').classList.toggle('hidden', state!=='running');
+  $('#btn-read').disabled = state==='running';
+  $('#btn-add').disabled = state==='running';
+  $('#btn-run').disabled = state==='empty';
+  $('#script').textContent = state==='empty' ? '先「读取参数」，脚本会在参数就绪后生成' : SCRIPT;
+  const busy = state==='running';
+  $('#run-status').innerHTML = busy ? '<span class="pulse">执行中…参数已锁定，可取消</span>'
+    : state==='empty' ? '先「读取参数」再执行'
+    : '值留空即传 <span class="mono">NULL</span>；<span class="mono">Ctrl+Enter</span> 执行，<span class="mono">Esc</span> 关闭';
+  $('#res-meta').textContent = state==='done' ? '结果集 1 · 1,000 行（截断）· 消息 4 条'
+    : state==='error' ? '无结果集 · 消息 3 条' : state==='running' ? '等待首个行集…' : '消息 1 条';
+}
+
+document.querySelectorAll('#seg-state button').forEach(b=>b.onclick=()=>render(b.dataset.v));
+document.querySelectorAll('#seg-theme button').forEach(b=>b.onclick=()=>{
+  document.documentElement.dataset.theme=b.dataset.v;
+  document.querySelectorAll('#seg-theme button').forEach(x=>x.setAttribute('aria-pressed', String(x===b)));
+});
+render('ready');
+</script>
+</body>
+</html>

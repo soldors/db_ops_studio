@@ -169,6 +169,38 @@ type View struct {
 	schemaDDLRunning     bool
 	schemaSourceRunning  bool
 
+	// ---- 执行存储过程弹窗 ----
+	// 参数值只有一份真值（execProcParam.Value），输入框是它的视图；执行状态与
+	// 结果集都留在 View 上，关窗即清，不给下一次打开留残留。
+	execProcOpen        bool
+	execProcModal       components.ModalDialog
+	execProcNode        *SchemaNode
+	execProcProfile     *config.ConnectionProfile
+	execProcDatabase    string
+	execProcObject      string
+	execProcRows        []*execProcParamRow
+	execProcList        widget.List
+	execProcGrid        *components.DataGrid
+	execProcOutGrid     *components.DataGrid
+	execProcResult      ResultSet
+	execProcOut         ResultSet
+	execProcMessages    string
+	execProcNote        string
+	execProcError       string
+	execProcReading     bool
+	execProcBusy        bool
+	execProcFinished    bool
+	execProcElapsed     time.Duration
+	execProcCancel      context.CancelFunc
+	execProcAdd         *components.Button
+	execProcRead        *components.Button
+	execProcRun         *components.Button
+	execProcStop        *components.Button
+	execProcTabBtn      *components.Button
+	execProcCloseBtn    *components.Button
+	execProcCopy        *components.IconButton
+	execProcHeaderClose *components.IconButton
+
 	tab                     *QueryTab
 	schemaRoot              *SchemaNode
 	schemaRefresh           *components.IconButton
@@ -382,6 +414,25 @@ func NewView() *View {
 	v.schemaRenameCancel.OnClick = v.closeSchemaRename
 	v.schemaRenameSave.OnClick = v.saveSchemaRename
 
+	v.execProcAdd = components.NewButton("添加参数", icons.IconPlus, components.ButtonText)
+	v.execProcRead = components.NewButton("读取参数", icons.IconRefresh, components.ButtonTonal)
+	v.execProcRun = components.NewButton("执行", icons.IconPlay, components.ButtonFilled)
+	v.execProcStop = components.NewButton("取消执行", icons.IconStop, components.ButtonTonal)
+	v.execProcTabBtn = components.NewButton("在查询页签中打开", icons.IconCode, components.ButtonTonal)
+	v.execProcCloseBtn = components.NewButton("关闭", "", components.ButtonTonal)
+	v.execProcCopy = components.NewIconButton(icons.IconCopy, "复制脚本")
+	v.execProcCopy.Ghost = true
+	v.execProcHeaderClose = components.NewIconButton(icons.IconX, "关闭 (Esc)")
+	v.execProcHeaderClose.Ghost = true
+	v.execProcAdd.OnClick = v.addExecProcParam
+	v.execProcRead.OnClick = v.startExecProcParamLoad
+	v.execProcRun.OnClick = v.runExecProcedure
+	v.execProcStop.OnClick = v.cancelExecProcedure
+	v.execProcTabBtn.OnClick = v.openExecProcInTab
+	v.execProcCloseBtn.OnClick = v.closeExecProcedure
+	v.execProcHeaderClose.OnClick = v.closeExecProcedure
+	v.execProcList.Axis = gio.Vertical
+
 	v.schemaRoot = NewSchemaTree()
 	v.treeClicks = make(map[string]*widget.Clickable)
 	v.schemaRightClicks = make(map[string]*schemaRightClickTarget)
@@ -446,6 +497,9 @@ func (v *View) Shutdown(ctx context.Context) error {
 	}
 	if v.queryCancel != nil {
 		v.queryCancel()
+	}
+	if v.execProcCancel != nil {
+		v.execProcCancel()
 	}
 	v.schemaDBMu.Lock()
 	for key, db := range v.schemaDBs {
@@ -2370,7 +2424,9 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		}
 	}
 	v.processButtons(gtx)
-	if v.schemaRenameOpen {
+	if v.execProcOpen {
+		v.processExecProcKeys(gtx)
+	} else if v.schemaRenameOpen {
 		v.processSchemaRenameKeys(gtx)
 	} else if !v.confirmClose {
 		v.processEditorShortcuts(gtx, v.currentPage())
@@ -2382,9 +2438,9 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// Keep the environment indicator bound to the active tab even when the
 	// object browser finishes loading metadata asynchronously.
 	v.syncDatabaseOptions()
-	modalVisible := v.confirmClose || v.schemaRenameOpen
+	modalVisible := v.confirmClose || v.schemaRenameOpen || v.execProcOpen
 	// 有异步加载任务时持续刷新，以便加载完成后立即显示结果并隐藏 loading。
-	if v.queryRunning || v.exportRunning || v.schemaDDLRunning || v.schemaSourceRunning || v.schemaRenameBusy || len(v.loading) > 0 || v.schemaSearchLoading || v.completionWorkPending() {
+	if v.queryRunning || v.exportRunning || v.schemaDDLRunning || v.schemaSourceRunning || v.schemaRenameBusy || v.execProcReading || v.execProcBusy || len(v.loading) > 0 || v.schemaSearchLoading || v.completionWorkPending() {
 		gtx.Execute(op.InvalidateCmd{At: time.Now().Add(100 * time.Millisecond)})
 	}
 	dims := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
@@ -2422,6 +2478,13 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		})
 	}
 	v.schemaRenameModal.Visible = false
+	if v.execProcOpen {
+		v.execProcModal.Visible = true
+		return v.execProcModal.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return v.layoutExecProcModal(gtx, th)
+		})
+	}
+	v.execProcModal.Visible = false
 	return dims
 }
 
@@ -3702,6 +3765,10 @@ func (v *View) handleSchemaMenuAction(gtx gio.Context, action string, node *Sche
 		v.openSchemaRename(gtx, node, path)
 		return
 	}
+	if action == "execute_procedure" {
+		v.openExecProcedure(node)
+		return
+	}
 	if action == "export_schema" {
 		v.startSchemaDDLExport(node)
 		return
@@ -3733,11 +3800,7 @@ func (v *View) handleSchemaMenuAction(gtx gio.Context, action string, node *Sche
 	page.Database = node.DatabaseOrPayload()
 	v.syncDatabaseOptions()
 	v.syncEnvironmentSelection()
-	if action == "execute_procedure" {
-		v.runQuery()
-	} else {
-		v.setStatus("已生成 " + node.Name + " 操作 SQL")
-	}
+	v.setStatus("已生成 " + node.Name + " 操作 SQL")
 }
 
 func (v *View) schemaNodeObjectName(node *SchemaNode, p *config.ConnectionProfile) string {
@@ -3758,14 +3821,6 @@ func (v *View) schemaMenuSQL(action string, node *SchemaNode, name string, p *co
 	oracle := p != nil && p.Type == config.ProfileOracle
 	mysql := p != nil && p.Type == config.ProfileMySQL
 	switch action {
-	case "execute_procedure":
-		if oracle {
-			return "BEGIN " + name + "; END;"
-		}
-		if mysql {
-			return "CALL " + name + ";"
-		}
-		return "EXEC " + name + ";"
 	case "source", "edit_view":
 		if oracle {
 			schema, object := schemaObjectParts(node)

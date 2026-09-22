@@ -529,9 +529,11 @@ func (g *DataGrid) layoutHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions
 				}
 			}
 			inset := gio.Inset{Left: unit.Dp(theme.Pad8), Right: unit.Dp(theme.Pad8)}
+			// 表头这条横线是网格与外框相接的边界，用与外框同档的 BorderLight；行分隔线
+			// 走另一档（五成强度 OutlineVariant），两者混用会让表头看着像又一行数据。
 			return g.gridCell(gtx, centeredCell(gtx, func(gtx gio.Context) gio.Dimensions {
 				return inset.Layout(gtx, content)
-			}), theme.ColorOutlineVariant)
+			}), theme.ColorBorderLight)
 		})
 	})
 }

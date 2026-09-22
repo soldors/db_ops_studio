@@ -23,6 +23,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 
+	"db_ops_studio/internal/config"
 	"db_ops_studio/internal/ui/components"
 	applayout "db_ops_studio/internal/ui/layout"
 	"db_ops_studio/internal/ui/theme"
@@ -366,6 +367,9 @@ func main() {
 
 	th := theme.New()
 	shell := applayout.NewShell()
+	// Shell 构造设置视图时按持久化偏好覆写全局配色，本机「设置 → 强调色」选中的
+	// 颜色于是会把整套断言染成别的色相。像素对照的是色板基线，强调色也必须钉回基线。
+	theme.SetAccent(config.AccentBlue)
 
 	// ---- 深色骨架采样 ----
 	dark := render(w, shell, th, theme.ModeDark, applayout.ModuleHome)
@@ -411,7 +415,8 @@ func main() {
 	// 序号列固定 40 + 短内容列落到下限 + 长内容列停在上限，分隔线右端即列宽之和。
 	edge := int(theme.ColumnMinWidth) + int(theme.ColumnMaxWidth) + 40 - 1
 	headerLine := int(theme.HeaderRowHeight) - 1
-	if got := rightmostAt(auto, headerLine, screenW-1, hx(gp.OutlineVariant)); abs(got-edge) > 2 {
+	// 表头横线走 BorderLight 档（与外框同色），不再与行分隔线的 OutlineVariant 混用。
+	if got := rightmostAt(auto, headerLine, screenW-1, hx(gp.BorderLight)); abs(got-edge) > 2 {
 		failures++
 		fmt.Printf("[FAIL] %-10s (%4d,%3d) got=%d want~=%d\n", "af-edge", edge, headerLine, got, edge)
 	} else {
