@@ -222,12 +222,9 @@ func (s *Shell) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	if gtx.Constraints.Max.Y > 0 {
 		th.Viewport = gtx.Constraints.Max
 	}
-	scale := theme.CurrentUIScale() * theme.CurrentDensityFactor()
-	if scale <= 0 {
-		scale = 1
-	}
-	gtx.Metric.PxPerDp *= scale
-	gtx.Metric.PxPerSp *= scale
+	// 密度只压缩间距、不缩放字号，详见 theme.ScaleMetrics：把 0.92 乘进 PxPerSp 会让
+	// 整条字号阶梯集体掉一档，实测每字墨量少 15%~20%，正是「界面发虚」的来源。
+	gtx.Metric = theme.ScaleMetrics(gtx.Metric)
 	// 所有导航点击必须先于布局处理，避免同帧内旧/新激活背景同时绘制。
 	if !s.confirmExit {
 		for i := range s.navClicks {

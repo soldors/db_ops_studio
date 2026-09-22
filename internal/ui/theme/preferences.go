@@ -94,6 +94,21 @@ func CurrentDensityFactor() float32 {
 	}
 }
 
+// ScaleMetrics 按当前偏好换算一帧的度量，供根布局调用。
+//
+// 密度只压缩间距（PxPerDp），界面缩放同时压缩间距与字号（PxPerSp）：unit 层用
+// math.Round 把 sp 落成整像素并直接当作 PxPerEm，所以密度因子一旦乘进 PxPerSp，
+// 整条字号阶梯会集体掉一档（表格 12px→11px、编辑器 13px→12px），小字号中文直接发虚。
+func ScaleMetrics(m unit.Metric) unit.Metric {
+	scale := currentUIScale
+	if scale <= 0 {
+		scale = defaultUIScale
+	}
+	m.PxPerDp *= scale * CurrentDensityFactor()
+	m.PxPerSp *= scale
+	return m
+}
+
 // CurrentEditorFont 返回当前编辑器字体。
 func CurrentEditorFont() font.Font {
 	return font.Font{
