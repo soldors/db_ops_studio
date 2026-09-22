@@ -25,7 +25,7 @@ func TestReadSQLResultSkipsColumnlessResultSet(t *testing.T) {
 		},
 	})
 
-	got, err := readSQLResult(rows)
+	got, err := readSQLResult(rows, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestReadSQLResultSkipsEmptyTabularResultSet(t *testing.T) {
 		},
 	})
 
-	got, err := readSQLResult(rows)
+	got, err := readSQLResult(rows, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,13 +63,58 @@ func TestReadSQLResultReturnsLastEmptyTabularResultSet(t *testing.T) {
 		{columns: []string{"final_id", "final_name"}, types: []string{"INT", "NVARCHAR"}},
 	})
 
-	got, err := readSQLResult(rows)
+	got, err := readSQLResult(rows, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertResultSet(t, got, []string{"final_id", "final_name"}, nil)
 	if tracker.nextResultCalls != 1 {
 		t.Fatalf("NextResultSet calls = %d, want 1", tracker.nextResultCalls)
+	}
+}
+
+func TestReadSQLResultStopsReadingAtRowLimit(t *testing.T) {
+	scripted := func() []scriptedResultSet {
+		return []scriptedResultSet{{
+			columns: []string{"id"},
+			types:   []string{"INT"},
+			rows: [][]driver.Value{
+				{int64(1)}, {int64(2)}, {int64(3)}, {int64(4)}, {int64(5)},
+			},
+		}}
+	}
+
+	for _, tc := range []struct {
+		name          string
+		limit         int
+		wantRows      int
+		wantServed    int // 驱动实际交出的行数：熔断必须发生在读取阶段
+		wantTruncated bool
+	}{
+		{name: "不限", limit: 0, wantRows: 5, wantServed: 5},
+		{name: "上限小于行数", limit: 2, wantRows: 2, wantServed: 3, wantTruncated: true},
+		{name: "上限正好等于行数", limit: 5, wantRows: 5, wantServed: 5},
+		{name: "上限大于行数", limit: 9, wantRows: 5, wantServed: 5},
+		{name: "上限一行", limit: 1, wantRows: 1, wantServed: 2, wantTruncated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tracker := &scriptedRowsTracker{}
+			rows := openScriptedRows(t, tracker, scripted())
+
+			got, err := readSQLResult(rows, tc.limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Rows) != tc.wantRows {
+				t.Fatalf("行数=%d，期望 %d", len(got.Rows), tc.wantRows)
+			}
+			if got.Truncated != tc.wantTruncated {
+				t.Fatalf("Truncated=%v，期望 %v", got.Truncated, tc.wantTruncated)
+			}
+			if tracker.rowsServed != tc.wantServed {
+				t.Fatalf("驱动交出 %d 行，期望 %d 行", tracker.rowsServed, tc.wantServed)
+			}
+		})
 	}
 }
 
@@ -95,6 +140,8 @@ type scriptedResultSet struct {
 
 type scriptedRowsTracker struct {
 	nextResultCalls int
+	// rowsServed 记驱动真正交出的行数，用来证明熔断发生在读取阶段而不是读完再丢。
+	rowsServed int
 }
 
 type scriptedDriver struct {
@@ -147,6 +194,7 @@ func (r *scriptedRows) Next(dest []driver.Value) error {
 	}
 	copy(dest, r.sets[r.setIndex].rows[r.rowIndex])
 	r.rowIndex++
+	r.tracker.rowsServed++
 	return nil
 }
 

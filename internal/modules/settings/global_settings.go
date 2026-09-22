@@ -48,6 +48,8 @@ const (
 	nodeFontSize
 	nodeAutoIndent
 	nodeWordWrap
+	nodeDatabase
+	nodeRowLimit
 	nodeGeneral
 	nodeExitConfirm
 	nodeSSH
@@ -61,9 +63,11 @@ type settingsNodeState struct {
 	selected       settingsNodeID
 	appearanceOpen bool
 	editorOpen     bool
+	databaseOpen   bool
 	generalOpen    bool
 	sshOpen        bool
-	clicks         [17]widget.Clickable
+	// 按最后一个节点 id 定长：新增设置项时不需要记得手改数组大小。
+	clicks [nodeSSHTerminalBackground + 1]widget.Clickable
 }
 
 type accentChoice struct {
@@ -78,6 +82,7 @@ func (s *settingsNodeState) init() {
 	}
 	s.appearanceOpen = true
 	s.editorOpen = true
+	s.databaseOpen = true
 	s.generalOpen = true
 	s.sshOpen = true
 }
@@ -91,6 +96,8 @@ func (s *settingsNodeState) setSelected(id settingsNodeID) {
 	switch groupOfNode(id) {
 	case nodeEditor:
 		s.editorOpen = true
+	case nodeDatabase:
+		s.databaseOpen = true
 	case nodeGeneral:
 		s.generalOpen = true
 	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground:
@@ -104,6 +111,8 @@ func (s *settingsNodeState) groupOpen(id settingsNodeID) bool {
 	switch id {
 	case nodeEditor:
 		return s.editorOpen
+	case nodeDatabase:
+		return s.databaseOpen
 	case nodeGeneral:
 		return s.generalOpen
 	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground:
@@ -117,6 +126,8 @@ func groupOfNode(id settingsNodeID) settingsNodeID {
 	switch id {
 	case nodeEditor, nodeFont, nodeFontSize, nodeAutoIndent, nodeWordWrap:
 		return nodeEditor
+	case nodeDatabase, nodeRowLimit:
+		return nodeDatabase
 	case nodeGeneral, nodeExitConfirm:
 		return nodeGeneral
 	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground:
@@ -130,6 +141,8 @@ func selectedGroupTitle(id settingsNodeID) string {
 	switch groupOfNode(id) {
 	case nodeEditor:
 		return "编辑器"
+	case nodeDatabase:
+		return "数据库与查询"
 	case nodeGeneral:
 		return "通用"
 	case nodeSSH:
@@ -157,6 +170,10 @@ func selectedNodeTitle(id settingsNodeID) string {
 		return "自动缩进"
 	case nodeWordWrap:
 		return "自动换行"
+	case nodeDatabase:
+		return "数据库与查询"
+	case nodeRowLimit:
+		return "默认行数上限"
 	case nodeGeneral:
 		return "通用"
 	case nodeExitConfirm:
@@ -194,6 +211,8 @@ func selectedNodeHint(id settingsNodeID) string {
 		return "在 SQL 编辑器回车时保持当前缩进。"
 	case nodeWordWrap:
 		return "多行编辑器自动折行显示长文本。"
+	case nodeRowLimit:
+		return "限制每次查询读回的行数，避免宽表把内存吃满；选「不限」返回全部数据。"
 	case nodeExitConfirm:
 		return "关闭程序时显示确认弹窗。"
 	case nodeSSHDownloadPath:
@@ -236,6 +255,53 @@ func densityValue(index int) string {
 	default:
 		return config.DensityComfortable
 	}
+}
+
+// queryRowLimitOption 是「默认行数上限」下拉的一档。
+type queryRowLimitOption struct {
+	value int
+	label string
+}
+
+// queryRowLimitOptions 是可选档位。上限在读取阶段熔断（不是读完后丢弃），
+// 所以档位直接决定堆峰值：1000 行 × 169 列实测约 3.3MB。
+var queryRowLimitOptions = []queryRowLimitOption{
+	{config.QueryRowLimitUnlimited, "不限"},
+	{100, "100 行"},
+	{500, "500 行"},
+	{1000, "1000 行"},
+	{5000, "5000 行"},
+	{10000, "10000 行"},
+}
+
+func queryRowLimitLabels() []string {
+	labels := make([]string, 0, len(queryRowLimitOptions))
+	for _, o := range queryRowLimitOptions {
+		labels = append(labels, o.label)
+	}
+	return labels
+}
+
+func rowLimitIndex(value int) int {
+	for i, o := range queryRowLimitOptions {
+		if o.value == value {
+			return i
+		}
+	}
+	// 配置文件可能被手改成列表外的值：回到默认档位，下拉和文件不会各说各话。
+	for i, o := range queryRowLimitOptions {
+		if o.value == config.DefaultQueryRowLimit {
+			return i
+		}
+	}
+	return 0
+}
+
+func rowLimitValue(index int) int {
+	if index < 0 || index >= len(queryRowLimitOptions) {
+		return config.DefaultQueryRowLimit
+	}
+	return queryRowLimitOptions[index].value
 }
 
 func fontIndex(value string) int {
@@ -343,7 +409,18 @@ func (v *View) applyRuntimeSettings() {
 	if v.sshTerminalFontSelect != nil {
 		v.sshTerminalFontSelect.Selected = fontIndex(v.settings.EffectiveSSHTerminalFont())
 	}
+	if v.rowLimitSelect != nil {
+		v.rowLimitSelect.Selected = rowLimitIndex(v.settings.EffectiveQueryRowLimit())
+	}
 	v.notifySSHTerminalSettings()
+	v.notifyQuerySettings()
+}
+
+func (v *View) notifyQuerySettings() {
+	if v.queryRowLimitChanged == nil {
+		return
+	}
+	v.queryRowLimitChanged(v.settings.WithDefaults().EffectiveQueryRowLimit())
 }
 
 func (v *View) notifySSHTerminalSettings() {
@@ -453,6 +530,18 @@ func (v *View) layoutSettingsTree(gtx gio.Context, th *theme.Theme) gio.Dimensio
 						}),
 						gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutTreeGroup(gtx, th, nodeDatabase, icons.IconDatabase, "数据库与查询", v.settingsNav.databaseOpen)
+						}),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							if !v.settingsNav.databaseOpen {
+								return gio.Dimensions{}
+							}
+							return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeRowLimit) }),
+							)
+						}),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 							return v.layoutTreeGroup(gtx, th, nodeGeneral, icons.IconNavSettings, "通用", v.settingsNav.generalOpen)
 						}),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -501,6 +590,11 @@ func (v *View) layoutTreeGroup(gtx gio.Context, th *theme.Theme, id settingsNode
 			v.settingsNav.editorOpen = !v.settingsNav.editorOpen
 			if v.currentSettingsGroup() != nodeEditor {
 				v.selectSettingsNode(nodeFont)
+			}
+		case nodeDatabase:
+			v.settingsNav.databaseOpen = !v.settingsNav.databaseOpen
+			if v.currentSettingsGroup() != nodeDatabase {
+				v.selectSettingsNode(nodeRowLimit)
 			}
 		case nodeGeneral:
 			v.settingsNav.generalOpen = !v.settingsNav.generalOpen
@@ -637,6 +731,8 @@ func (v *View) layoutSettingsDetailScroll(gtx gio.Context, th *theme.Theme) gio.
 		switch v.currentSettingsGroup() {
 		case nodeEditor:
 			return v.layoutEditorSettings(gtx, th)
+		case nodeDatabase:
+			return v.layoutDatabaseSettings(gtx, th)
 		case nodeGeneral:
 			return v.layoutGeneralSettings(gtx, th)
 		case nodeSSH:
@@ -758,6 +854,38 @@ func (v *View) layoutEditorSettings(gtx gio.Context, th *theme.Theme) gio.Dimens
 			})
 		}),
 	)
+}
+
+// layoutDatabaseSettings 是「数据库与查询」页：目前只有结果集熔断行数。
+func (v *View) layoutDatabaseSettings(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSectionHeader(gtx, th, "默认行数上限 (Row Limit)", "新建查询标签的结果集熔断行数，选「不限」返回全部数据。")
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutQueryRowLimit(gtx, th) }),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Caption(th.Theme, "改动即时生效：已打开的页签在下一次执行时按新上限读取。排序、导出和复制都只覆盖已读回的行。")
+			lbl.Color = theme.ColorOnSurfaceVariant
+			return lbl.Layout(gtx)
+		}),
+	)
+}
+
+func (v *View) layoutQueryRowLimit(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if v.rowLimitSelect == nil {
+		return gio.Dimensions{}
+	}
+	dims := v.rowLimitSelect.Layout(gtx, th)
+	// 与偏好比对而不是与上一帧的下标比对：档位由 rowLimitIndex 从设置回灌，
+	// 任何一侧变化都会在这里收敛，不需要「变化前快照」那种易漏的写法。
+	if limit := rowLimitValue(v.rowLimitSelect.Selected); v.settings.QueryRowLimit == nil || *v.settings.QueryRowLimit != limit {
+		v.settings.QueryRowLimit = config.IntPtr(limit)
+		v.applyRuntimeSettings()
+		v.persistSettings("默认行数上限已更新，偏好已保存", "默认行数上限已修改，但保存偏好失败: ")
+	}
+	return dims
 }
 
 func (v *View) layoutGeneralSettings(gtx gio.Context, th *theme.Theme) gio.Dimensions {

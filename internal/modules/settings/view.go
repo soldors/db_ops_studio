@@ -112,6 +112,7 @@ type View struct {
 	densitySelect              *components.SelectBox
 	fontSelect                 *components.SelectBox
 	sshTerminalFontSelect      *components.SelectBox
+	rowLimitSelect             *components.SelectBox
 	sshTerminalFontSize        widget.Float
 	accentOptions              []accentChoice
 	confirmOnExit              widget.Bool
@@ -127,6 +128,7 @@ type View struct {
 	chooseSSHFolder            func() (string, error)
 	sshDownloadPathChanged     func(string)
 	sshTerminalSettingsChanged func(string, float32, string)
+	queryRowLimitChanged       func(int)
 	settingsDiagContext        string
 	settingsDiagSSHBegin       bool
 	settingsDiagSSHDone        bool
@@ -229,6 +231,8 @@ func NewView() *View {
 	v.fontSelect.Width = unit.Dp(settingsDetailSelectWidth)
 	v.sshTerminalFontSelect = components.NewSelectBox([]string{"Consolas", "JetBrains Mono", "Cascadia Mono", "Courier New"}, "")
 	v.sshTerminalFontSelect.Width = unit.Dp(settingsDetailSelectWidth)
+	v.rowLimitSelect = components.NewSelectBox(queryRowLimitLabels(), "")
+	v.rowLimitSelect.Width = unit.Dp(settingsDetailSelectWidth)
 	v.densitySelect.Selected = densityIndex(v.settings.Density)
 	v.fontSelect.Selected = fontIndex(v.settings.EditorFont)
 	v.sshTerminalFontSelect.Selected = fontIndex(v.settings.EffectiveSSHTerminalFont())
@@ -271,6 +275,15 @@ func (v *View) SetSSHTerminalSettingsChanged(fn func(string, float32, string)) {
 	if fn != nil {
 		s := v.settings.WithDefaults()
 		fn(s.EffectiveSSHTerminalFont(), s.EffectiveSSHTerminalFontSize(), s.EffectiveSSHTerminalBackground())
+	}
+}
+
+// SetQueryRowLimitChanged 在「默认行数上限」变化后通知 SQL 查询模块。
+// 注册回调时立即发送一次当前值，确保用户没打开过设置中心也按持久化偏好执行。
+func (v *View) SetQueryRowLimitChanged(fn func(int)) {
+	v.queryRowLimitChanged = fn
+	if fn != nil {
+		fn(v.settings.WithDefaults().EffectiveQueryRowLimit())
 	}
 }
 

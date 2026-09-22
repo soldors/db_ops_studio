@@ -39,6 +39,9 @@ type AppSettings struct {
 	SSHTerminalFontSize float32 `json:"ssh_terminal_font_size,omitempty"`
 	// SSHTerminalBackground SSH 终端背景模式：follow、dark 或 light。
 	SSHTerminalBackground string `json:"ssh_terminal_background,omitempty"`
+	// QueryRowLimit 是 SQL 查询结果集的熔断行数。nil 表示沿用 DefaultQueryRowLimit，
+	// 显式 0 表示不限；两者都必须能存进文件，所以用指针而不是零值缺省。
+	QueryRowLimit *int `json:"query_row_limit,omitempty"`
 	// SkinVersion 界面皮肤基线代次，见 CurrentSkinVersion。
 	SkinVersion int `json:"skin_version,omitempty"`
 }
@@ -74,6 +77,9 @@ func (s AppSettings) ToggleFavorite(id string) AppSettings {
 // BoolPtr 返回布尔值指针，便于配置默认值声明。
 func BoolPtr(v bool) *bool { return &v }
 
+// IntPtr 返回整数值指针，便于「0 是有意义的取值」的配置项声明默认值。
+func IntPtr(v int) *int { return &v }
+
 // WithDefaults 返回补齐默认值后的设置副本。零值字段仍保持可序列化的显式配置。
 func (s AppSettings) WithDefaults() AppSettings {
 	if s.Theme == "" {
@@ -105,6 +111,9 @@ func (s AppSettings) WithDefaults() AppSettings {
 	}
 	if s.SSHTerminalBackground == "" {
 		s.SSHTerminalBackground = SSHTerminalBackgroundFollow
+	}
+	if s.QueryRowLimit == nil {
+		s.QueryRowLimit = IntPtr(DefaultQueryRowLimit)
 	}
 	return s
 }
@@ -188,6 +197,14 @@ func (s AppSettings) EffectiveSSHTerminalBackground() string {
 	}
 }
 
+// EffectiveQueryRowLimit 返回当前应生效的结果集熔断行数，0 表示不限。
+func (s AppSettings) EffectiveQueryRowLimit() int {
+	if s.QueryRowLimit == nil || *s.QueryRowLimit < 0 {
+		return DefaultQueryRowLimit
+	}
+	return *s.QueryRowLimit
+}
+
 // DefaultSSHDownloadPath 返回 SFTP 下载的默认目录。
 func DefaultSSHDownloadPath() string {
 	home, err := os.UserHomeDir()
@@ -251,6 +268,14 @@ const (
 	SSHTerminalBackgroundFollow = "follow"
 	SSHTerminalBackgroundDark   = "dark"
 	SSHTerminalBackgroundLight  = "light"
+
+	// DefaultQueryRowLimit 是查询结果集默认熔断的行数。实测一次 26165 行 × 169 列的
+	// 查询把堆峰值推到 502MB，而每行只值 3.3KB——限制行数比任何事后清理都直接。
+	// 1000 行约 5 页网格，够看结构又不至于让宽表吃掉几百兆。
+	DefaultQueryRowLimit = 1000
+	// QueryRowLimitUnlimited 是「不限行数」的显式取值，与「没设置过」的可区分，
+	// 所以设置项存成 *int。
+	QueryRowLimitUnlimited = 0
 )
 
 // LoadAppSettings 读取全局偏好；文件不存在或损坏时返回零值（深色默认）。

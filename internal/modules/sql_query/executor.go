@@ -17,6 +17,9 @@ type ResultColumn struct {
 type ResultSet struct {
 	Columns []ResultColumn
 	Rows    [][]string
+	// Truncated 表示读取在达到行数上限时被主动中止，数据库后面还有行没取。
+	// 界面靠它把「已截断」写进状态栏和页签标题，避免把前 N 行当成全量结果。
+	Truncated bool
 }
 
 // QueryTab 对应一个查询 Tab：独占一条 *sql.Conn。
@@ -73,14 +76,16 @@ func (t *QueryTab) Execute(ctx context.Context, query string) (ResultSet, error)
 		return ResultSet{}, err
 	}
 	defer rows.Close()
-	return readSQLResult(rows)
+	return readSQLResult(rows, 0)
 }
 
 // readSQLResult reads the first tabular result returned by database/sql.
 // Some drivers emit an empty result set before the actual SELECT (for example
 // after a session/database command), and some populate metadata only after
 // the first Next call. Both cases must be handled before creating scan targets.
-func readSQLResult(rows *sql.Rows) (ResultSet, error) {
+//
+// limit 大于 0 时是最多取回的行数，取满即中止读取并置 Truncated；0 表示不限。
+func readSQLResult(rows *sql.Rows, limit int) (ResultSet, error) {
 	var sawRowsWithoutColumns bool
 	var emptyResult *ResultSet
 
@@ -115,14 +120,14 @@ func readSQLResult(rows *sql.Rows) (ResultSet, error) {
 			if err := appendCurrentRow(rows, &rs, columnCount); err != nil {
 				return ResultSet{}, err
 			}
-			if err := appendRemainingRows(rows, &rs, columnCount); err != nil {
+			if err := appendRemainingRows(rows, &rs, columnCount, limit); err != nil {
 				return ResultSet{}, err
 			}
 			return normalizeResultSet(rs), nil
 		}
 
 		rs := makeResultSetColumns(names, types, columnCount)
-		if err := appendRemainingRows(rows, &rs, columnCount); err != nil {
+		if err := appendRemainingRows(rows, &rs, columnCount, limit); err != nil {
 			return ResultSet{}, err
 		}
 		rs = normalizeResultSet(rs)
@@ -184,8 +189,14 @@ func appendCurrentRow(rows *sql.Rows, rs *ResultSet, n int) error {
 	return nil
 }
 
-func appendRemainingRows(rows *sql.Rows, rs *ResultSet, n int) error {
+func appendRemainingRows(rows *sql.Rows, rs *ResultSet, n, limit int) error {
 	for rows.Next() {
+		// 取满后停在「已经多拿到一行」的位置上：Truncated 因此是证据而不是猜测，
+		// 恰好等于上限的结果集不会被误报成截断。剩下的行交给 rows.Close() 处置。
+		if limit > 0 && len(rs.Rows) >= limit {
+			rs.Truncated = true
+			return nil
+		}
 		if err := appendCurrentRow(rows, rs, n); err != nil {
 			return err
 		}

@@ -61,7 +61,7 @@ func TestExecuteQueryRunsEveryStatementAndReturnsLastResult(t *testing.T) {
 		"UPDATE t SET x = 1": 3,
 	})
 
-	rs, count, err := v.executeQuery(context.Background(), driverName, "dsn", "SELECT 1; UPDATE t SET x = 1; SELECT 2;", &prof, "")
+	rs, count, err := v.executeQuery(context.Background(), driverName, "dsn", "SELECT 1; UPDATE t SET x = 1; SELECT 2;", &prof, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

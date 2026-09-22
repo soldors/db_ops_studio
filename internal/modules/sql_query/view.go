@@ -183,6 +183,7 @@ type View struct {
 	refreshing              bool
 	queryRunning            bool
 	exportRunning           bool
+	queryRowLimit           int
 	pendingEditorFocus      bool // 新建/切换页签后把键盘焦点交给该页编辑器，本帧消费
 	queryCancel             context.CancelFunc
 	selectedTreePath        string
@@ -290,6 +291,8 @@ func NewView() *View {
 		resultCollapse: components.NewButton("收起", "", components.ButtonTonal),
 	}
 	v.ctx, v.cancel = context.WithCancel(context.Background())
+	// 用户可能从没打开过设置中心，熔断行数也要在首次执行前就位。
+	v.queryRowLimit = config.LoadAppSettings().WithDefaults().EffectiveQueryRowLimit()
 	v.Instance.Highlight = true
 	v.QueryTab.Selected = true
 	v.ResultTab.Selected = true
@@ -403,6 +406,15 @@ func (v *View) setStatus(msg string) {
 // async database metadata must explicitly invalidate the window.
 func (v *View) SetInvalidate(fn func()) {
 	v.invalidate = fn
+}
+
+// SetQueryRowLimit 应用结果集熔断行数：0 表示不限。已经在跑的查询不受影响，
+// 下一次执行才按新上限读取，所以不需要为改设置而重开页签。
+func (v *View) SetQueryRowLimit(limit int) {
+	if limit < 0 {
+		limit = 0
+	}
+	v.queryRowLimit = limit
 }
 
 func (v *View) enqueueLoadResult(fn func()) {
@@ -656,9 +668,11 @@ func (v *View) runQuery() {
 	v.queryRunning = true
 	page.Status = "查询执行中..."
 	start := time.Now()
+	// 读取发生在后台 goroutine，上限在这里取一次快照，避免与设置回调竞态。
+	rowLimit := v.queryRowLimit
 
 	go func(page *QueryPage, profile *config.ConnectionProfile, databaseName string) {
-		rs, stmtCount, err := v.executeQuery(ctx, driver, dsn, sqlText, profile, databaseName)
+		rs, stmtCount, err := v.executeQuery(ctx, driver, dsn, sqlText, profile, databaseName, rowLimit)
 		duration := time.Since(start)
 		v.enqueueLoadResult(func() {
 			v.queryRunning = false
@@ -680,6 +694,11 @@ func (v *View) runQuery() {
 			} else {
 				v.setStatus(fmt.Sprintf("查询成功: %d 行，%d 列，耗时 %d ms", len(rs.Rows), len(rs.Columns), duration.Milliseconds()))
 			}
+			if rs.Truncated {
+				// 截断必须写在脸上：排序和导出都只覆盖已读到的行，
+				// 不说明就等于让用户把前 N 行当成全量结果。
+				v.setStatus(fmt.Sprintf("%s（已达行数上限 %d，后续行未读取；可在设置中心调整「默认行数上限」）", v.status, rowLimit))
+			}
 			page.Status = v.status
 		})
 	}(page, &queryProfile, databaseName)
@@ -691,7 +710,7 @@ func (v *View) cancelQuery() {
 	}
 }
 
-func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p *config.ConnectionProfile, databaseName string) (ResultSet, int, error) {
+func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p *config.ConnectionProfile, databaseName string, rowLimit int) (ResultSet, int, error) {
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
 		return ResultSet{}, 0, err
@@ -735,7 +754,7 @@ func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p 
 		executed   int
 	)
 	for _, stmt := range statements {
-		rs, hasResult, _, err := executeSQLStatement(ctx, conn, stmt)
+		rs, hasResult, _, err := executeSQLStatement(ctx, conn, stmt, rowLimit)
 		if err != nil {
 			return ResultSet{}, executed, err
 		}
@@ -810,9 +829,18 @@ func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 	page.Grid.SetSort(-1, true)
 	page.Grid.SetPage(0)
 	page.ShowMessage = false
-	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", len(rs.Rows))
+	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行%s)", len(rs.Rows), truncatedSuffix(rs.Truncated))
 	v.MessageTab.Selected = false
 	v.ResultTab.Selected = true
+}
+
+// truncatedSuffix 是结果被行数上限熔断时常驻在页签标题上的标记。
+// 状态栏的提示会被后续操作冲掉，页签不会，所以两处都写。
+func truncatedSuffix(truncated bool) string {
+	if !truncated {
+		return ""
+	}
+	return "·已截断"
 }
 
 // MemoryReport 供 Shell 的运行期内存取证采样调用，只在 UI 线程跑。

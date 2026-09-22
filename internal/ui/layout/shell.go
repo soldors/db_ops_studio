@@ -124,6 +124,7 @@ func NewShell() *Shell {
 	settingsView := settings.NewView()
 	settingsView.SetSSHDownloadPathChanged(sshView.SetDownloadPath)
 	settingsView.SetSSHTerminalSettingsChanged(sshView.SetSSHTerminalSettings)
+	settingsView.SetQueryRowLimitChanged(queryView.SetQueryRowLimit)
 	s := &Shell{
 		Active:            ModuleHome,
 		queryView:         queryView,

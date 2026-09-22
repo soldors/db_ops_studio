@@ -14,10 +14,10 @@ func TestAppSettingsRoundTrip(t *testing.T) {
 		t.Fatalf("无配置文件时应返回零值, got theme=%q", s.Theme)
 	}
 
-	if err := SaveAppSettings(AppSettings{Theme: ThemeLight, Accent: AccentBlue, UIScale: 1.25, Density: DensityCompact, EditorFont: "JetBrains Mono", EditorFontSize: 13.5, EditorAutoIndent: BoolPtr(false), EditorWordWrap: true, ConfirmOnExit: true, SSHDownloadPath: `C:\Downloads\DBOpsStudio`, SSHTerminalFont: "JetBrains Mono", SSHTerminalFontSize: 16.5, SSHTerminalBackground: SSHTerminalBackgroundLight}); err != nil {
+	if err := SaveAppSettings(AppSettings{Theme: ThemeLight, Accent: AccentBlue, UIScale: 1.25, Density: DensityCompact, EditorFont: "JetBrains Mono", EditorFontSize: 13.5, EditorAutoIndent: BoolPtr(false), EditorWordWrap: true, ConfirmOnExit: true, SSHDownloadPath: `C:\Downloads\DBOpsStudio`, SSHTerminalFont: "JetBrains Mono", SSHTerminalFontSize: 16.5, SSHTerminalBackground: SSHTerminalBackgroundLight, QueryRowLimit: IntPtr(500)}); err != nil {
 		t.Fatalf("SaveAppSettings: %v", err)
 	}
-	if s := LoadAppSettings(); s.Theme != ThemeLight || s.Accent != AccentBlue || s.UIScale != 1.25 || s.Density != DensityCompact || s.EditorFont != "JetBrains Mono" || s.EditorFontSize != 13.5 || s.EditorAutoIndent == nil || *s.EditorAutoIndent || !s.EditorWordWrap || !s.ConfirmOnExit || s.SSHDownloadPath != `C:\Downloads\DBOpsStudio` || s.SSHTerminalFont != "JetBrains Mono" || s.SSHTerminalFontSize != 16.5 || s.SSHTerminalBackground != SSHTerminalBackgroundLight {
+	if s := LoadAppSettings(); s.Theme != ThemeLight || s.Accent != AccentBlue || s.UIScale != 1.25 || s.Density != DensityCompact || s.EditorFont != "JetBrains Mono" || s.EditorFontSize != 13.5 || s.EditorAutoIndent == nil || *s.EditorAutoIndent || !s.EditorWordWrap || !s.ConfirmOnExit || s.SSHDownloadPath != `C:\Downloads\DBOpsStudio` || s.SSHTerminalFont != "JetBrains Mono" || s.SSHTerminalFontSize != 16.5 || s.SSHTerminalBackground != SSHTerminalBackgroundLight || s.QueryRowLimit == nil || *s.QueryRowLimit != 500 {
 		t.Fatalf("round-trip settings = %+v, want all new fields preserved", s)
 	}
 
@@ -25,6 +25,29 @@ func TestAppSettingsRoundTrip(t *testing.T) {
 	path := filepath.Join(os.Getenv("APPDATA"), AppDirName, AppSettingsFileName)
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("偏好文件未生成: %v", err)
+	}
+}
+
+// TestQueryRowLimitDistinguishesUnlimitedFromUnset 记录 *int 的理由：
+// 「不限」必须是能存进文件的显式取值，不能被默认值当成「没设置过」吃掉。
+func TestQueryRowLimitDistinguishesUnlimitedFromUnset(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+
+	if got := LoadAppSettings().WithDefaults().EffectiveQueryRowLimit(); got != DefaultQueryRowLimit {
+		t.Fatalf("未设置时的熔断行数=%d，期望默认 %d", got, DefaultQueryRowLimit)
+	}
+	if err := SaveAppSettings(AppSettings{QueryRowLimit: IntPtr(QueryRowLimitUnlimited)}); err != nil {
+		t.Fatalf("SaveAppSettings: %v", err)
+	}
+	loaded := LoadAppSettings()
+	if loaded.QueryRowLimit == nil {
+		t.Fatal("「不限」丢失：query_row_limit 必须显式持久化")
+	}
+	if got := loaded.WithDefaults().EffectiveQueryRowLimit(); got != QueryRowLimitUnlimited {
+		t.Fatalf("持久化后的熔断行数=%d，期望 0（不限）", got)
+	}
+	if got := (AppSettings{QueryRowLimit: IntPtr(-1)}).EffectiveQueryRowLimit(); got != DefaultQueryRowLimit {
+		t.Fatalf("负数应回落到默认，got %d", got)
 	}
 }
 

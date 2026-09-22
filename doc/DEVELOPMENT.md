@@ -25,6 +25,11 @@
 2. 原型中存在、当前代码里没有的功能（例如格式化的输出只读面板、SQL 执行计划图、锁等待热力时间线）**先搁置**，不在换肤阶段顺手造数据或造假接口。
 3. 旧版泛紫 / MD3 底色（`#141218`、`#D0BCFF`、`#4F378B`、`#f5f3f7` 等）在副本内已彻底肃清，不得回流。
 
+红线之外另有三处**经用户单独授权、按产品/内存需求新增**的例外，都不属于换肤，回并基线时须单独挑拣：
+① API 请求收藏的加密持久化（见 6.4）；② 内存削峰改造改到了结果集的持有形状与导出快照（见 3.17，
+`applyResult` 不再保留第二份单元格索引）；③ SQL 查询结果集的默认行数上限，改到了读取循环本身（见 3.19）。
+除此之外，副本内没有别的改动触碰数据获取、解析或持久化。
+
 **两个可执行文件共用同一个数据目录** `%APPDATA%\DBOpsStudio2026\`（Profile、`app_config.enc`、`history.db`、`app_settings.json`）。因此：
 
 - 不要在两边同时写入同一份历史库；验证时先关掉另一个。
@@ -32,7 +37,10 @@
 
 **Git 现状（务必先看）**：副本与基线是**同一个仓库的两份工作副本**（`origin=https://github.com/soldors/db_ops_studio.git`，两边 HEAD 都是 `4c73620`）。
 
-- 副本的 Phase 6 改动目前**全部是未提交的工作区状态**：35 个修改 + 8 个新增文件。任何 `git checkout -- .`、`git reset --hard`、`git clean -fd` 都会直接抹掉整个换肤成果，执行前必须先提交或另存备份。
+- 副本的 Phase 6 改动自 2026-09-21 起**按主题分笔提交在本地分支 `feat/ui-phase6-dark-ops`**（`main` 仍是 `4c73620`，
+  一笔都没合入、也没推送），工作区只保留当次未提交的改动。早期文档写的「全部是未提交的工作区状态（35 改 + 8 新增）」
+  已经作废；但结论不变——`git checkout -- .`、`git reset --hard`、`git clean -fd` 仍会抹掉工作区里那一笔尚未提交的
+  工作，执行前先 `git status` 看清并先提交或另存备份。
 - 在副本里 `git push` 会推到与基线相同的远端，需要用户明确授权后才可做；副本的换肤提交放在分支 `feat/ui-phase6-dark-ops`，本地未推送。
 - 副本里这 5 个改动**不是** Phase 6 产生的，是从基线脏工作区一起复制过来的：`third_party/gioui/app/internal/windows/windows.go`、`third_party/gioui/app/os_windows.go`、`cmd/studio/window_transitions_windows_test.go`、`third_party/gioui/app/window_mode_windows.go`、`third_party/gioui/app/window_mode_windows_test.go`（窗口生命周期/原生最大化那批），另有从基线继承、现已在副本提交的两份高保真原型 `doc/fluent2.html`、`doc/vscode.html`（基线侧已改为 `.gitignore` 忽略，视觉稿不进发布线）。区分归属时以本节列表为准，勿把它们当作换肤改动回并。
 - 基线侧自 09-21 起已回补四个交互缺陷，并在 09-22 修掉了 `cmd/themecheck` 长期误报的亮色 FAIL；这些提交都在基线的独立分支 `fix/ui-interaction-backport` 上且**未推送**，`main` 仍等于 `origin/main`，即与已发布产物一致。归属与根因见基线文档第十一节 09-21 / 09-22 各行。
@@ -669,6 +677,78 @@ panic 会带走整个应用。
 与让 GC 更早收（一行 `debug.SetGCPercent`）两条路，两者都要另行授权；另有一项零成本的实机复核：
 把大结果集摊开着静置几分钟，看 `idle` 是否被 scavenger 还给系统（本机日志只跑到 54 秒）。
 
+——其中「结果集行数上限」已于 2026-09-22 经授权落地，做法见 3.19；流式导出与 `SetGCPercent` 仍待授权。
+
+### 3.19 结果集熔断发生在读取阶段，不是读完再丢（Row Limit）
+
+产品口径由用户当日给出：**「系统设置里加上选项，可以设置查询返回所有的数据，或者返回固定的查询行数。」**
+落点是一个持久化的「默认行数上限」，不是界面层的截断显示。
+
+**为什么必须落在读取阶段。** 3.17/3.18 已经把量级算清：每行的代价约 3.3KB（170 个 16 字节切片头 = 2720B，
+加本行文本 577B），26165 行那次把执行期峰值顶到 `inuse=502.3MB`。如果先读完再 `rs.Rows = rs.Rows[:limit]`，
+几百兆照样在堆上走一趟——峰值一分不少，只砍稳态，而任务管理器看的是峰值。所以现在是在
+`appendRemainingRows` 的循环里停：
+
+```go
+for rows.Next() {
+    if limit > 0 && len(rs.Rows) >= limit {
+        rs.Truncated = true
+        return nil
+    }
+    ...
+}
+```
+
+剩下的行没人读，交给 `rows.Close()`（`executeQuery` 里 `defer conn.Close()`/`rows.Close()`）丢弃。
+峰值与稳态一起受控，1000 行只值 3.3MB。
+
+**截断是证据，不是猜测。** 循环是在 `rows.Next()` 已经多取出**一行**之后才 return 的，所以
+`Truncated = true` 意味着数据库确实还有下一行；恰好等于上限的结果集不会被误报成截断。
+代价是一次多余的 `Next()`（驱动只往已有缓冲吐行，不会再发查询），换来的是不必另开 `COUNT(*)`——
+那要第二次访问数据库，而且改写原语句语义（`TOP`/`OFFSET`/聚合的计数并不等价）。
+
+**配置语义用 `*int`。** `AppSettings.QueryRowLimit` 是指针：`nil` = 用户从没设置过 → `DefaultQueryRowLimit`
+（1000），显式 `0` = 不限（`QueryRowLimitUnlimited`）。「不限」必须是能落进 `app_settings.json`、
+且加载后不被 `WithDefaults()` 当成缺省吃掉的取值，所以不能用「0 表示默认」的写法。
+`EffectiveQueryRowLimit()` 顺带把负数回落成默认，`IntPtr` 是给这类「0 有意义」的配置项声明默认值用的。
+
+**生效路径两条，都不是轮询。** ① `sql_query.NewView()` 启动时读一次持久化偏好（与 `ssh_terminal.NewView()`
+同一先例）——用户可能从没打开过设置中心，熔断行数也要在首次执行前就位；② 设置中心改档位时经
+`settings.SetQueryRowLimitChanged` → `sql_query.SetQueryRowLimit` 实时下发（与
+`SetSSHTerminalSettingsChanged` 同一先例，注册回调时立即回灌一次当前值，所以两条路不会打架）。
+`runQuery` 在起后台读取协程**之前**把 `v.queryRowLimit` 取成局部快照再往下传，读取侧不再跨线程读 UI 字段；
+已经在跑的查询不受影响，下一次执行按新上限读取，因此改设置不必重开页签。
+
+**设置树与选项。** 新增分组「数据库与查询」（`nodeDatabase`，图标 `icons.IconDatabase`）排在编辑器与通用之间，
+叶子「默认行数上限 (Row Limit)」→ `nodeRowLimit`，档位 `不限 / 100 / 500 / 1000 / 5000 / 10000`。
+`rowLimitIndex` 把列表外的历史值回落到默认档，`rowLimitValue` 越界返回默认值，所以旧文件里的野值不会读成空档。
+顺带把 `clicks` 数组改成按最后一个节点 id 定长（`[nodeSSHTerminalBackground + 1]widget.Clickable`），
+新增设置项时不必再记得手改数组大小。提交条件比对的是「下拉映射出的值 vs 偏好」而不是「这一帧 vs 上一帧的
+下标」——档位由 `applyRuntimeSettings` 从偏好回灌，任何一侧变化都会收敛，不依赖易漏的「变化前快照」。
+
+**三处限制写在脸上，不藏。** ① 排序、导出（CSV/XLS/XLSX）与复制都只覆盖**已读回的行**（`exportResult`
+读 `page.Grid.Rows`），上限因此同时是导出的上限——要导全量就把档位调到「不限」再执行。这也是没有顺手把
+导出改成流式的原因：那会悄悄改变「导出内容 = 屏幕内容」的既有口径。② 截断标记落在两处：状态栏
+「（已达行数上限 N，后续行未读取；可在设置中心调整「默认行数上限」）」会被后续操作冲掉，页签标题
+「结果集 1 (N 行·已截断)」不会。③ 这一行设置**不在 1:1 原型里**（`doc/db_ops_studio_complete_suite.html`
+的全局设置树没有该分组），属于按用户当日要求新增的产品能力，不计入换肤偏差。
+
+**没有做翻页式懒取**（「默认只查 1000 行，按上下页续取」）。两条机制都不划算：保留 `*sql.Rows` 与连接
+要在半读的 SELECT 上长期持共享锁（SQL Server），还得管页签切换/刷新/关闭的生命周期；改写 SQL 加
+`OFFSET/FETCH` 需要稳定 `ORDER BY`，且 DML、`WITH`、多语句批包都套不进去。而 `PageCount()` 由
+`len(g.Rows)` 推总页数、分页器印「起止行 / 总行数」（`datagrid_sort.go`），只读一页就会让这两处说谎。
+当前实现是「上限 + 显式截断标记」，不假装屏幕上那是全量。
+
+**闸门 8 条**：`TestReadSQLResultStopsReadingAtRowLimit`（五档表驱动：不限 / 上限小于行数 / 上限等于行数 /
+上限大于行数 / 上限一行，并让 fake 驱动记「真正交出的行数」，钉住熔断发生在读取阶段而不是读完再丢）、
+`TestApplyResultMarksTruncatedInTabLabel`、`TestNewViewUsesPersistedRowLimit`、
+`TestQueryRowLimitDistinguishesUnlimitedFromUnset`（含「不限」保存后重载不丢、负值回落）、
+`TestQueryRowLimitSelectPersistsAndNotifies`（注册回调立即下发 + 选「不限」落成显式 0 并持久化）、
+`TestQueryRowLimitSelectReflectsExternalChange`、`TestDatabaseSettingsPageRendersRowLimit`、
+`TestRowLimitOptionMapping`。gofmt、全量 test、vet(amd64+386)、`themecheck`、`bash build.sh` 全绿。
+**削峰还剩两刀未授权**：`applyResult` 那份双写（3.17 实测 78MB）与流式导出（XLSX 用 `excelize.NewStreamWriter`、
+XLS 由 `strings.Builder` 改为直接写文件）。
+
 ---
 
 ## 四、工程目录与文件说明
@@ -684,7 +764,7 @@ db_ops_studio_ui/
 │   │   ├── cipher.go          # AES-256-GCM 加解密、主密钥管理
 │   │   ├── paths.go           # %APPDATA%\DBOpsStudio2026 路径
 │   │   ├── profile.go         # 连接 Profile 数据模型与加密存储
-│   │   ├── appsettings.go     # 非敏感应用偏好（主题、编辑器、SSH 下载路径）持久化
+│   │   ├── appsettings.go     # 非敏感应用偏好（主题、编辑器、SSH 下载路径、查询行数上限）持久化
 │   │   └── cipher_test.go
 │   ├── diagnostics/
 │   │   ├── oracle_log.go      # Oracle 跟踪独立诊断日志
@@ -747,6 +827,7 @@ db_ops_studio_ui/
 | Phase 6 | MSSQL 跟踪筛选行窄窗口折行（`NaturalWidths` + `PackRows`，见 3.14） | ✅ 已完成，业务逻辑零改动 |
 | Phase 6 | 动作控件点击后键盘焦点归还原持有者（focus home，见 3.13） | ✅ 已完成，业务逻辑零改动 |
 | Phase 6 | 自适应列宽内容指纹改逐字节混合（补等长替换漏测，见 3.7） | ✅ 已完成 |
+| Phase 6 | 查询结果集默认行数上限（设置中心「数据库与查询」，读取阶段熔断，见 3.19） | ✅ 已完成。**按用户当日要求新增的产品能力**，不在 1:1 原型里，且改动了结果集读取路径（不是纯换肤） |
 | Phase 6 | 原型独有功能（格式化输出面板、执行计划图、锁等待时间线） | ⏸ 按约定搁置，待产品确认 |
 | Phase 6 | Win7 SP1 裸机视觉验收与回并基线 | ⏳ 未开始 |
 
@@ -785,7 +866,7 @@ db_ops_studio_ui/
 - 数据库连接库：MSSQL / Oracle / MySQL（兼容 MariaDB）
 - SSH 主机凭据
 - API 环境变量
-- 全局设置：应用级偏好（外观主题、编辑器和 SSH 下载路径）
+- 全局设置：应用级偏好（外观主题、编辑器、SSH 下载路径和查询默认行数上限）
 
 **CRUD**
 
@@ -832,6 +913,15 @@ db_ops_studio_ui/
 - 全局设置树新增与“外观”“编辑器”“通用”同级的“SSH”节点，提供“下载路径”配置。
 - 下载路径保存在 `%APPDATA%\DBOpsStudio2026\app_settings.json` 的 `ssh_download_path` 字段；为空时默认使用 `%USERPROFILE%\Downloads\DBOpsStudio`。
 - 设置页使用与 SFTP 抽屉相同的 Windows 原生目录选择器；选择按钮在设置页布局前统一处理，选择器由独立 `DbOpsStudio.exe --dbops-folder-picker` 子进程承载，并在子进程内使用 STA 线程和置前处理，不绑定 Gio HWND，避免系统模态消息循环影响主窗口；选择结果回到 Gio 帧循环后回填，保存后会通知同进程 SSH 视图。程序启动和选择器子进程入口都会写入 `picker.log`，排查卡死时查看该文件最后一条阶段记录，并用 `startup.log` 的 `picker.log.path` 核对实际路径。
+
+**全局设置 · 数据库与查询（默认行数上限）**
+
+- 全局设置树新增与“外观”“编辑器”“通用”“SSH”同级的“数据库与查询”节点（排在编辑器与通用之间），叶子“默认行数上限 (Row Limit)”。
+- 档位：不限 / 100 / 500 / 1000 / 5000 / 10000；默认 1000。持久化为 `app_settings.json` 的 `query_row_limit`，
+  用 `*int` 存写，因此“不限”（显式 `0`）与“没设置过”（字段缺省 → 1000）是两个可区分、都能往返的取值。
+- 改动即时生效但只作用于**下一次执行**：已打开页签无需重开，正在跑的查询按启动时的快照读完。
+- 熔断发生在读取阶段（不是读完再截），结果集后面的行不再从数据库取回；状态栏与结果页签标题都会标“已截断”。
+- 机制、限制与闸门见 3.19。
 
 **全局设置 · 详情滚动布局**
 
@@ -1064,6 +1154,7 @@ go run ./cmd/themecheck      # 输出 40/40 PASS + 14 张截图
 9. 切换到“全局设置”页签，可一键切换浅色 / 深色主题；选择立即生效并自动保存，下次启动按所选主题打开。
 10. 在全局设置树的“SSH → 下载路径”中输入本地目录，或点击文件夹按钮选择目录；SFTP 下载时会自动创建该目录。
 11. 在全局设置树的“SSH”下选择终端字体、字号和背景主题；修改后已打开的 SSH 终端立即生效，背景选择默认为“跟随主题”。
+12. 在全局设置树的“数据库与查询 → 默认行数上限”里选择查询结果集的熔断行数（默认 1000 行，可选 100/500/1000/5000/10000 或“不限”）；改动即时生效于下一次执行，结果被截断时状态栏与结果页签都会标注。排序、导出与复制只覆盖已读回的行，要处理全量就选“不限”再执行（见 3.19）。
 
 ---
 
@@ -1108,7 +1199,7 @@ go run ./cmd/themecheck                      # UI 像素回归闸门，见 6.7
 ```
 
 当前结果（2026-09-22，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发
-+ DataGrid 列排序与分页 + SelectBox 下拉键盘导航 + 列表行三态统一）：
++ DataGrid 列排序与分页 + SelectBox 下拉键盘导航 + 列表行三态统一 + 查询默认行数上限）：
 `go1.20` 下 `gofmt -l` 无输出；
 `go test ./internal/... -count=1`
 全部 `ok`（config / api_client / home / mssql_profiler / oracle_profiler / settings / sql_query /
@@ -1144,6 +1235,12 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 `TestSnapshotExportPageSharesCellSlices`，见 3.17）。
 字体回退的闸门在 `theme/preferences_test.go`（`TestTypefaceWithCJKFallback`：五条表驱动 + 一条设置往返，
 锁住「只追加不替换」「可重复调用不叠加」与「兜底名必须带 UI」，见 3.18）。
+查询行数熔断的闸门 8 条：`sql_query/executor_test.go` 的 `TestReadSQLResultStopsReadingAtRowLimit`
+（五档表驱动，fake 驱动另记「真正交出的行数」，锁住熔断发生在读取阶段而非读完再丢）、
+`sql_query/view_test.go` 的 `TestApplyResultMarksTruncatedInTabLabel` 与 `TestNewViewUsesPersistedRowLimit`、
+`config/appsettings_test.go` 的 `TestQueryRowLimitDistinguishesUnlimitedFromUnset`（「不限」与「没设置过」
+必须是两个取值，保存重载不丢）、`settings/query_row_limit_test.go` 四条（下发+持久化、外部改动回灌档位、
+新页可完整布局、档位映射往返），见 3.19。
 排序与分页的闸门在 `datagrid_sort_test.go`（11 条）：置换表不得改写 `Rows`、三态循环、流式追加重排、
 分页切片与越界钳制、排序 + 分页下的视图→数据映射、单页不画分页条；另有三条走真实 `input.Router` 的
 交互断言——「拖动列宽不得顺手翻排序」（含 4 个列边界坐标）、「降序 + 第 2 页时行点击仍回报原始下标」、
@@ -1164,8 +1261,8 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 31,224,320 字节 | `69C8AE20A3AC813D1322950630534C68BE2066C4B2DBCB430538005D780379E8` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,671,296 字节 | `288ECCBD5B5A3569D1DC260E8178A02518CB02B7338930FC1A50728A9AE2892F` |
+| `bin/DbOpsStudio.exe` | x64 | 31,240,192 字节 | `546DAADC42BE90DFAC4F507DB3BE71A8605ED83C3D412B39A79DBE632CC12188` |
+| `bin/DbOpsStudio-x86.exe` | x86 | 23,684,096 字节 | `4B1AB070B0D4A92B242FE39B360563E539076ECB505CC1833CF2CDACA9AD880D` |
 
 > 窗口标题末尾带构建标记（副本为 `20260903a-ui`，冻结基线为 `20260903a`），用于确认运行的是哪一份产物。
 > 哈希只用于辨认「同一次构建」：PE 头里有链接时间戳，源码不变重新构建哈希也会变，因此比对哈希前要先看字节数是否一致。
@@ -1289,6 +1386,12 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
   是**逐步多出一行**还是在某个宽度突然挤成一团；折行处是否切在语义相近的 chip 之间（当前按原始顺序贪心装箱，
   不保证「错误类 chip 全在第一行」）；两行/三行时色带高度是否把第二行完整包住、行尾「☑ 滚屏」始终不被盖住；
   125%/150% DPI 下折行点会比进程内闸门（1px/dp）更早出现，属预期。
+- 查询默认行数上限（2026-09-22 新增，见 3.19 / 6.2）：设置中心左侧树里新增的「数据库与查询」分组是否与其余
+  四组同级、展开态与图标是否协调，「默认行数上限」下拉在 760dp 详情页里的宽度与右侧留白是否与其他设置页一致；
+  改档后**不重启**直接再执行一次查询，确认新上限立即生效、页签标题带「·已截断」；切到「不限」跑一次大结果，
+  肉眼看是否真的取回全部行（并留意内存，这一档就是 3.18 那 502MB 峰值的来源）；从「不限」改回默认档后重开程序，
+  偏好是否仍是 1000 而不是被「不限」带跑。基线安装升级上来的 `app_settings.json` 没有 `query_row_limit` 字段，
+  首帧应读成 1000 而不是 0。
 - 动作控件的焦点归还（2026-09-22 新增，见 3.13）：在 SQL 编辑器里点一下光标定位，再点工具栏的执行/停止/导出，
   随后直接按 F5 与 Ctrl+Space，看是否**无需再点一次编辑器**就生效；SSH 终端里点过工具栏按钮后按键是否仍进终端；
   反向也要看一眼——点过结果集某行再点导出，之后 Ctrl+C 复制单元格需不需要重新点网格（当前设计需要，与修复前等价）。
@@ -1301,9 +1404,12 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
   SSH 终端里的汉字由宋体变雅黑之后，清晰度与全角对齐是否都可接受；同时看归属日志与画像里 SimSun 那一档是否真的
   不再出现（预期稳态 `heap` 再降 ~35MB、`fontscan` 那条链从 110MB 降到 ~75MB）；② 大结果摊开静置
   几分钟，看 `idle=117.7MB` 是否被 scavenger 还给操作系统、任务管理器是否自己降回 500MB 以下——本轮日志只跑到 54 秒，
-  判不了这一条；③ 若走削峰路线（3.17 的 ⑤ 行数上限＋流式导出，或 `debug.SetGCPercent`），改完要在同一档位
-  （`结果行26165 列169`）复测峰值 `inuse`，因为 `sys` 跟的是峰值不是稳态。画像机制本身不用再造轮子：越线即落盘，
-  日志里写明路径，`go tool pprof -top/-base/-peek` 足够定位到调用栈。在削峰方案定下来之前不动业务逻辑。
+  判不了这一条；③ **行数上限已落地**（见 3.19），实机要量的是它到底削掉多少：同一条 `结果行26165 列169` 的查询，
+  在默认档（1000 行）与「不限」两档各跑一次，比对执行期峰值 `inuse` 与任务管理器的 `sys`——`sys` 跟的是峰值不是
+  稳态，只看稳态会误判；顺带确认状态栏与结果页签的「已截断」标记都在，以及把档位改回「不限」后无需重启即按全量读取。
+  画像机制本身不用再造轮子：越线即落盘，日志里写明路径，`go tool pprof -top/-base/-peek` 足够定位到调用栈。
+  削峰还剩两刀**未授权**：`applyResult` 的双写（3.17 实测 78MB）与流式导出（3.19 已说明它同时是导出口径的变更），
+  以及一行 `debug.SetGCPercent`。
 
 ---
 
@@ -1425,6 +1531,7 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-22 | **【副本】** 补掉自适应列宽内容指纹的**等长替换盲区**，改 `internal/ui/components/datagrid.go` 的 `autoSignature`。旧实现对每个采样单元格只 `mix(uint64(len(cell)))`，所以「20 个 `M` 换成 20 个 `i`」（字节数相同、字形宽窄差几倍）不触发重测，列宽长期停在旧值；文档原先记的「8 位数字换 8 位汉字」其实已被字节长度差捕获，真正的盲区是等字节长的拉丁/符号替换——这条正是 §10.2 那条欠账描述失效的地方。现改为字节值也逐个混入，并保留每格 `mix(len)` 前置，使跨行拼接的 `["ab","c"]` 与 `["a","bc"]` 不撞值；列标题、`MaxWidth`、`Mono`、`Heat` 的混合照旧。代价是每轮多一趟纯字节扫描（采样上限与 4000 次排版预算的分摊都不变），比排版文本便宜约三个数量级，而漏测的代价是列宽偏窄一档。闸门：`TestAutoWidthRecalculationTrigger` 的「等长替换」期望由 `false` 改 `true`，新增 `TestAutoColumnRemeasuresEqualLengthContent`（20×`M` vs 20×`i`，断两档宽度都严格落在 `[ColumnMinWidth, ColumnMaxWidth]` 之内，这样断的是「重测发生了」而不是「夹取生效了」），`datagrid_autofit_test.go` 13→14 条。gofmt、全量 test、vet(amd64+386)、`themecheck` 40 项、`bash build.sh` 全绿。基线同源，**回补需另行授权** |
 | 09-22 | **【副本】** 第二轮取证：3.17 的堆画像把「对不上的 160MB」结清，**答案不是数据库驱动，是字体回退**（机制、探针数字与取舍全部写在新增的 3.18；本轮**只取证与改文档，未动一行代码**）。① **④ 的效果被实测确认**：同一条 `结果行26165 列169` 的查询，稳态 `heap` 406.7→324.7MB、`objs` 1,618,985→1,199,024（−42 万，正是少一份行索引），`结果文本` 仍是 15.1MB。② **画像点名**：`go tool pprof -top/-peek` 显示 412MB 那次采样里 `fontscan.loadFromDisk → font.ParseTTC → api/font.NewFont` 一条链占 110.20MB（59.8%，其中 `ParseGlyf` 64.29MB、`loader.RawTable` 44.89MB），`appendCurrentRow` 61.92MB，帧资源约 9MB——加上归属日志自报的 15.1MB 文本，账全平，没有第三种隐藏持有者。③ **根因在依赖侧的形状**：go-text v0.1.1 里 `ParseTTC` 对集合内每个面都调 `NewFont`，而 `NewFont` 一次性解析整张 `glyf`；`footprint.loadFromDisk` 只要一个面却把整个文件读完。临时探针（跑真实 `fontscan` 路径，用完即删，不入库）量到 `msyh.ttc` 18.8MB→73.5MB、`simsun.ttc` 17.5MB→69.5MB、`msyhbd.ttc` 16.1MB→67.6MB，且「只留 1 个面」与「留全部面」存活字节相同。④ **可回收的那一份**：编辑器字族 `Consolas` 无汉字，回退到 SimSun → 第二个 17.5MB 集合，实测 +34.7MB；把 CJK 族追加进 `theme.CurrentEditorFont()` 后同一探针增量 0（拉丁仍 Consolas，汉字换成已驻留的雅黑），但这是**可见字形变更**（宋体→雅黑），需授权后再改，且两处 `"monospace"` 与 `sql_highlight.go` 写死的 `"Consolas"` 要一起收口，否则省下的又被要回。⑤ **改口径的一条**：`sys` 跟的是瞬时峰值不是稳态——本轮稳态降了 82MB，`sys` 却从 484.7 涨到 **544.0MB**，因为执行期峰值 `inuse=502.3MB` 把 `heapSys` 顶到 515.5MB 且 `idle=117.7MB` 在 54 秒内没还给系统；3.16 那句「`SetGCPercent` 无效」据此限定为只对稳态成立。要回 500MB 以下只剩削峰（⑤ 行数上限＋流式导出）或让 GC 更早收两条路，**都要另行授权**；另需一次「静置几分钟看 `idle` 是否归还」的实机复核（本轮日志太短判不了）。§3.16/3.17/§10.3 三处结论跟着收了口 |
 | 09-22 | **【副本】** 经授权落地 3.18 里那笔「纯浪费」的字体回退：**只加兜底、不换字族**，预期回收 ~35MB。新增 `theme.TypefaceWithCJKFallback(family)`（只追加、不替换、可重复调用；追加的名字固定为 `Microsoft YaHei UI`，因为 `"Microsoft YaHei"` 会落到 msyh.ttc 第 0 面、同一集合再解析一遍 +36.8MB，比省下的更多），四个取用口收进来：`theme.CurrentEditorFont()`（DataGrid 单元格、热力格、SQL 编辑器、补全浮层、api_client、format 全走这里）、mssql/oracle 跟踪详情面板的 `"monospace"`、`ssh_terminal.effectiveTerminalFont()`，以及顺带把 `sql_highlight.go` 写死的 `font.Font{Typeface: "Consolas"}` 改成 `theme.CurrentEditorFont()`——那是一个既有的量/画不一致（用户改编辑器字体后高亮层仍按 Consolas 量宽）。`app_settings.json` 存的仍是用户原值，兜底只在取用时加，往返不叠加。第二轮探针（同 `fontscan` 路径，用完即删）另外证成两件事：generic 族打头时追加具体族仍然有效（`monospace, Microsoft YaHei UI` → 汉字 msyh.ttc#1、拉丁留在 DejaVu，所以两处详情面板不必换字族），以及「只留 1 个面」与「留全部面」存活字节相同——省钱的唯一办法是让查询命中**已经驻留的那个面**，不是少用字体。可见变化只有一处：编辑器/结果集/终端里的汉字从宋体变雅黑（全角宽度不变）。闸门 `TestTypefaceWithCJKFallback`（五条表驱动 + 一条设置往返）；gofmt、全量 test、vet(amd64+386)、`themecheck` 40 项全绿，`bash build.sh` 两份产物一起重建（x64 `31,224,320` / x86 `23,671,296` 字节，见第九节）。基线同源，**回补需另行授权** |
+| 09-22 | **【副本】** 按用户当日决定「系统设置里加上选项，可以设置查询返回所有的数据，或者返回固定的查询行数」实现查询结果集熔断，机制、限制与未做的翻页方案全写在新增的 3.19。① **熔断落在读取阶段**：`appendRemainingRows` 在 `limit > 0 && len(rs.Rows) >= limit` 时置 `Truncated` 并 `return nil`，剩下的行交给 `rows.Close()` 丢弃——若先读完再切片，几百兆照样过堆一次，削不掉 3.18 那笔 502MB 峰值（每行 ~3.3KB，1000 行只值 3.3MB）。② **截断是证据不是猜测**：循环是在 `rows.Next()` 已经多拿到一行之后才停的，所以恰等于上限的结果集不会误报，也不必另开 `COUNT(*)`（第二次访问数据库且改写语义）。③ **配置用 `*int`**：`query_row_limit` 的 `nil`（没设置过 → 默认 1000）与显式 `0`（不限）必须是两个能往返的取值，`EffectiveQueryRowLimit()` 另把负数回落默认；`IntPtr` 是给这类「0 有意义」的项声明默认值用的。④ **生效走两条既有先例**：`sql_query.NewView()` 启动读一次持久化偏好（同 `ssh_terminal.NewView()`，用户可能从没开过设置中心），设置中心改档经 `SetQueryRowLimitChanged` → `SetQueryRowLimit` 实时下发（同 `SetSSHTerminalSettingsChanged`，注册即回灌一次）；`runQuery` 在起后台协程前把上限取成局部快照，不与设置回调抢读。⑤ **新增设置树分组**「数据库与查询」（排在编辑器与通用之间）+ 叶子「默认行数上限 (Row Limit)」，档位 不限/100/500/1000/5000/10000；`clicks` 数组改成按最后一个节点 id 定长，新增设置项不必手改大小；提交条件比对「下拉映射值 vs 偏好」而非「这帧 vs 上帧下标」，因为档位由 `applyRuntimeSettings` 从偏好回灌，两侧变化都要收敛（旧的 `before != Selected` 写法在测试里根本驱动不动，是被闸门逼出来的）。⑥ **不藏限制**：状态栏「（已达行数上限 N，后续行未读取…）」会被后续操作冲掉，页签标题「结果集 1 (N 行·已截断)」不会，两处都写；排序/导出/复制只覆盖已读回的行这一条同时写进设置页说明与 §七。闸门 8 条（见 8.3）；gofmt、全量 test、vet(amd64+386)、`themecheck`、`bash build.sh` 全绿，两份产物重建为 x64 `31,240,192` / x86 `23,684,096` 字节（见第九节）。削峰还剩两刀**未授权**：`applyResult` 双写（实测 78MB）与流式导出。基线同源，**回补需另行授权** |
 
 ---
 

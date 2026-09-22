@@ -197,14 +197,14 @@ func firstSQLKeyword(stmt string) string {
 	return ""
 }
 
-func executeSQLStatement(ctx context.Context, conn *sql.Conn, stmt string) (ResultSet, bool, int64, error) {
+func executeSQLStatement(ctx context.Context, conn *sql.Conn, stmt string, rowLimit int) (ResultSet, bool, int64, error) {
 	if isQueryStatement(stmt) {
 		rows, err := conn.QueryContext(ctx, stmt)
 		if err != nil {
 			return ResultSet{}, false, 0, err
 		}
 		defer rows.Close()
-		rs, err := readSQLResult(rows)
+		rs, err := readSQLResult(rows, rowLimit)
 		if err != nil {
 			return ResultSet{}, false, 0, err
 		}

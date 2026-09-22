@@ -95,6 +95,37 @@ func TestApplyResultPreservesAllColumns(t *testing.T) {
 	}
 }
 
+// TestApplyResultMarksTruncatedInTabLabel 锁住截断证据：状态栏会被后续操作冲掉，
+// 页签标题不会，所以「这份结果不是全量」必须同时出现在两处。
+func TestApplyResultMarksTruncatedInTabLabel(t *testing.T) {
+	v := newTestView()
+	page := v.currentPage()
+	result := ResultSet{Columns: []ResultColumn{{Name: "n", Type: "INT"}}, Rows: [][]string{{"1"}, {"2"}}}
+
+	v.applyResult(page, result)
+	if got := v.ResultTab.Label; got != "结果集 1 (2 行)" {
+		t.Fatalf("未截断时的页签标题=%q", got)
+	}
+
+	result.Truncated = true
+	v.applyResult(page, result)
+	if got := v.ResultTab.Label; got != "结果集 1 (2 行·已截断)" {
+		t.Fatalf("截断时的页签标题=%q", got)
+	}
+}
+
+// TestNewViewUsesPersistedRowLimit 覆盖「用户从没打开过设置中心」的路径：
+// 熔断行数必须在构造时就从持久化偏好读进来，而不是等设置页回调。
+func TestNewViewUsesPersistedRowLimit(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	if err := config.SaveAppSettings(config.AppSettings{QueryRowLimit: config.IntPtr(5000)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := NewView().queryRowLimit; got != 5000 {
+		t.Fatalf("构造时的熔断行数=%d，期望持久化的 5000", got)
+	}
+}
+
 // TestApplyResultResetsSortAndPage 锁住换结果时的视图状态：排序与页号都属于
 // 上一份结果，留下来会把新表按语义无关的列悄悄排好，甚至停在一个空页上。
 func TestApplyResultResetsSortAndPage(t *testing.T) {
