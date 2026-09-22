@@ -563,6 +563,8 @@ up=2m13s heap=412.7MB inuse=… heapSys=… idle=… sys=… nextGC=… objs=…
   ② **不是泄漏**——稳态无增长曲线；③ **与跟踪模块无关**——全程 `事件0 去重键0 环形驻留0B`，
   原计划里「去重索引改有界 LRU」这一项对本场景没有收益，先划掉；④ **成本在形状不在数据**——
   文本只有 15.1MB，442 万个单元格的「索引形状」才是大头，详见 3.17。任务管理器对的是 `sys` 那列（484.7MB）。
+  ①那条只对**稳态**成立：第二份读数表明 `sys` 跟的是执行期的瞬时峰值，峰值那一档 `SetGCPercent` 仍然有得谈，
+  见 3.18 末尾。
 
 闸门：`TestSnapshotMemoryAttribution` 断三个大 holder 都在串里、未实现 `MemoryView` 的模块不许出现；
 `TestSampleRuntimeMemoryWritesLine` 断这一行真的落到盘上且关键字段齐全；
@@ -593,12 +595,61 @@ panic 会带走整个应用。
   之后每比上一份涨一半再落、一次运行封顶三份（每份要遍历整堆，百毫秒量级）。**自动路径由
   `EnableHeapProfiles()` 控制，只有 `cmd/studio` 会开**——测试和 `cmd/themecheck` 一次跑会造出十几个
   `Shell`，各自的采样器都在跑，不开这个闸的话一次 `go test` 就往用户目录丢了 27 个画像文件（实测发生过）。
+  这两份画像已经给出 160MB 的答案——**不是驱动缓冲，是字体回退**，见 3.18。
 
 闸门：`TestApplyResultStoresCellsOnce` 断 `Result.Rows` 必须是 `nil`、行数改由 `ResultRows` 记账、
 网格内容与取证串都跟着走；`TestSnapshotExportPageSharesCellSlices` 两头都锁——单元格表头必须共用
 （`unsafe.SliceData` 比指针），行数组必须各一份（否则原页改写会串进导出）；
 `TestWriteHeapProfileIfNeededIsGated` 用六步表驱动钉住「未越线不落 / 首落 / 没涨一半不落 / 涨过 1.5 倍再落 /
 第三份 / 封顶不落」并断落下来的文件非空；`TestHeapProfilesOffByDefault` 反向保证没开闸时一份都不写。
+
+### 3.18 堆画像点名的不是数据库驱动，是字体回退：一个编辑器字族多花 35MB
+
+两份画像（`heap-up14s-155mb.pprof` / `heap-up22s-412mb.pprof`）把 3.17 那笔「说不清的 160MB」结清了，
+答案不在数据库驱动上。412MB 那次采样总量 184.28MB（堆采样只抓到大块，绝对值偏低，看比例即可）：
+
+| 调用栈 | 采样存活 | 占比 | 是什么 |
+|---|---|---|---|
+| `fontscan.(*footprint).loadFromDisk → font.ParseTTC → api/font.NewFont` | 110.20MB | 59.8% | **系统字体解析**：`ParseGlyf` 64.29MB + `loader.RawTable` 44.89MB |
+| `sql_query.appendCurrentRow`（`readSQLResult` 一路下来） | 61.92MB | 33.6% | 网格那一份单元格索引（④之后只剩这一份）＋ `sqlValueString` 4.5MB |
+| `gioui.org/gpu` + `internal/ops` + `input.Router` | ~9MB | 5% | 帧资源与事件，正常量级 |
+
+再叠上归属日志自己报的 `结果文本15.1MB`，3.16/3.17 的账就全平了。**没有驱动接收缓冲、没有第三种隐藏持有者。**
+
+机制要看 go-text v0.1.1 的两处（都是依赖侧，本仓库不改）：`font.ParseTTC` 对集合里**每一个面**都调
+`api/font.NewFont`，而 `NewFont` 会把整张 `glyf` 表**所有字形一次性解析完**挂在 `Font` 上；
+`footprint.loadFromDisk` 只要其中一个面（`return faces[location.Index]`），却已经把整个文件读完。
+用一个跑在真实 `fontscan` 路径上的临时探针量到（探针不入库，方法可复现：同一 `FontMap` 上按界面出现顺序
+依次 `SetQuery`+`ResolveFace`，每步前后 `runtime.GC()`＋`HeapAlloc`）：
+
+| 应用真实发出的字族查询 | 回退落到的文件 | 该步新增存活 |
+|---|---|---|
+| UI 默认 `Segoe UI, Microsoft YaHei UI, Microsoft YaHei, sans-serif` | segoeui.ttf ＋ **msyh.ttc#1** | +39.3MB |
+| 编辑器 `Consolas`（`theme.CurrentEditorFont`：DataGrid 单元格、热力格、SQL 编辑器、补全浮层、api_client、format） | **simsun.ttc#1** | **+34.7MB** |
+| 跟踪表 `monospace`（mssql/oracle profiler 两处 `lbl.Font.Typeface`） | simsun.ttc#1（已在内存） | +0.0MB |
+| 假设的 `Consolas, Microsoft YaHei UI` | msyh.ttc#1（已在内存） | **+0.0MB** |
+| SemiBold（23 处表头/徽标/按钮） | **msyhbd.ttc#1** | +33.8MB |
+| `… → — · ✓` | consola.ttf ＋ DejaVuSansMono_0.ttf | +2.4MB |
+
+单文件的量级：`msyh.ttc` 18.8MB/2 面 → 73.5MB，`simsun.ttc` 17.5MB/2 面 → 69.5MB，`msyhbd.ttc` 16.1MB/2 面
+→ 67.6MB，且「只保留其中 1 个面」与「保留全部面」的存活字节**一模一样**（两个面共享表缓冲与字形表），
+所以碰到一个中文集合就是 ~70MB 起、且不会归还（`FontMap` 长期持有）。三条结论：
+
+- 中文界面的 `msyh.ttc`（39MB）是设计成本，删不掉。
+- **`simsun.ttc` 那 35MB 是纯浪费**：Consolas 没有汉字，中文 Windows 上 fontscan 的回退给的是 SimSun，
+  于是第二个 17.5MB 集合被整个解析进内存。把 CJK 族追加进编辑器字族（`theme.CurrentEditorFont()` 一处改，
+  六个模块跟着走；两处 `"monospace"` 与 `sql_highlight.go` 写死的 `"Consolas"` 必须一起收口，否则省下的又被他要回）
+  后，拉丁字符仍是 Consolas，汉字改用已驻留的雅黑，探针实测增量为 0。**唯一可见变化**是编辑器里的汉字从宋体变雅黑
+  （全角宽度不变，对齐不受影响）——属观感变更，需另行确认后再动。
+- `msyhbd.ttc` 的 34MB 是 23 处 SemiBold 换来的，量级与浪费那 35MB 同档，但它是设计取舍而不是 bug。
+
+另一条要改口径的结论：**`sys`（任务管理器那一列）跟的是瞬时峰值，不是稳态。** ④把稳态 `heap` 从 406.7MB
+压到 324.7MB（`objs` −42 万，与「少一份行索引」吻合），但执行期峰值 `inuse=502.3MB`（up=24s）把 `heapSys`
+顶到 515.5MB，`idle=117.7MB` 在 54 秒窗口内没还给操作系统，于是 `sys` 反而从 484.7MB 涨到 **544.0MB——过线的是峰值**。
+所以 3.16 里「`SetGCPercent`/`SetMemoryLimit` 无效」这句只对稳态成立：峰值那一档 `nextGC` 给了 2× 活体的余量，
+降 GC 百分比会推迟 ratchet。要真正回到 500MB 以下，只有削峰（结果集行数上限＋流式导出，见 3.17 的 ⑤）
+与让 GC 更早收（一行 `debug.SetGCPercent`）两条路，两者都要另行授权；另有一项零成本的实机复核：
+把大结果集摊开着静置几分钟，看 `idle` 是否被 scavenger 还给系统（本机日志只跑到 54 秒）。
 
 ---
 
@@ -1221,14 +1272,17 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 - 动作控件的焦点归还（2026-09-22 新增，见 3.13）：在 SQL 编辑器里点一下光标定位，再点工具栏的执行/停止/导出，
   随后直接按 F5 与 Ctrl+Space，看是否**无需再点一次编辑器**就生效；SSH 终端里点过工具栏按钮后按键是否仍进终端；
   反向也要看一眼——点过结果集某行再点导出，之后 Ctrl+C 复制单元格需不需要重新点网格（当前设计需要，与修复前等价）。
-- 内存翻倍到底算谁的（2026-09-22 新增，见 3.16 / 3.17）：**第一份实机读数已经回答完**（一次
-  `结果行26165 列169` 的查询，结论在 3.16 末尾），三个问题的答案依次是 `sys` 才对应任务管理器、
-  `heap` 不回落且比 `结果文本` 大一个数量级、`nextGC` 与 `heap` 基本贴合（不是「两倍平台期」）。
-  **剩下要实机再跑一轮的只有两件事**：① 用含 3.17 的产物重跑同一条查询，比对 `heap` 稳定值是否比上次的
-  406MB 低约 78MB、`结果行` 与页签标题「共 N 行」显示照旧；② 越线时 `%APPDATA%\DBOpsStudio2026\` 下会多出
-  `heap-up<N>s-<M>mb.pprof`（日志里同时写明路径），把它连同那一时段的 `runtime-mem.log` 一起取回来，
-  用 `go tool pprof -top` 说清归属日志仍对不上的那约 160MB（怀疑方向：驱动的接收缓冲与打开连接的
-  每连接缓冲区，因为 `totalAlloc=1.3GB` 说明整条查询流过一吉多字节）。在画像出来之前不动业务逻辑。
+- 内存翻倍到底算谁的（2026-09-22 新增，见 3.16 / 3.17 / 3.18）：**两轮实机读数已把账结清**。第一份回答的是
+  「`sys` 才对应任务管理器、`heap` 不回落且比 `结果文本` 大一个数量级、`nextGC` 与 `heap` 基本贴合（不是两倍平台期）」；
+  第二份（含 3.17 的产物，`heap-up14s-155mb` ＋ `heap-up22s-412mb` 两份画像）回答的是「对不上的 160MB 是谁」——
+  **59.8% 是 go-text 解析系统字体集合，不是数据库驱动**，明细与量级见 3.18。④ 的效果也被数字确认：
+  稳态 `heap` 406.7→324.7MB、`objs` −42 万，与「少一份行索引」吻合。
+  **剩下的实机项只有三条**：① 若采纳 3.18 的编辑器字族收口（`Consolas` → 带 CJK 族），要肉眼确认 SQL 编辑器与
+  结果集里的汉字由宋体变雅黑后对齐、清晰度都能接受（这一处改动会改变可见字形，需另行授权）；② 大结果摊开静置
+  几分钟，看 `idle=117.7MB` 是否被 scavenger 还给操作系统、任务管理器是否自己降回 500MB 以下——本轮日志只跑到 54 秒，
+  判不了这一条；③ 若走削峰路线（3.17 的 ⑤ 行数上限＋流式导出，或 `debug.SetGCPercent`），改完要在同一档位
+  （`结果行26165 列169`）复测峰值 `inuse`，因为 `sys` 跟的是峰值不是稳态。画像机制本身不用再造轮子：越线即落盘，
+  日志里写明路径，`go tool pprof -top/-base/-peek` 足够定位到调用栈。在削峰方案定下来之前不动业务逻辑。
 
 ---
 
@@ -1348,6 +1402,7 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-22 | **【副本】** 针对「内存占用过高、SQL 查询后大概翻倍」做两件事（机制见新增的 3.15 与 3.16）。① **先加取证、不动业务**：新增 `internal/diagnostics/runtime_log.go`（与 `schema-browser.log` 同一套按域懒初始化的形状），`Shell` 的 2 秒采样 goroutine 除刷新状态栏外，再往 `%APPDATA%\DBOpsStudio2026\runtime-mem.log` 写一行 `heap/inuse/heapSys/idle/sys/nextGC/objs/totalAlloc/stackSys + gc num/pause/gogc/memlimit + goroutines`，并把状态栏那个数读的是 `HeapAlloc`（含未回收垃圾）、不是工作集这件事写明。存活字节归属只能由 UI 线程算（页签表/事件表只受布局线程保护），故新增 `MemoryView`（`MemoryReport() string`）由 `Shell.Layout` 每 2 秒收一次、经 `atomic.Value` 交给采样 goroutine：`sql_query` 报页签/结果行/列/结果文本/网格文本/补全实体字段/树行/着色 token，`mssql_profiler` 报事件文本＋**去重索引钉住的键文本字节**（`eventKey` 里含整条 SQL）＋环形队列驻留，`oracle_profiler` 报事件/网格文本。计入而不改行为：`QueryPage.ResultBytes` 在 `applyResult` 已有遍历里顺带累加，`DataGrid.TextBytes`/`Engine.MemStat`/`RingBuffer.RetainedBytes` 全为纯读；顺带量化到两处口径——结果集与网格共用同一批字符串（`append([]string{idx}, line…)` 只复制切片头，故「结果文本≈网格文本」是预期），以及 `RingBuffer.Pop` 只挪 `head` 不清槽位、已消费事件的文本仍被数组钉住。同时确认全仓库没有 `SetGCPercent`/`SetMemoryLimit`/`GOGC`/`GODEBUG`，go1.20 的 `runtime/debug` 也没有读回接口，故日志两列直接读环境变量。② **修掉今天自己引进的每帧开销**：3.14 的折行是每帧把 11 个控件按无限宽度量两遍，流式跟踪页每秒三十帧白烧 CPU；现在 `planFilters` 先算 `filterWrapKey`（主题指针 + `Min.X`/`Max.X` + `PxPerDp`/`PxPerSp` + 10 个 chip 文本与选中态 + 目标库文本 + 滚屏态），键不变就复用 `filterPlan`，`chipOrder [filterChipCount]*components.Chip` 让「取指纹」和「建闭包」共用一份清单（第 11 个 chip 忘了改常量会在编译期报错）。③ **闸门**：`TestPlanFiltersCachesMeasurement`（5 帧同输入仍只量 1 次；改 chip 文本/目标库文本/窗口宽度各恰好多量一次）、`TestSnapshotMemoryAttribution`（三个大 holder 必须在串里、未实现 `MemoryView` 的模块不得出现）、`TestSampleRuntimeMemoryWritesLine`（这行真的落盘且字段齐全）、`TestRingRetainedBytesCoversHeldSlots`（`Pop` 不回落、覆盖才回落、被拒 `Push` 不改计数）；`TestShellLayoutSmoke` 顺带在空引擎/空结果集下把三个 `MemoryReport` 各跑一遍（采样挂在定时器上，panic 会带走整个应用）。④ **仍未动的是结论**：两大驻留（去重索引按整条 SQL 建键、结果集无行数上限且被双存）在冻结基线里字节相同，不是 Phase 6 引入；要把它们压进 500MB 需要动业务逻辑（结果集上限＋流式导出、去重索引改有界 LRU 并在停止会话时清空、`SetGCPercent`/`SetMemoryLimit`、视口内的 SQL 着色），**等这份日志的实际数字出来并另行确认后再做**。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 全绿，`bash build.sh` 重建两份产物（新哈希见第九节） |
 | 09-22 | **【副本】** 按 `runtime-mem.log` 第一次实机读数做「③补取证 + ④去重复」（机制见新增的 3.17）。**读数结论**：`结果行26165 列169` 那次查询稳态 `heap=406.7MB idle=13.5MB nextGC=442.2MB gc num=18`，此后 12 个采样点零增长——不是 GC 平台期（`heap` 已贴着 `nextGC`，几乎全是活对象，调 `SetGCPercent`/`SetMemoryLimit` 无效）、不是泄漏、跟踪模块全程 0B（原计划「去重索引改有界 LRU」对本场景无收益，划掉）；任务管理器对的是 `sys=484.7MB`，离 500MB 线只差 15MB。④ **去重复**：442 万格里文本只 15.1MB，另两份「每格 16 字节」的切片头才是大头——用 stdlib 同形状探针实测「第一份 `[][]string` 115.5MB、加第二份 `[]Row` 再 +78.2MB 而对象数几乎不涨」。`applyResult` 从此不把 `rs.Rows` 留在 `page.Result`（全仓库只从它读过 `len()`），行数改记 `QueryPage.ResultRows`，状态栏「共 N 行」、页签标题、取证串三处跟着改；`snapshotExportPage` 由逐行 `append` 复制改成 `append([]Row(nil), …)` 浅拷贝（单元格与徽标切片共用、行结构各一份），导出大结果集时不再瞬时多要一份 78MB。③ **补取证**：`diagnostics.WriteHeapProfile` 落 `heap-up<N>s-<M>mb.pprof`（`go tool pprof -top` 可读），`Shell.writeHeapProfileIfNeeded` 的闸是「越过 128MB 落第一份、之后每比上一份涨一半再落、一次运行封顶三份」；自动路径由 `EnableHeapProfiles()` 控制且只有 `cmd/studio` 调用——一次 `go test` 曾因十几个 `NewShell()` 各起采样器往用户目录丢了 27 个画像文件，这个闸就是被那次逼出来的；`MemoryReport` 另补 `补全文本`（`completionCatalog.textBytes`，按存储布局三个 map 的键与前两者共享，故不重复计入）。⑤ **仍未动**：结果集行数上限＋流式导出（唯一能控量级的手段，会改变可见行为，要先定产品口径）、视口内 SQL 着色；归属仍差约 160MB，等下一轮画像（怀疑驱动接收缓冲与每连接缓冲区，`totalAlloc=1.3GB` 说明整条查询流过一吉多字节）。闸门 4 条：`TestApplyResultStoresCellsOnce`、`TestSnapshotExportPageSharesCellSlices`（两头都锁：表头必须共用、行数组必须各一份）、`TestWriteHeapProfileIfNeededIsGated`（六步表驱动并断文件非空）、`TestHeapProfilesOffByDefault`。gofmt、全量 test、vet(amd64+386)、`themecheck` 全绿。两份产物均已含本节改动（x64 31,262,208 字节、x86 23,670,272 字节，见第九节）；13:37 那份 `runtime-mem.log` 由**旧 x86** 写的，它不会落堆画像，下一轮取证必须换成新产物重跑 |
 | 09-22 | **【副本】** 补掉自适应列宽内容指纹的**等长替换盲区**，改 `internal/ui/components/datagrid.go` 的 `autoSignature`。旧实现对每个采样单元格只 `mix(uint64(len(cell)))`，所以「20 个 `M` 换成 20 个 `i`」（字节数相同、字形宽窄差几倍）不触发重测，列宽长期停在旧值；文档原先记的「8 位数字换 8 位汉字」其实已被字节长度差捕获，真正的盲区是等字节长的拉丁/符号替换——这条正是 §10.2 那条欠账描述失效的地方。现改为字节值也逐个混入，并保留每格 `mix(len)` 前置，使跨行拼接的 `["ab","c"]` 与 `["a","bc"]` 不撞值；列标题、`MaxWidth`、`Mono`、`Heat` 的混合照旧。代价是每轮多一趟纯字节扫描（采样上限与 4000 次排版预算的分摊都不变），比排版文本便宜约三个数量级，而漏测的代价是列宽偏窄一档。闸门：`TestAutoWidthRecalculationTrigger` 的「等长替换」期望由 `false` 改 `true`，新增 `TestAutoColumnRemeasuresEqualLengthContent`（20×`M` vs 20×`i`，断两档宽度都严格落在 `[ColumnMinWidth, ColumnMaxWidth]` 之内，这样断的是「重测发生了」而不是「夹取生效了」），`datagrid_autofit_test.go` 13→14 条。gofmt、全量 test、vet(amd64+386)、`themecheck` 40 项、`bash build.sh` 全绿。基线同源，**回补需另行授权** |
+| 09-22 | **【副本】** 第二轮取证：3.17 的堆画像把「对不上的 160MB」结清，**答案不是数据库驱动，是字体回退**（机制、探针数字与取舍全部写在新增的 3.18；本轮**只取证与改文档，未动一行代码**）。① **④ 的效果被实测确认**：同一条 `结果行26165 列169` 的查询，稳态 `heap` 406.7→324.7MB、`objs` 1,618,985→1,199,024（−42 万，正是少一份行索引），`结果文本` 仍是 15.1MB。② **画像点名**：`go tool pprof -top/-peek` 显示 412MB 那次采样里 `fontscan.loadFromDisk → font.ParseTTC → api/font.NewFont` 一条链占 110.20MB（59.8%，其中 `ParseGlyf` 64.29MB、`loader.RawTable` 44.89MB），`appendCurrentRow` 61.92MB，帧资源约 9MB——加上归属日志自报的 15.1MB 文本，账全平，没有第三种隐藏持有者。③ **根因在依赖侧的形状**：go-text v0.1.1 里 `ParseTTC` 对集合内每个面都调 `NewFont`，而 `NewFont` 一次性解析整张 `glyf`；`footprint.loadFromDisk` 只要一个面却把整个文件读完。临时探针（跑真实 `fontscan` 路径，用完即删，不入库）量到 `msyh.ttc` 18.8MB→73.5MB、`simsun.ttc` 17.5MB→69.5MB、`msyhbd.ttc` 16.1MB→67.6MB，且「只留 1 个面」与「留全部面」存活字节相同。④ **可回收的那一份**：编辑器字族 `Consolas` 无汉字，回退到 SimSun → 第二个 17.5MB 集合，实测 +34.7MB；把 CJK 族追加进 `theme.CurrentEditorFont()` 后同一探针增量 0（拉丁仍 Consolas，汉字换成已驻留的雅黑），但这是**可见字形变更**（宋体→雅黑），需授权后再改，且两处 `"monospace"` 与 `sql_highlight.go` 写死的 `"Consolas"` 要一起收口，否则省下的又被要回。⑤ **改口径的一条**：`sys` 跟的是瞬时峰值不是稳态——本轮稳态降了 82MB，`sys` 却从 484.7 涨到 **544.0MB**，因为执行期峰值 `inuse=502.3MB` 把 `heapSys` 顶到 515.5MB 且 `idle=117.7MB` 在 54 秒内没还给系统；3.16 那句「`SetGCPercent` 无效」据此限定为只对稳态成立。要回 500MB 以下只剩削峰（⑤ 行数上限＋流式导出）或让 GC 更早收两条路，**都要另行授权**；另需一次「静置几分钟看 `idle` 是否归还」的实机复核（本轮日志太短判不了）。§3.16/3.17/§10.3 三处结论跟着收了口 |
 
 ---
 
