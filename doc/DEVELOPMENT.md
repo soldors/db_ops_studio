@@ -4,7 +4,7 @@
 > 更新日期：2026-09-21
 > 关联文档：`/doc/AGENT.md`（唯一权威开发规范）、`/doc/db_ops_studio_complete_suite.html`（UI 一比一复刻原型）、`/doc/index.html`（早期 MD3 原型，仅作参考不再对齐）
 
-> 本文对应副本版本 **`1.1.2+ui`**（语义化版本，规则见 8.4；2026-09-23 起弃用 `20260903a-ui` 这类日期标记）。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
+> 本文对应副本版本 **`1.1.3+ui`**（语义化版本，规则见 8.4；2026-09-23 起弃用 `20260903a-ui` 这类日期标记）。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
 
 ---
 
@@ -128,7 +128,7 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
 
 热力与弱主色叠加层：`ColorPrimaryHeat`（蓝 30%，正常档热力条）、`ColorWarningHeat`
 （琥珀 35%，慢值档）、`ColorPrimaryHighlight`（16%，hover）、`ColorPrimarySubtle`
-（10%，树节点活动）、`ColorPrimarySelected`（24%，单元格选中）。
+（10%，树节点活动）。选中档不是叠加层，走不透明的 `ColorPrimaryContainer`（见 3.5.1）。
 
 ### 3.2 浅色色板 Light Palette（Slate Pro 冷灰）
 
@@ -159,9 +159,10 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
 
 带斜杠的 `bg-darkops-card/40`、`/50`、`/80`、`/90`（执行条、结果表头、浮层）在 Go 侧**不做逐层混合**，
 直接落到对应的不透明容器 token（通常是 `ColorSurfaceContainer`）——容器层级差一级已足以分区，
-省掉每帧 alpha 合成。真正保留半透明的只有叠加层：热力条填充、文本选区、hover 与选中背景，
+省掉每帧 alpha 合成。真正保留半透明的只有叠加层：热力条填充、文本选区、hover 与「当前行」淡带，
 走带 alpha 的 `ColorPrimaryHeat` / `ColorWarningHeat` / `ColorTextSelection` /
-`ColorPrimaryHighlight` / `ColorPrimarySubtle` / `ColorPrimarySelected`，由 Gio 在合成时混合。
+`ColorPrimaryHighlight` / `ColorPrimarySubtle`，由 Gio 在合成时混合。**选中档不在这份清单里**：
+它是实心的 `ColorPrimaryContainer`，理由见 3.5.1。
 
 **色阶取舍已确认（2026-09-21）**：任务书 token 清单与原型 Tailwind `darkops` 色阶仅在上述 5 处相差
 2~20 个色阶单位，本项目**以任务书 token 为准，不强制对齐原型**；`DarkPalette()` 保持现值，
@@ -239,9 +240,14 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
   只差 14 个色阶单位，分不出「当前值」和「鼠标划过的那一项」；闸门 `TestOptionVisualRowsDistinguishable`
   要求三档两两 ≥16。`OnPrimaryContainer`(#1E40AF) 在 blue-200 上仍有 6.1:1，过 WCAG AA。深色板取值不变。
 - **选择档按场景分深浅，但一律主色家族**：卡片式单选（设置中心主题卡、SSH 终端背景卡）、菜单项、候选行、
-  页签溢出条目用实心 `PrimaryContainer`；对象树活动节点用 `PrimarySubtle`（3.3 里 token 清单规定的
-  「对象树活动节点」）；表格行与 SFTP 行用 `PrimaryHighlight`；结果集单元格用 `PrimarySelected`；
+  页签溢出条目、**结果集的选中格**用实心 `PrimaryContainer`；对象树活动节点用 `PrimarySubtle`（3.3 里 token 清单规定的
+  「对象树活动节点」）；带 `OnRowClick` 的表格行与 SFTP 行用 `PrimaryHighlight`（那是「当前行」，必须比「当前格」弱一档）；
   跟踪详情页签用 `PrimarySolid`。同一条列表里不得混用两档。
+- **结果集选中格 2026-09-23 并入 `OptionVisual`**：原先那格是一层 `PrimarySelected`（主色 20~24% 半透明，文字仍是
+  `OnSurface`），浅色板上落在白底只剩一点蓝味，用户视角就是「选中的背景色没跟随主题色，只有一个颜色」，而且和
+  下拉候选/菜单项的选中档长得不像同一种语言。改成 `OptionVisual(true, false)` 后底色与墨色同档、一起随强调色走；
+  `PrimaryContainer` 是**不透明** token，像素闸门因此能按 hex 精确比对（半透明叠加只能断「不等于底色」，见 3.12）。
+  `PrimarySelected` 随即从色板删掉——留一档没人用的「更深的半透明主色」，等于给下一次漂移留个现成的出口。
 - `OptionBar(gtx, h)` 在条目左侧画 `ActiveBarWidth`(3dp) 的 `ColorPrimary` 竖条，标记「指针/键盘当前停在
   这一行」，与 DataGrid 的选中条同一 token。底色与文字色由 `OptionVisual` 一并返回，站点不要再自己配墨色。
 - **底色就是内容的卡只能换描边**：设置中心的「强调色」卡整块底就是那个强调色，铺上悬停灰等于把样本盖掉，
@@ -304,6 +310,13 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
   跟踪表每帧追加行的代价是几次字符串拼接，不是整表比较。
   **换结果必须 `SetSort(-1, true)`**：新表沿用一个语义无关的旧排序列，用户会以为数据错了；
   列数还可能变少，越界的排序列尤其不能留。
+- 单元格选中：底色与墨色取自 `OptionVisual` 的选中档（见 3.5.1），**一次点选只标记一格**，同行相邻格与同列
+  其它行都留在表面色上；双击序号列才整行铺满（`selectedWholeRow`）。像素闸门 `cmd/themecheck` 的
+  `cell-sel` / `cell-right` / `cell-rest` 按「深·蓝、浅·蓝、深·绿、浅·绿」四组同时断这三件事，绿那两组的期望值
+  取自切换强调色之后的当前色板——组件若把选中色写死，蓝组会过而绿组必红。
+- **结果网格没有单元格悬停档**：`OnRowClick == nil` 的网格不登记 `rowClicks`（行级悬停靠它），所以鼠标划过
+  未选中的格子不铺底，只有按下之后才有颜色。跟踪表那种整行悬停在这里既点不到也没有对应的行状态。
+  补它要先定「悬停格」与「选中格」怎么分层（两档差 16 个色阶单位是 3.5.1 的下限），记在 10.2，未开工。
 - 结果集**没有分页条**（2026-09-22 决定，见 3.20）：一次查询给出多少行就滚多少行，
   行数由设置中心的「默认行数上限」控制。曾实现过的 `PageSize`/上一页下一页/`第 n/m 页` 摘要已整体删除，
   不要靠把 `PageSize` 留成 0 来「关掉」它——组件里不留没人走的分支。
@@ -500,10 +513,11 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
   横向折叠的对象浏览器用 `collapse`/`expand`（`«`/`»`）。`chevron-up` 是 `chevron-down` 沿 `y=12` 的镜像，
   即每个点的 `y' = 24 - y`，不要顺手拿 `collapse` 顶替——横竖两套箭头混在一排控件里读不出方向。
 
-### 3.12 三态底色的真像素闸门（`cmd/themecheck.dropdownLadderShots`）
+### 3.12 三态底色的真像素闸门（`cmd/themecheck.dropdownLadderShots` / `cellSelectionShot`）
 
 「鼠标划过要有背景色」这句话只有画面能证明：色板两两拉开（3.5.1）、站点确实读了悬停电平，都不等于屏幕上
-真画出了一档底色。`cmd/themecheck` 因此补了一组**带输入**的离屏渲染断言，深浅两板各 5 项：
+真画出了一档底色。`cmd/themecheck` 因此补了一组**带输入**的离屏渲染断言，深浅两板各 5 项，另有结果网格
+选中格 4 组共 12 项（见下文）。
 
 - **headless 窗口自己不带输入通道**，所以要给排版上下文挂一个进程内 `input.Router`（`gtx.Source = r.Source()`）：
   命中区随帧登记，合成的 `pointer.Move` 才有地方落，`Hovered()` 才会真的翻转。零按键的指针事件不会被
@@ -516,8 +530,16 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
   `row-sel` 选中档是 `PrimaryContainer`、`row-leave`/`row-follow` 把指针从第 2 行移到第 0 行后
   上一行**退回静止档**且新行亮起。后两条才是这套底色的活性证明——只断言「有一行是悬停色」的话，
   把整列刷成 `HoverControl` 也能通过。
+- **同一套「带输入的离屏渲染」也管结果网格的选中格**（`cellSelectionShot`，断言名 `*-cell-sel` /
+  `*-cell-right` / `*-cell-rest`）。它是唯一能回答「选中色跟不跟随主题色」的闸门：采样点同样按 token 算
+  （表头 `HeaderRowHeight` + 每行 `RowHeight`，取 name 列右端内缩 20px 的空白），跑四组「深/浅 × 蓝/绿」，
+  **期望值取自切换强调色之后的当前色板**而不是基线常量——这一组的被测对象正是「换了强调色，选中格跟着换没有」，
+  写死蓝会过蓝两组、红绿两组。跑完必须 `theme.SetAccent(config.AccentBlue)` 复原，否则后面的整窗截图被绿色染掉，
+  与上一条「闸门在基线上跑」相冲突。
 - **失效验证**：把 `layoutOption` 的 `hovered` 常量改成 `false` 复算，浅/深两板正好 4 项 FAIL
-  （`row-hover`、`row-follow`），证实这两条确实咬住了悬停链路而不是碰巧通过。
+  （`row-hover`、`row-follow`），证实这两条确实咬住了悬停链路而不是碰巧通过。选中格那组同样验过：把
+  `layoutRow` 里的 `OptionVisual(true, false)` 换成 `(false, true)`（即误取悬停档），四组 `cell-sel` 全红
+  而八组 `cell-right`/`cell-rest` 仍绿——三条断言各管各的，没有互相兜底。
 - **闸门必须在色板基线上跑**：`applayout.NewShell()` 会构建设置视图，而它的 `NewView` 里就读持久化偏好并
   `ApplyPreferences`，于是本机 `app_settings.json` 存的强调色会在第一帧渲染之前覆写整套包级色板。开发者选了
   「紫」时，`sel-bar` 采到 `#A78BFA`、选中行采到 `#241A45`/`#EDE9FE`，三条断言在任何改动之前就是红的——
@@ -924,13 +946,14 @@ db_ops_studio_ui/
 | Phase 6 | Dark Ops / Slate Pro 双主题 token 落地（色板 + 密度 + 字号） | ✅ 完成，泛紫/MD3 底色清零 |
 | Phase 6 | 布局原语 `Band`/`VCenterLeft`/`FillRect` + DataGrid 行内热力条 | ✅ 完成 |
 | Phase 6 | 原型 9 个分区中的 8 个 1:1 换肤（MSSQL/Oracle 跟踪、查询、API、SSH、格式化、凭据设置、全局设置），首页沿用同一视觉语言 | ✅ 已完成，业务逻辑零改动 |
-| Phase 6 | `cmd/themecheck` 37 项像素断言 + 14 张截图 | ✅ 全部 PASS |
+| Phase 6 | `cmd/themecheck` 49 项像素断言 + 15 张截图 | ✅ 全部 PASS |
 | Phase 6 | SQL 结果集列宽自适应（测量 + 上下限 + 省略号 + 拖动钉死） | ✅ 已完成，业务逻辑零改动 |
 | Phase 6 | DataGrid 列排序（三态、置换表不改 `Rows`） | ✅ 已完成，业务逻辑零改动。同批实现过的结果集分页条已于同日按决定撤掉（见 3.20） |
 | Phase 6 | MSSQL 跟踪筛选行窄窗口折行（`NaturalWidths` + `PackRows`，见 3.14） | ✅ 已完成，业务逻辑零改动 |
 | Phase 6 | 动作控件点击后键盘焦点归还原持有者（focus home，见 3.13） | ✅ 已完成，业务逻辑零改动 |
 | Phase 6 | 自适应列宽内容指纹改逐字节混合（补等长替换漏测，见 3.7） | ✅ 已完成 |
 | Phase 6 | 排序箭头预留进自适应列宽（点表头不再把列名挤成省略号，见 3.7） | ✅ 已完成，业务逻辑零改动 |
+| Phase 6 | 结果集选中格并入 `OptionVisual` 选中档（选中色跟随强调色，见 3.5.1/3.7） | ✅ 已完成，业务逻辑零改动 |
 | Phase 6 | 查询结果集默认行数上限（设置中心「数据库与查询」，读取阶段熔断，见 3.19） | ✅ 已完成。**按用户当日要求新增的产品能力**，不在 1:1 原型里，且改动了结果集读取路径（不是纯换肤） |
 | Phase 6 | 「执行存储过程」图形弹窗（元数据形参表 + 三方言 OUT 回读 + 脚本预览，见 6.3.5） | ✅ 已完成，MSSQL 一档已于 09-23 用 `DBOPS_LIVE` 实机闸门跑绿并修掉两处静默缺陷；MySQL/Oracle 两档闸门已就位、缺凭据与监听未跑（见 10.1/10.3）。**按用户当日要求新增的产品能力**，不在 1:1 原型里，且新增了一条对数据库的 SQL 执行路径（不是纯换肤），回补基线需另行授权 |
 | Phase 6 | 弹窗动作区按钮配对（取消/关闭 `IconX` ＋ 确认 `IconCheck`，动词只留标题，见 3.10.3） | ✅ 全部 6 个弹窗已统一，源码闸门 `dialog_button_gate_test.go`；业务逻辑零改动 |
@@ -1010,7 +1033,7 @@ db_ops_studio_ui/
 - 提供浅色 / 深色两张主题卡片（Lucide sun / moon 图标），当前生效主题以 SecondaryContainer 背景 + Primary 描边高亮。
 - 点击即时切换全窗配色（同帧生效，无需重启）；偏好写入 `%APPDATA%\DBOpsStudio2026\app_settings.json`，下次启动自动恢复。
 - 主题实现：`internal/ui/theme/palette.go` 定义 `Palette` 结构、`DarkPalette()` / `LightPalette()` 与 `SetMode` / `UseLight` / `UseDark`；`colors.go` 的全局颜色变量统一由 `applyPalette` 覆写，全部组件每帧读取变量，切换立即全局生效。
-- 新增派生语义色并替换散落在组件中的硬编码颜色：遮罩 `ScrimDialog` / `ScrimOverlay`、窗口按钮悬停 `HoverControl`、主色高亮 `PrimaryHighlight` / `PrimarySubtle` / `PrimarySelected`、编辑器表面 `EditorSurface`、文本选区 `TextSelection`、徽章 `Warning/Info Container` 配对色。
+- 新增派生语义色并替换散落在组件中的硬编码颜色：遮罩 `ScrimDialog` / `ScrimOverlay`、窗口按钮悬停 `HoverControl`、主色高亮 `PrimaryHighlight` / `PrimarySubtle`（当初并列的 `PrimarySelected` 已于 2026-09-23 撤除，见 3.5.1）、编辑器表面 `EditorSurface`、文本选区 `TextSelection`、徽章 `Warning/Info Container` 配对色。
 - material.Theme 调色板由 `theme.SyncMaterial` 在 Shell 每帧同步，编辑器默认文字 / 选区色随主题联动。
 - SSH 终端内容区按终端惯例保持深色，周边框架随主题适配。
 
@@ -1400,14 +1423,15 @@ go run ./cmd/themecheck                      # UI 像素回归闸门，见 6.7
 DBOPS_LIVE=mssql go test ./internal/modules/sql_query -run TestLive -count=1 -v
 ```
 
-当前结果（2026-09-22，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发
+当前结果（2026-09-23，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发
 + DataGrid 列排序 + SelectBox 下拉键盘导航 + 列表行三态统一 + 查询默认行数上限 + 撤掉结果集分页条
-+ 结果框收起按钮图标化 + 标签浮层行内关闭）：
++ 结果框收起按钮图标化 + 标签浮层行内关闭 + 执行存储过程图形弹窗 + 排序箭头预留 + 结果集选中格并入主题选中档）：
 `go1.20` 下 `gofmt -l` 无输出；
 `go test ./internal/... -count=1`
 全部 `ok`（config / api_client / home / mssql_profiler / oracle_profiler / settings / sql_query /
 ssh_terminal / textformat / components / layout / theme）；amd64 与 386 的 `go vet` 零告警；
-`cmd/themecheck` 37 项像素断言全 PASS、0 FAIL，输出 14 张截图。窗口切换的原生几何回归
+`cmd/themecheck` 49 项像素断言全 PASS、0 FAIL，输出 15 张截图。其中选中格的 12 项（`*-cell-sel`/`*-cell-right`/
+`*-cell-rest` × 深浅两板 × 蓝绿两强调色）用进程内 `input.Router` 真的点一格再采样，见 3.12。窗口切换的原生几何回归
 （`go test gioui.org/app`、`TestNativeWindowTransitions`）仍按第 6.1 节说明单独执行。
 `internal/ui/layout/shell_nav_test.go` 用真实 `input.Router` 注入指针事件，回归「点击导航必切换模块」
 与「任一模块激活时 8 个导航项均可命中」，是交互层缺陷（命中区遮挡）的唯一自动闸门。
@@ -1511,14 +1535,14 @@ Oracle 用登录用户自己的 schema，都能被 `DBOPS_LIVE_DATABASE` 覆盖�
 
 | 版本 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|---|
-| `1.1.2+ui` | `bin/DbOpsStudio.exe` | x64 | 31,405,056 字节 | `ACE5346C334D0093B4A42AC1AD52BBED1E9F48B56124887865662E67904A73A3` |
-| `1.1.2+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 23,838,208 字节 | `6386867A734A43D46048755E646C2ED6A4095D1FDF28A3270F0144CDCB129628` |
+| `1.1.3+ui` | `bin/DbOpsStudio.exe` | x64 | 31,405,568 字节 | `D754CCDA0D4609A947A7D2184D5FB5E60695441455C7EEF07E228F865555CB68` |
+| `1.1.3+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 23,839,232 字节 | `8CE5385E4E0D7C08920C239EBAD3932A7F38C70AD748CF3A7426A3FF90CD1E5D` |
 
-> 2026-09-23 随「排序箭头不再挤掉列名」重建（见 3.7 与第十一节同日行）。本表的号必须与
+> 2026-09-23 随「结果集选中格并入主题选中档」重建（见 3.5.1/3.7 与第十一节同日行）。本表的号必须与
 > `version.Current` 一致——`internal/version` 的第三条闸门就是查这件事。
 
-> 2026-09-23 随「弹窗动作区按钮配对」重建（见 3.10.3 与第十一节同日行）；上一份是同日随
-> 「执行存储过程」弹窗的两处实机缺陷修复构建的（见 6.3.5）。
+> 同日更早的两次重建：「排序箭头不再挤掉列名」（`1.1.2+ui`，见 3.7）与「弹窗动作区按钮配对」（见 3.10.3）；
+> 再上一份是「执行存储过程」弹窗的两处实机缺陷修复（见 6.3.5）。
 
 > 窗口标题末尾带版本号（副本见上表，冻结基线 `20260903a` ≙ 追认的 `1.0.0`），用于确认运行的是哪一份产物；
 > 副本每次出交付构建都要按 8.4 递增号并更新本表。
@@ -1567,6 +1591,9 @@ Oracle 用登录用户自己的 schema，都能被 `DBOPS_LIVE_DATABASE` 覆盖�
 - DataGrid 已支持垂直虚拟列表、横向滚动、固定/弹性/自适应三种列宽、表头拖动列宽、表头点击排序、
   单元格/整行复制；SQL 查询结果集走自适应列宽并整份呈现（行数由设置中心的「默认行数上限」控制，见 3.19/3.20），
   两张跟踪表与设置中心资产表已开放排序列（见 3.7）。列筛选尚未实现。
+  **选中档已于 2026-09-23 并入 `OptionVisual`**（原来是单层主色蒙色，浅底上淡得像中性灰，见 3.5.1/3.7）。
+  **仍未做：结果网格的单元格悬停档**——`OnRowClick == nil` 的网格不登记 `rowClicks`，行级悬停因此无处可挂，
+  鼠标划过未选中的格子不铺底（见 3.7 末）。要补得先定「悬停格」与「选中格」的分层，别顺手把整行刷成悬停色。
   分页曾按「上一页/下一页 + 页码摘要」实现过，2026-09-22 经决定整体删除（原型里没有分页条，也没有跳页
   输入框和每页行数选择器，按约定不在换肤阶段造，见 3.20）。
 - SQL 编辑器已支持真彩语法高亮、补全、SQL/JSON 格式化和上下/左右滚动条；后续可继续优化大文本渲染和异步元数据刷新。
@@ -1605,7 +1632,7 @@ Oracle 用登录用户自己的 schema，都能被 `DBOPS_LIVE_DATABASE` 覆盖�
 副本 Phase 6 换肤独有的待验收项：
 
 - Windows 7 SP1 裸机上复核 Desktop Compact 密度：26dp 表格行与 28dp 按钮在 100%/125%/150% DPI 下是否仍可读、可点。
-- 14 张 `cmd/themecheck` 截图与原型逐分区人工比对（尤其结果区 24dp 状态带、执行条 40dp、对象树 `border-r`）。
+- 15 张 `cmd/themecheck` 截图与原型逐分区人工比对（尤其结果区 24dp 状态带、执行条 40dp、对象树 `border-r`）。
 - `skinVersion` 从 1 升到 2 的真实迁移：用基线跑过的 `%APPDATA%\DBOpsStudio2026\app_settings.json` 启动副本，确认只重置主题/强调色/密度，字体、下载目录、收藏不动。
 - 回并基线前确认两份产物不同时写 `history.db`（见第〇节）。
 - SelectBox 下拉的实机手感（2026-09-22 新增，见 3.10.1）：展开后连续按方向键到端点、回车/空格提交、
@@ -1676,6 +1703,11 @@ Oracle 用登录用户自己的 schema，都能被 `DBOPS_LIVE_DATABASE` 覆盖�
   两处闸门量不到的要眼睛看：真实 DPI 下箭头字形（`↑`/`↓` 走字体回退）是否比按 1px/dp 量出来的更宽，
   以及**用户手拖窄**或顶到 `ColumnMaxWidth 280` 上限的列——这两种列不吃预留，标题仍会被箭头截断，
   若判为不可接受，方向是给固定/弹性列也留这一格，而不是回头改表头排版。
+- 结果集选中格改档（2026-09-23 修，见 3.5.1/3.7）：浅/深两板各点几格，看那一格是否**一眼就是主题色的选中**
+  （不再是原来那层淡得像灰蓝的蒙色）、格内文字换色后是否仍好读；到设置中心把强调色换成绿/橙再点同一格，
+  底色与文字是否**跟着一起换**。双击序号列整行铺满时最要肉眼判断——这一档现在是实心容器，整行铺满比原来的
+  蒙色重得多，若判为过重，方向是整行退回淡带、只让当前格保持实心，而不是再发明一档半透明选中 token。
+  闸门按 1px/dp 量，真实 DPI 与用户自己的强调色偏好都不在覆盖范围内。
 - 动作控件的焦点归还（2026-09-22 新增，见 3.13）：在 SQL 编辑器里点一下光标定位，再点工具栏的执行/停止/导出，
   随后直接按 F5 与 Ctrl+Space，看是否**无需再点一次编辑器**就生效；SSH 终端里点过工具栏按钮后按键是否仍进终端；
   反向也要看一眼——点过结果集某行再点导出，之后 Ctrl+C 复制单元格需不需要重新点网格（当前设计需要，与修复前等价）。
@@ -1841,6 +1873,7 @@ Oracle 用登录用户自己的 schema，都能被 `DBOPS_LIVE_DATABASE` 覆盖�
 | 09-23 | **【副本】** 按用户「增加版本后，以后每次升级更新之后都要更新版本号，使用SemVer格式」把交付版本从日期标记切到**语义化版本**，规则、判档口径与递增时机全部写进新增的 8.4。`version.Current` 由 `20260903a-ui` 改为 **`1.1.0+ui`**：基线的 `20260903a` 追认为 `1.0.0`（**基线源码与产物都不回头改**），副本 09-21 至今累计的是换肤加向后兼容的新功能，够 MINOR。`+ui` 走 SemVer 的 **build metadata** 而不是 `-ui` 的 prerelease 语义——`+` 后不参与优先级比较，正好标「UI 重构副本」这条并行产物线，回并基线时去掉即可；写成 `1.1.0-ui` 会被读成「1.1.0 的预发布候选」，与事实不符。号仍然只有一处（`internal/version/version.go`），窗口标题、状态栏「版本 …」、诊断日志 build tag 三个消费点全部读它，所以这次切换没碰任何排版代码。**新增闸门 `internal/version/version_test.go` 三条**：① 过 semver.org 官方正则（用整条而非「像不像 x.y.z」，`1.01.0` 这类前导零肉眼看不出却会被按 SemVer 比较的工具判非法）；② 必须带 `+ui`，否则副本与基线的产物在窗口标题上同形；③ `doc/DEVELOPMENT.md` 里必须出现当前号——把「号改了文档没跟上」变成一次失败而不是一条没人看的提醒。递增时机定为**每次 `bash build.sh` 刷新 `bin/` 就要递增其中一档**（一次会话改多处但不出产物则不动），顺序固定为改号 → 8.3 全量闸门 → 构建 → 回填第九节。第十一节 09-03/09-21 两行里的 `20260903a*` 是历史记录，不跟着改写。gofmt、全量 test（14 包，新增 `internal/version` 一条）、vet(amd64+386)、`themecheck` 37 项全绿，两份产物重建（哈希见第九节） |
 | 09-23 | **【副本】** 按用户「对象资源浏览器选中存储过程，然后点击新建标签页自动生成了查询语句，语句生成的不正确，去掉这个功能，包含表、视图、函数、存储过程」删掉「+」的语句预填（详见 6.3.3 新增的那条）。根因是四类对象共用一条模板：`addPage` 只看 `activeScope.Table` 有没有值，不区分 `ObjType`，于是选中存储过程也照表的样子生成 `SELECT TOP 100 * FROM [dbo].[Prc_pivas_fee]`——**函数与存储过程根本不能 `FROM`**，而这行看起来完全像一句真 SQL，用户得先删干净再写。现在「+」只继承页签名、连接与库三件事，编辑器留空。**双击表/视图那条路径（`openSchemaTable`）本次不动**：它只对这两类生效、生成即执行，语义没错，用户报的是「点击新建标签页」。闸门 `TestNewTabDoesNotPrefillStatement` 对 table/view/function/procedure 各断一遍「编辑器为空 ＋ 名字与作用域照旧继承」，并用 `git show HEAD:` 还原旧实现做过负对照（四类全红，报出被预填的那行 SELECT）。**按 8.4 递增 PATCH 到 `1.1.1+ui`**（删预填是修错，不是加功能也不是破坏数据格式），文档里除开头那行与第九节外一律改写「见第九节」，避免每次改号要扫正文五处。gofmt、全量 test（14 包）、vet(amd64+386)、`themecheck` 37 项全绿，两份产物重建为 x64 `31,404,544` / x86 `23,837,696` 字节（哈希见第九节）。**基线同样有此预填行为，回补需另行授权** |
 | 09-23 | **【副本】** 按用户「sql查询结果，上下排序功能，有的字段会存在挡住列名的情况，处理下」修掉**点表头排序把列名挤成省略号**。根因在列宽测量、不在表头排版：箭头是表头 `Flex{Flexed(1, 标题), Rigid(箭头)}` 里的那个 `Rigid`，抢的是标题的宽度，而自适应列只按「标题与采样单元格最宽者 + `Pad8`×2」量，从没给箭头留位子——标题实际可用宽度 = 列宽 − 16 − 箭头，`patient_type_id`（实测 76px）在一格 9px 的箭头面前只剩 67px，画出来就是用户截图里的 `patient_typ…`。修法是把预留搬到测量侧：`measureColumn` 对 `Sortable` 列在表头那一侧加 `sortHeaderAllowancePx`（新增在 `datagrid_sort.go`，与 `sortIndicator` 共用 `sortArrowAsc`/`sortArrowDesc` 两个串、取 `↑`/`↓` 较宽者，整轮测量只算一次——箭头宽度与列无关），并把 `Sortable` 加进 `autoSignature`（它现在改变列宽，漏了就会静默不重测）。**预留对所有可排序列生效、不只当前排序列**：只给排序列留的话点一次表头整表重排、列边界在光标底下挪位，而且排序那一帧要重跑一遍 4000 次排版的测量。固定/弹性列不吃这个预留（本来就不测），用户手拖窄的列仍可能截断标题——那是拖动定宽的既定语义。**闸门 `TestSortableAutoColumnReservesSortArrow`** 断三件事：列宽 − 内缩 − 箭头 ≥ 标题实测宽、可排序列**恰好**比同标题的不可排序列宽一格箭头（多留少留都红）、排序后列宽不跳变；负对照用「临时注释掉那行 `textPx += arrowPx`」跑出 `可用=67 标题=76 列宽=92 箭头=9`。另用一次性 headless 探针（`cmd/gridshot`，跑完即删）出图对比：改前 `patient_typ… ↑`、改后 `patient_type_id ↑`，且未排序与已排序两帧右侧列的 x 坐标一致（无重排）。**按 8.4 递增 PATCH 到 `1.1.2+ui`**（纯修错）。gofmt、全量 test（14 包）、vet(amd64+386)、`themecheck` 37 项全绿，两份产物重建为 x64 `31,405,056` / x86 `23,838,208` 字节（哈希见第九节）。**基线同源（同一套自适应测量与同一个 `Rigid` 箭头），回补需另行授权** |
+| 09-23 | **【副本】** 按用户「sql查询结果,选中的结果的背景色，没有跟随主题色，只有一个颜色。」把**结果集的选中格并入 `OptionVisual`**。根因是它一直是全程序唯一没走那份判定的选中态：`layoutRow` 里 `Background(gtx, theme.ColorPrimarySelected, cell)` —— 单层主色 20~24% 蒙色、文字仍 `OnSurface`，而下拉候选/菜单项/列表行的选中是「`PrimaryContainer` 底 + `OnPrimaryContainer` 字」**一对**。取证时把用户截图采样成 #E8EAFB，比 0x33 蒙在白底的算期望 #D3E0FB 还要淡（等效 alpha ≈ 0x1F，即比设计值又弱一档），半透明叠加在真实屏幕上到底合成成什么谁也说不准——这本身就是换掉它的理由。改法：`selBg, selFg := OptionVisual(true, false)`，`selFg` 经 `cellFg` 传给普通/等宽文本那一路（`Badge`/`HeatCell` 自带配色不参与）。`PrimarySelected` 随唯一引用点消失而**从色板删除**（字段、两板取值、`applyPalette`、`colors.go`、`accent.go` 的 `selected` 档）：它在浅色板里与 `PrimaryHeat` 本来就是同一个 hex（`#2563EB` A:0x33），留着等于让热力条色兼任选中色，也给下一次漂移留个现成的出口。选中档从此在程序里只有一处定义。**闸门**：`cmd/themecheck` 新增 `cellSelectionShot`（进程内 `input.Router` 真的对一格按下-抬起，headless 窗口没有输入通道）+ 12 项断言 = 深/浅 × 蓝/绿 各三条（选中格 == 切换强调色之后的当前 `PrimaryContainer`、同行右邻仍是表面色、同列上行仍是表面色），绿那两组专门证明色值不是写死的；改前 37 项、改后 49 项全绿，截图 15 张。负对照：把 `OptionVisual(true, false)` 误写成 `(false, true)` → 四条 `cell-sel` 全红而八条负对照仍绿，三条断言各管各的。顺带查清一件事并记进 10.2：**结果网格连单元格悬停档都没有**（`OnRowClick == nil` 时不登记 `rowClicks`，行级悬停靠它），划过未选中的格子不铺底——本次没顺手补，要先定「悬停格」与「选中格」怎么分层。**按 8.4 递增 PATCH 到 `1.1.3+ui`**（纯修错）。gofmt、全量 test（14 包）、vet(amd64+386)、`themecheck` 49 项全绿，两份产物重建为 x64 `31,405,568` / x86 `23,839,232` 字节（哈希见第九节）。**基线同源（同一份 `layoutRow` 选中分支），回补需另行授权** |
 
 ---
 

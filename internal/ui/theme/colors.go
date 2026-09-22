@@ -56,7 +56,6 @@ var (
 	ColorScrimOverlay     = DarkPalette().ScrimOverlay     // 非模态浮层遮罩
 	ColorPrimaryHighlight = DarkPalette().PrimaryHighlight // 主色悬停 / 行选中
 	ColorPrimarySubtle    = DarkPalette().PrimarySubtle    // 对象树活动节点等弱主色背景
-	ColorPrimarySelected  = DarkPalette().PrimarySelected  // 结果集单元格选中
 	ColorPrimaryHeat      = DarkPalette().PrimaryHeat      // 行内热力条正常档
 	ColorWarningHeat      = DarkPalette().WarningHeat      // 行内热力条告警档
 	ColorHoverControl     = DarkPalette().HoverControl     // 标题栏按钮、列表行悬停底

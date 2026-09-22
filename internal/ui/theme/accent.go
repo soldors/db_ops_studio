@@ -131,10 +131,10 @@ func paletteOf(m Mode, accent string) Palette {
 	tone := accentToneOf(accent)
 
 	primary, solid, container, onContainer := tone.dark, tone.darkSolid, tone.darkContainer, tone.darkOnContainer
-	hl, subtle, selected, heat, sel := uint8(0x29), uint8(0x1A), uint8(0x3D), uint8(0x4D), uint8(0x99)
+	hl, subtle, heat, sel := uint8(0x29), uint8(0x1A), uint8(0x4D), uint8(0x99)
 	if m == ModeLight {
 		primary, solid, container, onContainer = tone.light, tone.light, tone.lightContainer, tone.lightOnContainer
-		hl, subtle, selected, heat, sel = 0x1F, 0x14, 0x33, 0x33, 0x59
+		hl, subtle, heat, sel = 0x1F, 0x14, 0x33, 0x59
 	}
 
 	p.Primary = primary
@@ -145,7 +145,6 @@ func paletteOf(m Mode, accent string) Palette {
 	p.OnPrimaryContainer = onContainer
 	p.PrimaryHighlight = WithAlpha(primary, hl)
 	p.PrimarySubtle = WithAlpha(primary, subtle)
-	p.PrimarySelected = WithAlpha(primary, selected)
 	p.PrimaryHeat = WithAlpha(primary, heat)
 	p.TextSelection = WithAlpha(solid, sel)
 	return p

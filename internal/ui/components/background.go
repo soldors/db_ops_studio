@@ -22,7 +22,9 @@ import (
 // 鼠标划过等于没有反馈——这正是「有些地方有悬停、有些地方看不见悬停」的根因。
 //
 // 选中档走主题色系 PrimaryContainer/OnPrimaryContainer；中性色 SecondaryContainer
-// 不再充当选中底，否则「选中」在蓝色和灰蓝色之间随模块漂移。
+// 不再充当选中底，否则「选中」在蓝色和灰蓝色之间随模块漂移。DataGrid 的结果集选中格
+// 也在这一档（原来是一层主色蒙色 token，浅底上淡得像中性灰，2026-09-23 并进来后
+// 那个 token 已撤，程序里只此一档选中色）。
 func OptionVisual(selected, hovered bool) (bg, fg color.NRGBA) {
 	switch {
 	case selected:

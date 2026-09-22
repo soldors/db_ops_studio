@@ -308,6 +308,73 @@ func renderSortGrid(w *headless.Window, th *theme.Theme, sorted bool) *image.RGB
 	return img
 }
 
+// 结果网格选中格的几何。1px==1dp，所以行/列的像素位置能从尺寸 token 直接算：
+// 表头在 inset 之上占 HeaderRowHeight，其后每行 RowHeight。
+// 采样取「name」列右端空白，那里必定是纯底色，不会混进字形抗锯齿。
+const (
+	cellGridLeft = 20
+	cellGridTop  = 20
+	cellNumW     = 40
+	cellNameW    = 200
+)
+
+func cellRowY(i int) int {
+	return cellGridTop + int(theme.HeaderRowHeight) + i*int(theme.RowHeight) + int(theme.RowHeight)/2
+}
+
+// cellSampleX 返回 name 列内、距其右端 20px 的采样横坐标。
+func cellSampleX() int { return cellGridLeft + cellNumW + cellNameW - 20 }
+
+// cellSelectionShot 点选结果网格第 1 行 name 列，返回点中之后的整帧像素。
+//
+// 「选中格跟不跟随主题色」这句只有像素能回答：token 读对了、色板两两拉开了，
+// 都不等于屏幕上真画出那一档底色。这里挂一只进程内 input.Router 合成真实按下-抬起
+// （headless 窗口自己没有输入通道），让组件走它自己的选中路径。
+func cellSelectionShot(w *headless.Window, th *theme.Theme) *image.RGBA {
+	cols := []components.Column{
+		{Title: "#", Width: unit.Dp(cellNumW), Mono: true},
+		{Title: "name", Width: unit.Dp(cellNameW)},
+		{Title: "value", Width: unit.Dp(120)},
+	}
+	rows := []components.Row{
+		{Cells: []string{"1", "wallets", "18"}},
+		{Cells: []string{"2", "inventory", "1240"}},
+		{Cells: []string{"3", "orders", "812.5"}},
+	}
+	grid := components.NewDataGrid(cols, rows)
+	var r input.Router
+
+	frame := func(events ...event.Event) *image.RGBA {
+		for _, e := range events {
+			r.Queue(e)
+		}
+		var ops op.Ops
+		gtx := app.NewContext(&ops, app.FrameEvent{Size: image.Pt(screenW, screenH), Metric: unit.Metric{}})
+		gtx.Source = r.Source()
+		gtx.Constraints = gio.Exact(image.Pt(screenW, screenH))
+		components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
+			return gio.Inset{Top: unit.Dp(cellGridTop), Left: unit.Dp(cellGridLeft)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return grid.Layout(gtx, th)
+			})
+		})
+		r.Frame(&ops)
+		return grab(w, &ops)
+	}
+	mouse := func(kind pointer.Kind, x, y int) pointer.Event {
+		ev := pointer.Event{Kind: kind, Position: f32.Pt(float32(x), float32(y)), Source: pointer.Mouse}
+		if kind == pointer.Press {
+			ev.Buttons = pointer.ButtonPrimary
+		}
+		return ev
+	}
+
+	x, y := cellSampleX(), cellRowY(1)
+	frame()
+	frame(mouse(pointer.Move, x, y))
+	frame(mouse(pointer.Press, x, y))
+	return frame(mouse(pointer.Release, x, y))
+}
+
 // rightmostAt 在一行上从右往左找第一个接近 wantHex 的像素，返回其横坐标；找不到返回 -1。
 func rightmostAt(img *image.RGBA, y, fromX int, wantHex string) int {
 	var want struct{ R, G, B uint8 }
@@ -437,6 +504,36 @@ func main() {
 		fmt.Printf("[PASS] %-10s sorted_header_ink=true unsorted_header_ink=false\n", "sort-ink")
 	}
 	save(outDir, "grid-sort.png", sortedShot)
+
+	// ---- 结果网格的选中档：与全程序同一对 token，且随强调色一起换 ----
+	// 2026-09-23 之前这格用单层 PrimarySelected（主色 20% 蒙色、文字不动），浅底上蒙完
+	// 只剩一点蓝味，用户视角就是「选中色没跟主题色」。改成 OptionVisual 的选中档之后
+	// 底色是不透明 token，可以按十六进制精确比对（半透明叠加才只能 checkDiffers）。
+	// 绿强调色那两组是这条断言的正面证据：期望值取自「切换强调色之后的当前色板」，
+	// 组件若把选中色写死，蓝组会过而绿组必红。
+	for _, tc := range []struct {
+		name   string
+		mode   theme.Mode
+		accent string
+	}{
+		{"dark-blue", theme.ModeDark, config.AccentBlue},
+		{"light-blue", theme.ModeLight, config.AccentBlue},
+		{"dark-green", theme.ModeDark, config.AccentGreen},
+		{"light-green", theme.ModeLight, config.AccentGreen},
+	} {
+		theme.SetMode(tc.mode)
+		theme.SetAccent(tc.accent)
+		shot := cellSelectionShot(w, th)
+		sel, _ := components.OptionVisual(true, false)
+		check(shot, tc.name+":cell-sel", cellSampleX(), cellRowY(1), hx(sel))
+		// 两条负对照：一次点选只标记一格，同行右邻与同列上行都须留在表面色上。
+		check(shot, tc.name+":cell-right", cellSampleX()+120, cellRowY(1), hx(theme.ColorSurface))
+		check(shot, tc.name+":cell-rest", cellSampleX(), cellRowY(0), hx(theme.ColorSurface))
+		if tc.name == "light-green" {
+			save(outDir, "grid-cell-selected.png", shot)
+		}
+	}
+	theme.SetAccent(config.AccentBlue)
 
 	// ---- 列表行三态（OptionVisual）真像素验证 ----
 	// 「鼠标经过要有背景」是一句只有画面能证明的话：色板两两拉开、站点读了悬停电平，

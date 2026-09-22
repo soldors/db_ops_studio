@@ -720,6 +720,16 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, view int) gio.Dim
 				if g.OnRowClick == nil {
 					g.processCellGesture(gtx, view, index, i)
 				}
+				// 选中格走 OptionVisual 的选中档：底色与文字色一对，都跟强调色走。
+				// 原来是单层主色 20% 蒙色、文字不动，浅底上蒙完只剩一点蓝味，看着像
+				// 中性灰高亮，和下拉候选/菜单项/列表行的选中档也对不上。
+				// 行带（row.Selected）与悬停刻意比它弱：「哪一格被选中」是全表最强标记。
+				selBg, selFg := OptionVisual(true, false)
+				cellFg := theme.ColorOnSurface
+				selected := g.selectedRow == index && (g.selectedWholeRow || g.selectedCol == i)
+				if selected {
+					cellFg = selFg
+				}
 				cell := func(gtx gio.Context) gio.Dimensions {
 					return centeredCell(gtx, func(gtx gio.Context) gio.Dimensions {
 						return gio.Inset{Left: unit.Dp(theme.Pad8), Right: unit.Dp(theme.Pad8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
@@ -734,7 +744,7 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, view int) gio.Dim
 								}
 							}
 							lbl := material.Body1(th.Theme, row.Cell(i))
-							lbl.Color = theme.ColorOnSurface
+							lbl.Color = cellFg
 							lbl.TextSize = theme.FontTable
 							if i < len(g.Columns) && g.Columns[i].Mono {
 								lbl.Font = theme.CurrentEditorFont()
@@ -744,8 +754,8 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, view int) gio.Dim
 						})
 					})
 				}
-				if g.selectedRow == index && (g.selectedWholeRow || g.selectedCol == i) {
-					return g.gridCell(gtx, Background(gtx, theme.ColorPrimarySelected, cell), divider)
+				if selected {
+					return g.gridCell(gtx, Background(gtx, selBg, cell), divider)
 				}
 				return g.gridCell(gtx, cell(gtx), divider)
 			})

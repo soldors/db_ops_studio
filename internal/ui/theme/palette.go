@@ -64,8 +64,6 @@ type Palette struct {
 	PrimaryHighlight color.NRGBA
 	// PrimarySubtle 更弱的品牌背景（对象树活动节点、补全悬浮项）。
 	PrimarySubtle color.NRGBA
-	// PrimarySelected 较强的品牌选中背景（结果集单元格）。
-	PrimarySelected color.NRGBA
 	// PrimaryHeat 行内热力条正常档填充（原型 bg-blue-500/30）。
 	PrimaryHeat color.NRGBA
 	// WarningHeat 行内热力条告警档填充（原型 bg-amber-500/35，超阈值慢值）。
@@ -128,7 +126,6 @@ func DarkPalette() Palette {
 		ScrimOverlay:     color.NRGBA{R: 0x00, G: 0x00, B: 0x00, A: 0x99},
 		PrimaryHighlight: color.NRGBA{R: 0x3B, G: 0x82, B: 0xF6, A: 0x29}, // 品牌 16%
 		PrimarySubtle:    color.NRGBA{R: 0x3B, G: 0x82, B: 0xF6, A: 0x1A}, // 品牌 10%
-		PrimarySelected:  color.NRGBA{R: 0x3B, G: 0x82, B: 0xF6, A: 0x3D}, // 品牌 24%
 		PrimaryHeat:      color.NRGBA{R: 0x3B, G: 0x82, B: 0xF6, A: 0x4D}, // blue-500/30 热力条
 		WarningHeat:      color.NRGBA{R: 0xF5, G: 0x9E, B: 0x0B, A: 0x59}, // amber-500/35 慢值热力条
 		HoverControl:     color.NRGBA{R: 0x1A, G: 0x20, B: 0x2E, A: 0xFF}, // #1A202E 面板悬停
@@ -187,7 +184,6 @@ func LightPalette() Palette {
 		ScrimOverlay:     color.NRGBA{R: 0x0F, G: 0x17, B: 0x2A, A: 0x40},
 		PrimaryHighlight: color.NRGBA{R: 0x25, G: 0x63, B: 0xEB, A: 0x1F},
 		PrimarySubtle:    color.NRGBA{R: 0x25, G: 0x63, B: 0xEB, A: 0x14},
-		PrimarySelected:  color.NRGBA{R: 0x25, G: 0x63, B: 0xEB, A: 0x33},
 		PrimaryHeat:      color.NRGBA{R: 0x25, G: 0x63, B: 0xEB, A: 0x33}, // 浅底热力条需更淡才不盖过文字
 		WarningHeat:      color.NRGBA{R: 0xB4, G: 0x53, B: 0x09, A: 0x3D},
 		HoverControl:     color.NRGBA{R: 0xE2, G: 0xE8, B: 0xF0, A: 0xFF},
@@ -273,7 +269,6 @@ func applyPalette(p Palette) {
 	ColorScrimOverlay = p.ScrimOverlay
 	ColorPrimaryHighlight = p.PrimaryHighlight
 	ColorPrimarySubtle = p.PrimarySubtle
-	ColorPrimarySelected = p.PrimarySelected
 	ColorPrimaryHeat = p.PrimaryHeat
 	ColorWarningHeat = p.WarningHeat
 	ColorHoverControl = p.HoverControl
