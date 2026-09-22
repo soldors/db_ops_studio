@@ -56,6 +56,12 @@ type window struct {
 	// 与 IME 自己的插入互相踩踏，把字符写错位置。
 	imeComposing bool
 
+	// imeBuffered 记录上一帧键盘焦点是否落在持有文本缓冲的 widget.Editor
+	// 上：只有 Editor 会在获得焦点时发 key.SoftKeyboardCmd{Show:true}，
+	// Gio 把它落到驱动侧就是 ShowTextInput(true)。终端这类「原始输入目标」
+	// 没有缓冲可以承接组合串，据此过滤预编辑串（见 WM_IME_COMPOSITION）。
+	imeBuffered bool
+
 	// placement saves the previous window position when in full screen mode.
 	placement *windows.WindowPlacement
 
@@ -539,6 +545,7 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 			rng.Start, rng.End = rng.End, rng.Start
 		}
 		var replacement string
+		preedit := false
 		switch {
 		case lParam&windows.GCS_RESULTSTR != 0:
 			w.imeCommitted = true
@@ -547,7 +554,16 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 			replacement = windows.ImmGetCompositionString(imc, windows.GCS_RESULTSTR)
 		case lParam&windows.GCS_COMPSTR != 0:
 			w.imeComposing = true
+			preedit = true
 			replacement = windows.ImmGetCompositionString(imc, windows.GCS_COMPSTR)
+		}
+		if preedit && !w.imeBuffered {
+			// 预编辑串（拼音字母本身）只对有缓冲的编辑器有意义：编辑器用后一次
+			// 预览整体替换前一次，只有最终候选会沉淀成正文。终端这类原始输入目标
+			// 把每个 EditEvent 都当成新字符转发，远端逐次回显「d」「de」之后才是
+			// 「的」，命令行里留下残字。这里只维持组合会话状态（抑制裸按键、
+			// 保留取消路径），不写编辑缓冲，等 GCS_RESULTSTR 一次性提交。
+			return windows.TRUE
 		}
 		end := rng.Start + utf8.RuneCountInString(replacement)
 		w.w.EditorReplace(rng, replacement)
@@ -1105,7 +1121,11 @@ func loadCursor(cursor pointer.Cursor) (syscall.Handle, error) {
 	}
 }
 
-func (w *window) ShowTextInput(show bool) {}
+// ShowTextInput 在 Windows 上没有软键盘可开关，只用作「焦点目标是否持有
+// 编辑缓冲」的探针：Window.updateState 每帧把 Router 报告的 TextInputState
+// 转成这里（Open/Close），Editor 聚焦时为 true，供 IME 组合分支判断预编辑串
+// 该不该写入编辑缓冲。
+func (w *window) ShowTextInput(show bool) { w.imeBuffered = show }
 
 func (w *window) SetInputHint(_ key.InputHint) {}
 

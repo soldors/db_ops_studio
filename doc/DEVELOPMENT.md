@@ -4,7 +4,7 @@
 > 更新日期：2026-09-23
 > 关联文档：`/doc/AGENT.md`（唯一权威开发规范）、`/doc/db_ops_studio_complete_suite.html`（UI 一比一复刻原型）、`/doc/index.html`（早期 MD3 原型，仅作参考不再对齐）
 
-> 本文对应副本版本 **`1.2.0+ui`**（语义化版本，规则见 8.4；2026-09-23 起弃用 `20260903a-ui` 这类日期标记）。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
+> 本文对应副本版本 **`1.2.1+ui`**（语义化版本，规则见 8.4；2026-09-23 起弃用 `20260903a-ui` 这类日期标记）。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
 
 ---
 
@@ -43,7 +43,7 @@
   已经作废；但结论不变——`git checkout -- .`、`git reset --hard`、`git clean -fd` 仍会抹掉工作区里那一笔尚未提交的
   工作，执行前先 `git status` 看清并先提交或另存备份。
 - 在副本里 `git push` 会推到与基线相同的远端，需要用户明确授权后才可做；副本的换肤提交放在分支 `feat/ui-phase6-dark-ops`，本地未推送。
-- 副本里这 5 个改动**不是** Phase 6 产生的，是从基线脏工作区一起复制过来的：`third_party/gioui/app/internal/windows/windows.go`、`third_party/gioui/app/os_windows.go`、`cmd/studio/window_transitions_windows_test.go`、`third_party/gioui/app/window_mode_windows.go`、`third_party/gioui/app/window_mode_windows_test.go`（窗口生命周期/原生最大化那批），另有从基线继承、现已在副本提交的两份高保真原型 `doc/fluent2.html`、`doc/vscode.html`（基线侧已改为 `.gitignore` 忽略，视觉稿不进发布线）。区分归属时以本节列表为准，勿把它们当作换肤改动回并。
+- 副本里这 5 个改动**不是** Phase 6 产生的，是从基线脏工作区一起复制过来的：`third_party/gioui/app/internal/windows/windows.go`、`third_party/gioui/app/os_windows.go`、`cmd/studio/window_transitions_windows_test.go`、`third_party/gioui/app/window_mode_windows.go`、`third_party/gioui/app/window_mode_windows_test.go`（窗口生命周期/原生最大化那批），另有从基线继承、现已在副本提交的两份高保真原型 `doc/fluent2.html`、`doc/vscode.html`（基线侧已改为 `.gitignore` 忽略，视觉稿不进发布线）。区分归属时以本节列表为准，勿把它们当作换肤改动回并。**但 `third_party/gioui/app/os_windows.go` 已在副本内被继续改动**（09-23「SSH 终端输入法残留」那一笔，见第十一节），两份 `third_party/gioui` 树现在**只有这一个文件不同**，`diff -rq ../db_ops_studio/third_party/gioui third_party/gioui` 就是这条归属的核对命令；vendored 代码不属于换肤文件，回并时它要走自己的评审，不能跟着 `internal/ui/**` 一起带过去。
 - 基线侧自 09-21 起已回补四个交互缺陷，并在 09-22 修掉了 `cmd/themecheck` 长期误报的亮色 FAIL；这些提交都在基线的独立分支 `fix/ui-interaction-backport` 上且**未推送**，`main` 仍等于 `origin/main`，即与已发布产物一致。归属与根因见基线文档第十一节 09-21 / 09-22 各行。
 
 **回并（promote）流程**：副本验收（Win7 SP1 x86/x64 真机 + D3D11 帧率 + `cmd/themecheck` 37 项像素 + `go test ./internal/...`）通过后，把 `internal/ui/**`（含新增 `theme/size.go`、`components/heat_cell.go`、`components/datagrid_sort.go`）、`internal/modules/**/view.go`、`internal/modules/settings/global_settings.go`、`internal/config/appsettings.go`、`internal/version/version.go` 同步回基线（等价于只挑 Phase 6 那批文件做 `git diff` 补丁），**落在基线的新分支上而不是 `main`**（`fix/ui-interaction-backport` 那样的专用分支，与 09-21/09-22 那批回补同处），在基线内重新构建并替换 `bin/`，同时把基线文档的第九节产物表更新；真机验收与发布决策通过后才由该分支合入 `main` 并推送。验收不通过则副本继续迭代，基线产物与代码不动。窗口标题末尾的版本号（基线 `20260903a`，副本见第九节）用于区分两者；回并时必须把副本的号一并带过去并去掉 `+ui` 后缀（见 8.4）。
@@ -1329,6 +1329,10 @@ API 调试器当前定位为 DB & Ops Studio 内置的轻量 REST 调试器，�
 - **内存与状态归口**：`Workspace.StatusText()` 多页时先报「会话 i/n」，`MemoryReport()` 逐页累加终端网格行数并
   折算成字节（`termCellBytes = 16`），写进 3.16 的取证日志。多会话把「几页 × 每页留了多少回滚行」直接摆出来，
   内存往 500M 线靠时不必再猜。`Shutdown` 逐页停机，漏一个就会留下半开的 SSH 连接。
+- **中文输入只转发候选，不转发拼音**：终端不是编辑器，`handleInput` 收到 `key.EditEvent` 就把手可打印文本写进 PTY，
+  所以驱动派发的每一次 IME 预编辑串都会被打到远端（详见第十一节 09-23「SSH 终端输入法残留」行）。修复落在
+  `third_party/gioui/app/os_windows.go`，本模块代码没动；终端侧因此**没有本地预编辑显示**，组合期间只有 IME
+  自己的候选窗可见，选完候选才有一次 `key.EditEvent` 落到 PTY。
 
 ### 测试
 
@@ -1599,12 +1603,14 @@ SSH 多会话的闸门在 `ssh_terminal/workspace_test.go`（11 条，见 6.5.2�
 
 | 版本 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|---|
-| `1.2.0+ui` | `bin/DbOpsStudio.exe` | x64 | 31,424,000 字节 | `8D6089D868D835F45E42A4120E9633D3ADADD78DBCDD7D1459D8DD57787FD47D` |
-| `1.2.0+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 23,854,080 字节 | `210B53ABC10FEB4CBD350EE25E8E8B3B82B0003B5ECE6C0CB7987640F8260F94` |
+| `1.2.1+ui` | `bin/DbOpsStudio.exe` | x64 | 31,424,000 字节 | `1B3F45C0E79FE11DEB88BD03E06B98B7D7891BC1759976EC68F82C8BD5E897D1` |
+| `1.2.1+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 23,854,080 字节 | `63B14573227CFC76B05989F9C0FD6807810737A492F0746362F81A879FF62868` |
 
-> 2026-09-23 随「SSH 终端多会话标签页」重建（见 6.5.2 与第十一节同日行）。这是**新增产品能力**，按 8.4 走
-> MINOR 一档（`1.1.3+ui` → `1.2.0+ui`）。本表的号必须与 `version.Current` 一致——`internal/version` 的第三条
-> 闸门就是查这件事。
+> 2026-09-23 随「SSH 终端中文输入法残留」重建（根因与闸门见第十一节同日行、6.5 新增那条）。纯修 bug，按 8.4 走
+> PATCH 一档（`1.2.0+ui` → `1.2.1+ui`）。改动只有 vendored 驱动里三处语句，PE 按节对齐，因此**两份产物字节数与
+> `1.2.0+ui` 完全相同**，只能靠哈希分辨——这正是本节末尾「哈希只用于辨认同一次构建」那条的实际用例。上一份是
+> 同日 MINOR 一档的「SSH 终端多会话标签页」（见 6.5.2），其哈希为 x64 `8D6089D8…7FD47D` / x86 `210B53AB…60F94`。
+> 本表的号必须与 `version.Current` 一致——`internal/version` 的第三条闸门就是查这件事。
 
 > 同日更早的三次重建：「结果集选中格并入主题选中档」（`1.1.3+ui`，见 3.5.1/3.7）、「排序箭头不再挤掉列名」
 > （`1.1.2+ui`，见 3.7）与「弹窗动作区按钮配对」（见 3.10.3）；再上一份是「执行存储过程」弹窗的两处实机缺陷修复（见 6.3.5）。
@@ -1824,6 +1830,12 @@ SSH 多会话的闸门在 `ssh_terminal/workspace_test.go`（11 条，见 6.5.2�
   ⑧ 125%/150% DPI 下 36dp 页签栏与 28dp 胶囊的可点性（进程内闸门按 1px/dp 量）。
   另需确认一次内存：开 3～4 页各跑 `yes` 或大输出命令，看取证日志里 `会话n(已连m) 终端行k 网格≈…` 是否
   与任务管理器对得上（每页各自留 5000 行回滚，这是多会话唯一确定会放大的开销，见 3.16）。
+- SSH 终端中文输入（2026-09-23 新增，见第十一节同日行）：闸门碰不到 Windows 驱动，必须在真机用微软拼音/搜狗验四件事。
+  ① **主案**：在 SSH 终端里打「的」——命令行上**只应出现一次**「的」，不再出现游离的 `d`/`de`；
+  ② 组合期间没有本地预编辑回显（这是刻意的取舍，见 6.5），确认候选窗位置是否还能接受、会不会被误读成「键盘没反应」；
+  ③ 回归编辑器：SQL 编辑器/连接名输入框里打同一串，逐字预编辑必须**照旧可见**（`imeBuffered` 误判为 false 时
+  表现是「编辑器里看不见拼音、选完候选才出现」，两处都要查）；
+  ④ 组合中途从编辑器点进终端（或反向）再继续输入，两边都不该留下半截拼音。
 
 ---
 
@@ -1959,6 +1971,7 @@ SSH 多会话的闸门在 `ssh_terminal/workspace_test.go`（11 条，见 6.5.2�
 | 09-23 | **【副本】** 按用户「sql查询结果，上下排序功能，有的字段会存在挡住列名的情况，处理下」修掉**点表头排序把列名挤成省略号**。根因在列宽测量、不在表头排版：箭头是表头 `Flex{Flexed(1, 标题), Rigid(箭头)}` 里的那个 `Rigid`，抢的是标题的宽度，而自适应列只按「标题与采样单元格最宽者 + `Pad8`×2」量，从没给箭头留位子——标题实际可用宽度 = 列宽 − 16 − 箭头，`patient_type_id`（实测 76px）在一格 9px 的箭头面前只剩 67px，画出来就是用户截图里的 `patient_typ…`。修法是把预留搬到测量侧：`measureColumn` 对 `Sortable` 列在表头那一侧加 `sortHeaderAllowancePx`（新增在 `datagrid_sort.go`，与 `sortIndicator` 共用 `sortArrowAsc`/`sortArrowDesc` 两个串、取 `↑`/`↓` 较宽者，整轮测量只算一次——箭头宽度与列无关），并把 `Sortable` 加进 `autoSignature`（它现在改变列宽，漏了就会静默不重测）。**预留对所有可排序列生效、不只当前排序列**：只给排序列留的话点一次表头整表重排、列边界在光标底下挪位，而且排序那一帧要重跑一遍 4000 次排版的测量。固定/弹性列不吃这个预留（本来就不测），用户手拖窄的列仍可能截断标题——那是拖动定宽的既定语义。**闸门 `TestSortableAutoColumnReservesSortArrow`** 断三件事：列宽 − 内缩 − 箭头 ≥ 标题实测宽、可排序列**恰好**比同标题的不可排序列宽一格箭头（多留少留都红）、排序后列宽不跳变；负对照用「临时注释掉那行 `textPx += arrowPx`」跑出 `可用=67 标题=76 列宽=92 箭头=9`。另用一次性 headless 探针（`cmd/gridshot`，跑完即删）出图对比：改前 `patient_typ… ↑`、改后 `patient_type_id ↑`，且未排序与已排序两帧右侧列的 x 坐标一致（无重排）。**按 8.4 递增 PATCH 到 `1.1.2+ui`**（纯修错）。gofmt、全量 test（14 包）、vet(amd64+386)、`themecheck` 37 项全绿，两份产物重建为 x64 `31,405,056` / x86 `23,838,208` 字节（哈希见第九节）。**基线同源（同一套自适应测量与同一个 `Rigid` 箭头），回补需另行授权** |
 | 09-23 | **【副本】** 按用户「sql查询结果,选中的结果的背景色，没有跟随主题色，只有一个颜色。」把**结果集的选中格并入 `OptionVisual`**。根因是它一直是全程序唯一没走那份判定的选中态：`layoutRow` 里 `Background(gtx, theme.ColorPrimarySelected, cell)` —— 单层主色 20~24% 蒙色、文字仍 `OnSurface`，而下拉候选/菜单项/列表行的选中是「`PrimaryContainer` 底 + `OnPrimaryContainer` 字」**一对**。取证时把用户截图采样成 #E8EAFB，比 0x33 蒙在白底的算期望 #D3E0FB 还要淡（等效 alpha ≈ 0x1F，即比设计值又弱一档），半透明叠加在真实屏幕上到底合成成什么谁也说不准——这本身就是换掉它的理由。改法：`selBg, selFg := OptionVisual(true, false)`，`selFg` 经 `cellFg` 传给普通/等宽文本那一路（`Badge`/`HeatCell` 自带配色不参与）。`PrimarySelected` 随唯一引用点消失而**从色板删除**（字段、两板取值、`applyPalette`、`colors.go`、`accent.go` 的 `selected` 档）：它在浅色板里与 `PrimaryHeat` 本来就是同一个 hex（`#2563EB` A:0x33），留着等于让热力条色兼任选中色，也给下一次漂移留个现成的出口。选中档从此在程序里只有一处定义。**闸门**：`cmd/themecheck` 新增 `cellSelectionShot`（进程内 `input.Router` 真的对一格按下-抬起，headless 窗口没有输入通道）+ 12 项断言 = 深/浅 × 蓝/绿 各三条（选中格 == 切换强调色之后的当前 `PrimaryContainer`、同行右邻仍是表面色、同列上行仍是表面色），绿那两组专门证明色值不是写死的；改前 37 项、改后 49 项全绿，截图 15 张。负对照：把 `OptionVisual(true, false)` 误写成 `(false, true)` → 四条 `cell-sel` 全红而八条负对照仍绿，三条断言各管各的。顺带查清一件事并记进 10.2：**结果网格连单元格悬停档都没有**（`OnRowClick == nil` 时不登记 `rowClicks`，行级悬停靠它），划过未选中的格子不铺底——本次没顺手补，要先定「悬停格」与「选中格」怎么分层。**按 8.4 递增 PATCH 到 `1.1.3+ui`**（纯修错）。gofmt、全量 test（14 包）、vet(amd64+386)、`themecheck` 49 项全绿，两份产物重建为 x64 `31,405,568` / x86 `23,839,232` 字节（哈希见第九节）。**基线同源（同一份 `layoutRow` 选中分支），回补需另行授权** |
 | 09-23 | **【副本】** 按用户「SSH连接没有切换连接其他服务器的功能，只能操作一个。增加切换其他服务器连接的功能，连接之后新增标签页，可以通过标签页关闭，点击标签页切换」把 SSH 终端从**单会话**改成**多会话标签页**（设计与落点见新增的 6.5.2，验收项见 10.3）。**架构定为「一页一个完整 `View`，外面套一个 `Workspace` 只画页签栏」**，而不是把 `View` 的字段拆成会话数组：`view.go` 里按会话持有的字段有 318 处引用，终端网格、VT 解析器、SFTP 客户端、传输进度、滚动偏移、选区互相引用且各带后台 goroutine 与通道，拆字段是编译器管不全的那类改动，而按实例切分天然不串台、也不需要每一处异步回调都记得「这次结果属于哪一页」。代价是 `Workspace` 只做「页签栏 + 当前页」，工具栏/终端/快捷条/状态栏仍由每页自己画，好处是**单页看到的界面与改造前逐像素一致**。SSH 引擎与 SFTP 协议层一字未改，`shell.go` 只把 `NewView()` 换成 `NewWorkspace()`。**四处必须处理才不塌的隐性问题**：① `View.Layout` 只 drain 当前页的异步通道，而通道容量只有 1～16，隐藏页会永远停在「连接中」并很快堵死——把 `pumpAsync()` 从 `Layout` 抽出来，由 `Workspace.Layout` 对**每一页**每帧调一次（`Layout` 自己再调是幂等的，单独用 `View` 的路径不受影响）；② 收通道前先标 `backgrounded`，后台页的提示语带 `「主机名」`前缀，否则切在别的页上只看到一句没有出处的「删除成功」；③ 没参与布局的页推不出命中区、Gio 早把焦点收回去，所以切页与关页后都要重新 `requestFocus()`，并 `syncPickerToSession()` 把主机选择器拨回这一页连的那台（否则「连着 A、下拉框指着 B」）；④ 页签「×」只记 `pendingClose`，真正的 `Shutdown`（`Engine.Stop` 最多等 2s）在下一帧开头做，不在布局回调里把正在遍历的页签列表改短。去重规则：在已连接的页里选另一台主机才新开页，选到已有页的那台就直接切过去，空白页与本页重连仍就地连。**工具栏那颗 `NodeChip` 的「×」一并撤掉**（`Closeable = false`，去掉误导性的前导 `IconX`）——多会话后模块里会出现两个同形不同义的关闭控件，现在断开只走「断开」按钮，徽章只报状态。**闸门两层**：`workspace_test.go` 11 条全走进程内 `input.Router` 的真实跨帧点击（可点坐标由 `revealHit` 逐像素扫命中区），覆盖新开/切换/单页关闭/关到最后一页补空白页/「+」/已知主机只切不开/后台页收通道/徽章无「×」；`cmd/themecheck` 新增 `tabStripTiers` 夹具与 10 项像素断言（`:sel`/`:hover`/`:idle`/`:tiers` + 换强调色的 `:sel-accent`），因为 SQL 页签与 SSH 页签共用 `components.Chip`，这一张同时是两处页签栏的闸门——`:sel` 只能断「与带底色不同」（`PrimarySubtle` 是透明叠加档，写死 hex 等于把合成公式抄第二遍），浅色板蓝绿两档实测只差蓝绿通道（`#F6F7FD`/`#F6F8F7`），拉开浅色非蓝容器记进 3.12 的待办。**测试自己踩到两处**：夹具只调 `Host.OnChange(idx)` 复现不出「选择器还指着另一台」，因为真实 `SelectBox.choose` 是先写 `Selected` 再回调，补了 `pickHost` 才让切换页签那条用例真的红过一次；「这一页已停机」不能断 `engine == nil`（拨号被拒同样把引擎置空），改断已关掉的页不再被 `pumpAsync` 轮询。**内存**：多会话把「几页 × 每页各留多少回滚行」变成实际变量，`Workspace.MemoryReport()` 逐页累加终端行数并按 `termCellBytes = 16` 折算写进取证日志（见 3.16），上限与回收策略本次刻意不做（见 10.2）。**按 8.4 递增 MINOR 到 `1.2.0+ui`**（新增产品能力，不在 1:1 原型里）。gofmt、全量 test（14 包）、vet(amd64+386) 全绿，`themecheck` 由 49 项增至 59 项全绿、截图 15→16 张，两份产物重建为 x64 `31,424,000` / x86 `23,854,080` 字节（哈希见第九节）。**基线仍是单会话，此功能回补需另行授权** |
+| 09-23 | **【副本】** 按用户「SSH连接内也存在输入法残留问题，需要处理」（截图：WSL 登录横幅前多出一个游离的 `d`）修掉 **SSH 终端把 IME 预编辑串打到远端**。根因不在本模块而在 vendored 驱动：`third_party/gioui/app/os_windows.go` 的 `WM_IME_COMPOSITION` 对 `GCS_COMPSTR`（拼音预览）与 `GCS_RESULTSTR`（候选提交）**一视同仁**地派发 `key.EditEvent`；真编辑器靠「后一次预览整体替换前一次」把它消化掉，终端没有缓冲，`term_input.go` 的 `key.EditEvent` 分支收到可打印文本就 `sendRaw` 进 PTY，于是远端逐次回显 `d`→`de`→`的`，提交后命令行留下残字。**应用层拿不到「预览还是提交」这个信息**，别想在终端侧过滤：`EditEvent.Range` 两种情况都非空，`SelectionEvent`/`SnippetEvent` 同形，而终端的 `EditorState` 每帧被路由器归零（它不发 `key.SelectionCmd`）——按这些信号去判「这条是预览」都会把正常的英文输入一起打坏。修法只能在驱动里区分目标。**闸门定为「焦点目标是否持有文本缓冲」**：整棵 vendored 树只有 `widget/editor.go:411` 会在拿到焦点时发 `key.SoftKeyboardCmd{Show:true}`，`Window.updateState` 每帧把 `TextInputState` 落成 `driver.ShowTextInput(true/false)`，而 Windows 的 `ShowTextInput` 本来是个空实现——把它改成记录 `imeBuffered`，`GCS_COMPSTR` 分支在 `!imeBuffered` 时只维持组合态（`imeComposing` 仍为真以抑制裸按键，取消路径照旧）并直接返回，不碰编辑缓冲；候选提交时 `compose` 仍是 `-1`，`EditorReplace` 落在 `Selection.Range` 上一次性把正文发出去。**编辑器侧不会因此丢预览**：`keyQueue.Focus()` 换焦点时把 `state.content` 清零，`imeBuffered` 与编辑器自己的 `SelectionCmd` 同帧落地、两路信号同样延后一帧；就算第一帧预览被跳过，下一次预览会按 `Selection.Range` 重放整串，自愈成正常显示。**代价**：终端组合期间没有任何本地回显，只有 IME 候选窗（见 6.5 新增那条）；候选窗仍停在终端区左上角，因为终端不上报 `Caret`，本次刻意不动它。**基线同源**（改前两棵 `third_party/gioui` 树 `diff -rq` 为空），回补需另行授权。驱动代码进不了进程内闸门，验证走 10.3 新增的实机四项。**按 8.4 递增 PATCH 到 `1.2.1+ui`**（纯修 bug，未新增能力）。gofmt、全量 test（14 包）、vet(amd64+386) 全绿，`themecheck` 59 项 / 16 张不变，两份产物重建见第九节 |
 
 ---
 
