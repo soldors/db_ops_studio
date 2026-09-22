@@ -1053,9 +1053,9 @@ func (v *View) terminalBackgroundColor() color.NRGBA {
 
 func (v *View) effectiveTerminalFont() string {
 	if font := strings.TrimSpace(v.terminalFont); font != "" {
-		return font
+		return string(theme.TypefaceWithCJKFallback(font))
 	}
-	return config.DefaultSSHTerminalFont
+	return string(theme.TypefaceWithCJKFallback(config.DefaultSSHTerminalFont))
 }
 
 func (v *View) effectiveTerminalFontSize() unit.Sp {

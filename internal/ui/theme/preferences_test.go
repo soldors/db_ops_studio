@@ -53,6 +53,34 @@ func TestScaleMetricsKeepsZeroMetric(t *testing.T) {
 	}
 }
 
+// TestTypefaceWithCJKFallback 钉住汉字兜底「只追加、不替换、不重复追加」。
+//
+// 排第一位的必须始终是用户自己选的字族，否则拉丁字符用的字体就被换掉了。追加的那个
+// 名字必须是带 "UI" 的：写成 "Microsoft YaHei" 会解析到 msyh.ttc 的第 0 面，同一个
+// 17.5MB 集合被再解析一遍（探针实测多 36.8MB），比省下来的 SimSun 那 34.7MB 更贵。
+func TestTypefaceWithCJKFallback(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"编辑器默认", "Consolas", "Consolas, Microsoft YaHei UI"},
+		{"空值回落到默认", "   ", "Consolas, Microsoft YaHei UI"},
+		{"两侧空白先裁掉", "  Courier New ", "Courier New, Microsoft YaHei UI"},
+		{"已带兜底不再追加", "Consolas, Microsoft YaHei UI", "Consolas, Microsoft YaHei UI"},
+		{"匹配大小写无关", "consolas, microsoft yahei ui", "consolas, microsoft yahei ui"},
+	} {
+		if got := string(TypefaceWithCJKFallback(tc.in)); got != tc.want {
+			t.Errorf("%s：得到 %q，期望 %q", tc.name, got, tc.want)
+		}
+	}
+
+	// 设置项存的是用户选的那个名字，兜底只在取用时加上：读回再写入不能长出第二个。
+	saved := currentEditorTypeface
+	defer func() { currentEditorTypeface = saved }()
+	SetEditorFont("Consolas")
+	SetEditorFont(string(CurrentEditorFont().Typeface))
+	if got := string(CurrentEditorFont().Typeface); got != "Consolas, Microsoft YaHei UI" {
+		t.Fatalf("一次设置往返后字族变成 %q（兜底被叠了两次？）", got)
+	}
+}
+
 func near(v, want float32) bool {
 	return v-want < 0.001 && want-v < 0.001
 }

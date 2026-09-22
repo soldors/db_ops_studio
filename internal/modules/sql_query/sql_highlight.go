@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"gioui.org/font"
 	gio "gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -369,7 +368,7 @@ func (v *View) drawOverlayText(gtx gio.Context, th *theme.Theme, content string,
 
 	measure := op.Record(gtx.Ops)
 	lbl := material.Body1(th.Theme, content)
-	lbl.Font = font.Font{Typeface: "Consolas"}
+	lbl.Font = theme.CurrentEditorFont()
 	lbl.TextSize = editorTextSize
 	lbl.LineHeight = editorLinePitch
 	lbl.LineHeightScale = 1

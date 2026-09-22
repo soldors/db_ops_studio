@@ -637,11 +637,29 @@ panic 会带走整个应用。
 
 - 中文界面的 `msyh.ttc`（39MB）是设计成本，删不掉。
 - **`simsun.ttc` 那 35MB 是纯浪费**：Consolas 没有汉字，中文 Windows 上 fontscan 的回退给的是 SimSun，
-  于是第二个 17.5MB 集合被整个解析进内存。把 CJK 族追加进编辑器字族（`theme.CurrentEditorFont()` 一处改，
-  六个模块跟着走；两处 `"monospace"` 与 `sql_highlight.go` 写死的 `"Consolas"` 必须一起收口，否则省下的又被他要回）
-  后，拉丁字符仍是 Consolas，汉字改用已驻留的雅黑，探针实测增量为 0。**唯一可见变化**是编辑器里的汉字从宋体变雅黑
-  （全角宽度不变，对齐不受影响）——属观感变更，需另行确认后再动。
+  于是第二个 17.5MB 集合被整个解析进内存。把 CJK 族追加进编辑器字族后，拉丁字符仍是 Consolas，汉字改用
+  已驻留的雅黑，探针实测增量为 0。**唯一可见变化**是编辑器里的汉字从宋体变雅黑（全角宽度不变，对齐不受影响）。
+  ——这一条 2026-09-22 经授权后已落地，做法与收口点见下面「字族收口已落地」。
 - `msyhbd.ttc` 的 34MB 是 23 处 SemiBold 换来的，量级与浪费那 35MB 同档，但它是设计取舍而不是 bug。
+
+**字族收口已落地**（2026-09-22，授权范围：只处理字体回退这一项）：新增
+`theme.TypefaceWithCJKFallback(family string) font.Typeface`，规则是**只追加、不替换、可重复调用**——
+排在第一位的始终是用户选的那个族（拉丁字形一点不动），只有前面的族盖不住某个字形时才轮到雅黑；
+追加的名字写死成带 "UI" 的 `Microsoft YaHei UI`，因为探针实测 `"Microsoft YaHei"` 会落到 msyh.ttc 的
+第 0 面、同一个文件再解析一遍（+36.8MB），比省下的那 34.7MB 更贵。收口的四个口：
+
+| 位置 | 原来 | 现在 | 拉丁用字 |
+|---|---|---|---|
+| `theme.CurrentEditorFont()` | `currentEditorTypeface` | 加兜底 | 不变（Consolas） |
+| `mssql_profiler` / `oracle_profiler` 详情面板 | `lbl.Font.Typeface = "monospace"` | `theme.TypefaceWithCJKFallback("monospace")` | 不变（DejaVu Sans Mono） |
+| `sql_highlight.go` 的行测量标签 | 写死 `font.Font{Typeface: "Consolas"}` | `theme.CurrentEditorFont()` | 不变，且**顺带修掉**「用户改编辑器字体后高亮层按 Consolas 量」这个既有的量/画不一致 |
+| `ssh_terminal.effectiveTerminalFont()` | 用户设置原值 | 加兜底 | 不变 |
+
+`app_settings.json` 里存的仍是用户选的原值（`editor_font: "Consolas"`），兜底只在取用时加上，
+往返读写不会叠出第二个。探针还确认了一件关键事：`"monospace, Microsoft YaHei UI"` 这种「generic 打头 +
+追加具体族」是有效的（汉字走 msyh.ttc#1、拉丁留在 DejaVu），所以两处跟踪详情面板可以只加兜底而不换字族。
+闸门：`TestTypefaceWithCJKFallback`（五条表驱动 + 一条设置往返，钉住「不重复追加」与「必须是带 UI 的那个名字」）。
+其余全量闸门见第十一节对应行。
 
 另一条要改口径的结论：**`sys`（任务管理器那一列）跟的是瞬时峰值，不是稳态。** ④把稳态 `heap` 从 406.7MB
 压到 324.7MB（`objs` −42 万，与「少一份行索引」吻合），但执行期峰值 `inuse=502.3MB`（up=24s）把 `heapSys`
@@ -1124,6 +1142,8 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 堆画像与「结果集只存一份索引」的闸门在 `shell_test.go`（`TestWriteHeapProfileIfNeededIsGated` 六步表驱动 +
 `TestHeapProfilesOffByDefault`）与 `sql_query/view_test.go`（`TestApplyResultStoresCellsOnce`、
 `TestSnapshotExportPageSharesCellSlices`，见 3.17）。
+字体回退的闸门在 `theme/preferences_test.go`（`TestTypefaceWithCJKFallback`：五条表驱动 + 一条设置往返，
+锁住「只追加不替换」「可重复调用不叠加」与「兜底名必须带 UI」，见 3.18）。
 排序与分页的闸门在 `datagrid_sort_test.go`（11 条）：置换表不得改写 `Rows`、三态循环、流式追加重排、
 分页切片与越界钳制、排序 + 分页下的视图→数据映射、单页不画分页条；另有三条走真实 `input.Router` 的
 交互断言——「拖动列宽不得顺手翻排序」（含 4 个列边界坐标）、「降序 + 第 2 页时行点击仍回报原始下标」、
@@ -1144,8 +1164,8 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 31,262,208 字节 | `3436D0EC33DE2D7EFD2781385A4076315DE1DBAEBE4106BF86024886EF5BD7AC` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,670,272 字节 | `C783C1D857F3FFBFA6312A23F8CA92226FDA4EF1915425E287E63CF4ECEE40B2` |
+| `bin/DbOpsStudio.exe` | x64 | 31,224,320 字节 | `69C8AE20A3AC813D1322950630534C68BE2066C4B2DBCB430538005D780379E8` |
+| `bin/DbOpsStudio-x86.exe` | x86 | 23,671,296 字节 | `288ECCBD5B5A3569D1DC260E8178A02518CB02B7338930FC1A50728A9AE2892F` |
 
 > 窗口标题末尾带构建标记（副本为 `20260903a-ui`，冻结基线为 `20260903a`），用于确认运行的是哪一份产物。
 > 哈希只用于辨认「同一次构建」：PE 头里有链接时间戳，源码不变重新构建哈希也会变，因此比对哈希前要先看字节数是否一致。
@@ -1277,8 +1297,9 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
   第二份（含 3.17 的产物，`heap-up14s-155mb` ＋ `heap-up22s-412mb` 两份画像）回答的是「对不上的 160MB 是谁」——
   **59.8% 是 go-text 解析系统字体集合，不是数据库驱动**，明细与量级见 3.18。④ 的效果也被数字确认：
   稳态 `heap` 406.7→324.7MB、`objs` −42 万，与「少一份行索引」吻合。
-  **剩下的实机项只有三条**：① 若采纳 3.18 的编辑器字族收口（`Consolas` → 带 CJK 族），要肉眼确认 SQL 编辑器与
-  结果集里的汉字由宋体变雅黑后对齐、清晰度都能接受（这一处改动会改变可见字形，需另行授权）；② 大结果摊开静置
+  **剩下的实机项只有三条**：① 字族收口已落地（见 3.18），要肉眼确认的是**观感**：SQL 编辑器、结果集、补全浮层、
+  SSH 终端里的汉字由宋体变雅黑之后，清晰度与全角对齐是否都可接受；同时看归属日志与画像里 SimSun 那一档是否真的
+  不再出现（预期稳态 `heap` 再降 ~35MB、`fontscan` 那条链从 110MB 降到 ~75MB）；② 大结果摊开静置
   几分钟，看 `idle=117.7MB` 是否被 scavenger 还给操作系统、任务管理器是否自己降回 500MB 以下——本轮日志只跑到 54 秒，
   判不了这一条；③ 若走削峰路线（3.17 的 ⑤ 行数上限＋流式导出，或 `debug.SetGCPercent`），改完要在同一档位
   （`结果行26165 列169`）复测峰值 `inuse`，因为 `sys` 跟的是峰值不是稳态。画像机制本身不用再造轮子：越线即落盘，
@@ -1403,6 +1424,7 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-22 | **【副本】** 按 `runtime-mem.log` 第一次实机读数做「③补取证 + ④去重复」（机制见新增的 3.17）。**读数结论**：`结果行26165 列169` 那次查询稳态 `heap=406.7MB idle=13.5MB nextGC=442.2MB gc num=18`，此后 12 个采样点零增长——不是 GC 平台期（`heap` 已贴着 `nextGC`，几乎全是活对象，调 `SetGCPercent`/`SetMemoryLimit` 无效）、不是泄漏、跟踪模块全程 0B（原计划「去重索引改有界 LRU」对本场景无收益，划掉）；任务管理器对的是 `sys=484.7MB`，离 500MB 线只差 15MB。④ **去重复**：442 万格里文本只 15.1MB，另两份「每格 16 字节」的切片头才是大头——用 stdlib 同形状探针实测「第一份 `[][]string` 115.5MB、加第二份 `[]Row` 再 +78.2MB 而对象数几乎不涨」。`applyResult` 从此不把 `rs.Rows` 留在 `page.Result`（全仓库只从它读过 `len()`），行数改记 `QueryPage.ResultRows`，状态栏「共 N 行」、页签标题、取证串三处跟着改；`snapshotExportPage` 由逐行 `append` 复制改成 `append([]Row(nil), …)` 浅拷贝（单元格与徽标切片共用、行结构各一份），导出大结果集时不再瞬时多要一份 78MB。③ **补取证**：`diagnostics.WriteHeapProfile` 落 `heap-up<N>s-<M>mb.pprof`（`go tool pprof -top` 可读），`Shell.writeHeapProfileIfNeeded` 的闸是「越过 128MB 落第一份、之后每比上一份涨一半再落、一次运行封顶三份」；自动路径由 `EnableHeapProfiles()` 控制且只有 `cmd/studio` 调用——一次 `go test` 曾因十几个 `NewShell()` 各起采样器往用户目录丢了 27 个画像文件，这个闸就是被那次逼出来的；`MemoryReport` 另补 `补全文本`（`completionCatalog.textBytes`，按存储布局三个 map 的键与前两者共享，故不重复计入）。⑤ **仍未动**：结果集行数上限＋流式导出（唯一能控量级的手段，会改变可见行为，要先定产品口径）、视口内 SQL 着色；归属仍差约 160MB，等下一轮画像（怀疑驱动接收缓冲与每连接缓冲区，`totalAlloc=1.3GB` 说明整条查询流过一吉多字节）。闸门 4 条：`TestApplyResultStoresCellsOnce`、`TestSnapshotExportPageSharesCellSlices`（两头都锁：表头必须共用、行数组必须各一份）、`TestWriteHeapProfileIfNeededIsGated`（六步表驱动并断文件非空）、`TestHeapProfilesOffByDefault`。gofmt、全量 test、vet(amd64+386)、`themecheck` 全绿。两份产物均已含本节改动（x64 31,262,208 字节、x86 23,670,272 字节，见第九节）；13:37 那份 `runtime-mem.log` 由**旧 x86** 写的，它不会落堆画像，下一轮取证必须换成新产物重跑 |
 | 09-22 | **【副本】** 补掉自适应列宽内容指纹的**等长替换盲区**，改 `internal/ui/components/datagrid.go` 的 `autoSignature`。旧实现对每个采样单元格只 `mix(uint64(len(cell)))`，所以「20 个 `M` 换成 20 个 `i`」（字节数相同、字形宽窄差几倍）不触发重测，列宽长期停在旧值；文档原先记的「8 位数字换 8 位汉字」其实已被字节长度差捕获，真正的盲区是等字节长的拉丁/符号替换——这条正是 §10.2 那条欠账描述失效的地方。现改为字节值也逐个混入，并保留每格 `mix(len)` 前置，使跨行拼接的 `["ab","c"]` 与 `["a","bc"]` 不撞值；列标题、`MaxWidth`、`Mono`、`Heat` 的混合照旧。代价是每轮多一趟纯字节扫描（采样上限与 4000 次排版预算的分摊都不变），比排版文本便宜约三个数量级，而漏测的代价是列宽偏窄一档。闸门：`TestAutoWidthRecalculationTrigger` 的「等长替换」期望由 `false` 改 `true`，新增 `TestAutoColumnRemeasuresEqualLengthContent`（20×`M` vs 20×`i`，断两档宽度都严格落在 `[ColumnMinWidth, ColumnMaxWidth]` 之内，这样断的是「重测发生了」而不是「夹取生效了」），`datagrid_autofit_test.go` 13→14 条。gofmt、全量 test、vet(amd64+386)、`themecheck` 40 项、`bash build.sh` 全绿。基线同源，**回补需另行授权** |
 | 09-22 | **【副本】** 第二轮取证：3.17 的堆画像把「对不上的 160MB」结清，**答案不是数据库驱动，是字体回退**（机制、探针数字与取舍全部写在新增的 3.18；本轮**只取证与改文档，未动一行代码**）。① **④ 的效果被实测确认**：同一条 `结果行26165 列169` 的查询，稳态 `heap` 406.7→324.7MB、`objs` 1,618,985→1,199,024（−42 万，正是少一份行索引），`结果文本` 仍是 15.1MB。② **画像点名**：`go tool pprof -top/-peek` 显示 412MB 那次采样里 `fontscan.loadFromDisk → font.ParseTTC → api/font.NewFont` 一条链占 110.20MB（59.8%，其中 `ParseGlyf` 64.29MB、`loader.RawTable` 44.89MB），`appendCurrentRow` 61.92MB，帧资源约 9MB——加上归属日志自报的 15.1MB 文本，账全平，没有第三种隐藏持有者。③ **根因在依赖侧的形状**：go-text v0.1.1 里 `ParseTTC` 对集合内每个面都调 `NewFont`，而 `NewFont` 一次性解析整张 `glyf`；`footprint.loadFromDisk` 只要一个面却把整个文件读完。临时探针（跑真实 `fontscan` 路径，用完即删，不入库）量到 `msyh.ttc` 18.8MB→73.5MB、`simsun.ttc` 17.5MB→69.5MB、`msyhbd.ttc` 16.1MB→67.6MB，且「只留 1 个面」与「留全部面」存活字节相同。④ **可回收的那一份**：编辑器字族 `Consolas` 无汉字，回退到 SimSun → 第二个 17.5MB 集合，实测 +34.7MB；把 CJK 族追加进 `theme.CurrentEditorFont()` 后同一探针增量 0（拉丁仍 Consolas，汉字换成已驻留的雅黑），但这是**可见字形变更**（宋体→雅黑），需授权后再改，且两处 `"monospace"` 与 `sql_highlight.go` 写死的 `"Consolas"` 要一起收口，否则省下的又被要回。⑤ **改口径的一条**：`sys` 跟的是瞬时峰值不是稳态——本轮稳态降了 82MB，`sys` 却从 484.7 涨到 **544.0MB**，因为执行期峰值 `inuse=502.3MB` 把 `heapSys` 顶到 515.5MB 且 `idle=117.7MB` 在 54 秒内没还给系统；3.16 那句「`SetGCPercent` 无效」据此限定为只对稳态成立。要回 500MB 以下只剩削峰（⑤ 行数上限＋流式导出）或让 GC 更早收两条路，**都要另行授权**；另需一次「静置几分钟看 `idle` 是否归还」的实机复核（本轮日志太短判不了）。§3.16/3.17/§10.3 三处结论跟着收了口 |
+| 09-22 | **【副本】** 经授权落地 3.18 里那笔「纯浪费」的字体回退：**只加兜底、不换字族**，预期回收 ~35MB。新增 `theme.TypefaceWithCJKFallback(family)`（只追加、不替换、可重复调用；追加的名字固定为 `Microsoft YaHei UI`，因为 `"Microsoft YaHei"` 会落到 msyh.ttc 第 0 面、同一集合再解析一遍 +36.8MB，比省下的更多），四个取用口收进来：`theme.CurrentEditorFont()`（DataGrid 单元格、热力格、SQL 编辑器、补全浮层、api_client、format 全走这里）、mssql/oracle 跟踪详情面板的 `"monospace"`、`ssh_terminal.effectiveTerminalFont()`，以及顺带把 `sql_highlight.go` 写死的 `font.Font{Typeface: "Consolas"}` 改成 `theme.CurrentEditorFont()`——那是一个既有的量/画不一致（用户改编辑器字体后高亮层仍按 Consolas 量宽）。`app_settings.json` 存的仍是用户原值，兜底只在取用时加，往返不叠加。第二轮探针（同 `fontscan` 路径，用完即删）另外证成两件事：generic 族打头时追加具体族仍然有效（`monospace, Microsoft YaHei UI` → 汉字 msyh.ttc#1、拉丁留在 DejaVu，所以两处详情面板不必换字族），以及「只留 1 个面」与「留全部面」存活字节相同——省钱的唯一办法是让查询命中**已经驻留的那个面**，不是少用字体。可见变化只有一处：编辑器/结果集/终端里的汉字从宋体变雅黑（全角宽度不变）。闸门 `TestTypefaceWithCJKFallback`（五条表驱动 + 一条设置往返）；gofmt、全量 test、vet(amd64+386)、`themecheck` 40 项全绿，`bash build.sh` 两份产物一起重建（x64 `31,224,320` / x86 `23,671,296` 字节，见第九节）。基线同源，**回补需另行授权** |
 
 ---
 

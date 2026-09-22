@@ -17,6 +17,13 @@ const (
 	defaultEditorFontSize = float32(12.5)
 	densityCompactFactor  = float32(0.92)
 	densitySpaciousFactor = float32(1.08)
+	// cjkTextFallback 追加在每条字族查询的末尾。Consolas、monospace 这类不含汉字的字族
+	// 会让 fontscan 自己找一个中文字体，中文 Windows 上给的是 SimSun——go-text 的
+	// ParseTTC 会把集合里每个面都 NewFont 一遍、而 NewFont 一次性解析整张 glyf，
+	// 于是 17.5MB 的 simsun.ttc 变成 ~35MB 常驻（探针实测，且永不归还）。补一个
+	// 界面侧已经驻留的名字就免掉这一笔。必须是带 "UI" 的那个：写成 "Microsoft YaHei"
+	// 会落到 msyh.ttc 的第 0 面，同一个文件再解析一遍，反而多花 36.8MB。
+	cjkTextFallback = "Microsoft YaHei UI"
 )
 
 var (
@@ -109,10 +116,23 @@ func ScaleMetrics(m unit.Metric) unit.Metric {
 	return m
 }
 
+// TypefaceWithCJKFallback 把一个字族拼成带汉字兜底的查询：排在第一位的始终是用户要的那个，
+// 拉丁字符用的字体因此完全不变，只有前面的族都盖不住某个字形时才轮到雅黑。
+// 可重复调用——已经带兜底的字符串不会再追加一次。
+func TypefaceWithCJKFallback(family string) font.Typeface {
+	if family = strings.TrimSpace(family); family == "" {
+		family = defaultEditorTypeface
+	}
+	if strings.Contains(strings.ToLower(family), strings.ToLower(cjkTextFallback)) {
+		return font.Typeface(family)
+	}
+	return font.Typeface(family + ", " + cjkTextFallback)
+}
+
 // CurrentEditorFont 返回当前编辑器字体。
 func CurrentEditorFont() font.Font {
 	return font.Font{
-		Typeface: font.Typeface(currentEditorTypeface),
+		Typeface: TypefaceWithCJKFallback(currentEditorTypeface),
 		Style:    font.Regular,
 		Weight:   font.Normal,
 	}

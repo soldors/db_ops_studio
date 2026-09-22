@@ -780,7 +780,7 @@ func (v *View) layoutDetailBody(gtx gio.Context, th *theme.Theme) gio.Dimensions
 	return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(8), Bottom: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 		lbl := material.Body1(th.Theme, text)
 		lbl.Color, lbl.TextSize, lbl.MaxLines = theme.ColorOnSurfaceVariant, unit.Sp(11.5), 6
-		lbl.Font.Typeface = "monospace"
+		lbl.Font.Typeface = theme.TypefaceWithCJKFallback("monospace")
 		return lbl.Layout(gtx)
 	})
 }
