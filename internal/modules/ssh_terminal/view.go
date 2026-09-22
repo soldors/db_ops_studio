@@ -251,6 +251,17 @@ type View struct {
 	xferCh                 chan xferTickMsg
 	xferQueueMu            sync.Mutex
 
+	// ---- 多会话标签页 ----
+	// sessionName 是这条会话绑定的 Profile 名。断开后仍保留，标签页才不会变成无名氏，
+	// 用户才能一眼看出「这一页是 web-01，只是断了」。
+	sessionName string
+	// backgrounded 表示本会话这一帧没有参与布局。它的提示语要带上主机名，否则切在
+	// 别的标签页上时只看到一句「删除成功」，不知道是哪台机器发出来的。
+	backgrounded bool
+	// onHostPick 把工作区拉进来决定「选择器换了一台主机」该怎么落地：复用已有标签页
+	// 还是新开一页并连接。返回 true 表示已接管，View 不再就地重连。
+	onHostPick func(idx int) bool
+
 	invalidate func()
 	nowFn      func() time.Time
 }
@@ -260,7 +271,7 @@ func NewView() *View {
 	settings := config.LoadAppSettings().WithDefaults()
 	v := &View{
 		Host:               components.NewSelectBox(nil, icons.IconServer),
-		NodeChip:           components.NewChip("未连接", icons.IconX),
+		NodeChip:           components.NewChip("未连接", ""),
 		SFTP:               components.NewButton("SFTP 树", icons.IconFolder, components.ButtonTonal),
 		Scripts:            components.NewButton("快捷脚本", icons.IconZap, components.ButtonTonal),
 		stateCh:            make(chan engineMsg, 16),
@@ -282,7 +293,9 @@ func NewView() *View {
 	}
 	v.Host.Width = unit.Dp(240)
 	v.Host.Highlight = true
-	v.NodeChip.Closeable = true
+	// 页签上的「×」是关会话，工具栏这颗只是状态徽章。再留一个「×」就成了同一行上
+	// 两个长得一样、含义不同的按钮：断开走「断开」按钮，关页走页签。
+	v.NodeChip.Closeable = false
 
 	v.ConnectBtn = components.NewButton("连接", icons.IconPlay, components.ButtonFilled)
 	v.ConnectBtn.OnClick = func() {
@@ -316,7 +329,6 @@ func NewView() *View {
 
 	v.SFTP.OnClick = func() { v.toggleSFTPOpen() }
 	v.Scripts.OnClick = func() { v.showScripts = !v.showScripts }
-	v.NodeChip.OnClose = func() { v.disconnect("已主动断开") }
 
 	v.grid = NewTerminalGrid(v.termCols, v.termRows)
 	v.grid.OnRespond = v.respondToRemote
@@ -527,6 +539,9 @@ func (v *View) cursorBlinkOn(gtx gio.Context) bool {
 
 // setTransient 设置 3 秒自动消失的提示。
 func (v *View) setTransient(msg string) {
+	if v.backgrounded && v.sessionName != "" {
+		msg = "「" + v.sessionName + "」" + msg
+	}
 	v.transientMsg = msg
 	v.transientAt = v.nowFn()
 }
@@ -540,11 +555,17 @@ func maxInt(a, b int) int {
 
 // ---------- 连接生命周期 ----------
 
+// profileLabel 是主机选择器里的显示串。工作区新建标签页时要按同一格式预填，
+// 否则 syncProfiles 的名称匹配会对不上。
+func profileLabel(p config.ConnectionProfile) string {
+	return fmt.Sprintf("%s (%s@%s:%d)", p.Name, p.User, p.Host, p.Port)
+}
+
 func (v *View) syncProfiles() {
 	v.profiles = config.ProfilesByType(config.ProfileSSH)
 	names := make([]string, len(v.profiles))
 	for i, p := range v.profiles {
-		names[i] = fmt.Sprintf("%s (%s@%s:%d)", p.Name, p.User, p.Host, p.Port)
+		names[i] = profileLabel(p)
 	}
 	if strings.Join(names, "|") != strings.Join(v.Host.Options, "|") {
 		cur := ""
@@ -566,14 +587,26 @@ func (v *View) syncProfiles() {
 			v.Host.Selected = 0
 		}
 	}
-	v.Host.OnChange = func(int) { v.connectCurrent(true) }
+	v.Host.OnChange = func(idx int) {
+		// 挂在外层标签页上时，换主机意味着「去另一台机器」，由工作区决定是切到已有
+		// 标签页还是新开一页；没有工作区接管时才退回就地重连的老行为。
+		if v.onHostPick != nil && v.onHostPick(idx) {
+			return
+		}
+		v.connectCurrent(true)
+	}
 }
 
 func (v *View) currentProfile() (config.ConnectionProfile, bool) {
-	if v.Host.Selected < 0 || v.Host.Selected >= len(v.profiles) {
+	return v.profileAt(v.Host.Selected)
+}
+
+// profileAt 返回主机选择器第 idx 项对应的 Profile。
+func (v *View) profileAt(idx int) (config.ConnectionProfile, bool) {
+	if idx < 0 || idx >= len(v.profiles) {
 		return config.ConnectionProfile{}, false
 	}
-	return v.profiles[v.Host.Selected], true
+	return v.profiles[idx], true
 }
 
 // connectCurrent 使用当前选择的资产建立连接；force=true 时同名也重连。
@@ -583,6 +616,15 @@ func (v *View) connectCurrent(force bool) {
 		v.setTransient("请先在设置中心添加 SSH 主机凭据")
 		v.invalidateFrame()
 		return
+	}
+	v.connectProfile(prof, force)
+}
+
+// connectProfile 连接指定 Profile。工作区新开标签页时目标主机来自别的标签页的
+// 选择器，那一张 View 还没跑过 syncProfiles、按下标取不到资产，只能把 Profile 直接递进来。
+func (v *View) connectProfile(prof config.ConnectionProfile, force bool) {
+	if prof.Name != "" {
+		v.sessionName = prof.Name
 	}
 	if !force && v.phase == phaseConnected && v.engine != nil && v.engine.Config().Name == prof.Name {
 		return
@@ -687,6 +729,26 @@ func (v *View) disconnect(reason string) {
 	v.invalidateFrame()
 }
 
+// requestFocus 在标签页被切回前台时重新申请键盘焦点。没参与布局的那几页推不出命中区，
+// Gio 会把焦点从它们的 inputTag 上收回，不主动要回来的话切回去第一下按键会落空。
+func (v *View) requestFocus() {
+	v.focusWant = true
+}
+
+// syncPickerToSession 让主机选择器跟着这一页的会话走。在别的页面上选了另一台主机时，
+// 本机选择器会被一起改掉，切回来若不拨回去就会显示「连着 A、下拉框指着 B」。
+func (v *View) syncPickerToSession() {
+	if v.sessionName == "" {
+		return
+	}
+	for i, p := range v.profiles {
+		if p.Name == v.sessionName {
+			v.Host.Selected = i
+			return
+		}
+	}
+}
+
 // onEngineOutput 在引擎读 goroutine 中被调用：喂解析器并请求重绘。
 func (v *View) onEngineOutput(b []byte) {
 	v.outputMu.Lock()
@@ -757,14 +819,21 @@ func (v *View) sendLine(cmd string) {
 
 // ---------- Layout 主流程 ----------
 
-func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	defer v.finishSFTPToggleTrace()
-	v.syncProfiles()
+// pumpAsync 收拢所有后台通道。工作区每帧对每个标签页都调它，包括没有参与布局的：
+// 停在后台的会话也要及时看到「连上了 / 断了 / 目录列完了」，否则状态挤在容量只有
+// 一两格的通道里被丢掉，切回来时那一页还停在「连接中…」。
+func (v *View) pumpAsync() {
 	v.drainEngineState()
 	v.drainSFTPResults()
 	v.drainSFTPActionResults()
 	v.drainXferTicks()
 	v.drainLocalPathResults()
+}
+
+func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	defer v.finishSFTPToggleTrace()
+	v.syncProfiles()
+	v.pumpAsync()
 	v.processSFTPActionKeys(gtx)
 
 	if v.focusWant {

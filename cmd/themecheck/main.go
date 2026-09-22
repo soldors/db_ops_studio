@@ -176,6 +176,19 @@ func checkDiffers(img *image.RGBA, name string, x, y int, notHex string) {
 	fmt.Printf("[%s] %-10s (%4d,%3d) got=%s want!=%s\n", status, name, x, y, got, notHex)
 }
 
+// checkDistinct 断言同一坐标在两帧里不是同一个颜色：档位之间要真的拉开，
+// 换强调色也要真的换。比的是同一个像素位置，排版差异不会混进来。
+// 半透明档算不出期望十六进制，这是唯一能表达「这一档跟着主题走」的断言形状。
+func checkDistinct(a, b *image.RGBA, name string, x, ya, yb int) {
+	ca, cb := hexAt(a, x, ya), hexAt(b, x, yb)
+	status := "PASS"
+	if ca == cb {
+		status = "FAIL"
+		failures++
+	}
+	fmt.Printf("[%s] %-10s (%4d,%3d|%3d) a=%s b=%s want 不同\n", status, name, x, ya, yb, ca, cb)
+}
+
 // renderGrid 用原型样例数据单独渲染一张跟踪表，验证行内热力条、
 // 选中行 3px 品牌条与等宽数值列的真实渲染结果。
 func renderGrid(w *headless.Window, th *theme.Theme) *image.RGBA {
@@ -375,6 +388,69 @@ func cellSelectionShot(w *headless.Window, th *theme.Theme) *image.RGBA {
 	return frame(mouse(pointer.Release, x, y))
 }
 
+// 页签胶囊三态夹具的几何。1px==1dp，三颗胶囊竖排共用同一个采样横坐标。
+const (
+	tabBoxX = 40
+	tabBoxY = 40
+	tabGap  = 6
+	// 采样落在胶囊左侧 10dp 内边距里，那里必定是纯底，不会混进字形与 1px 描边。
+	tabSampleX = tabBoxX + 8
+)
+
+// tabRowY 返回第 i 行页签的垂直中心。Chip 把自己的高度钉在 ButtonHeightMini。
+func tabRowY(i int) int {
+	return tabBoxY + i*(int(theme.ButtonHeightMini)+tabGap) + int(theme.ButtonHeightMini)/2
+}
+
+// tabStripTiers 渲染三颗竖排的页签胶囊：第 0 颗选中、指针停在第 1 颗上、第 2 颗静止，
+// 一帧里同屏摆出页签的三档底色。SQL 查询页签与 SSH 会话页签用的都是 components.Chip，
+// 所以这一张同时是两处页签栏的对照。
+//
+// 竖排而不是横排：胶囊宽度随主机名长度变，横排时第二、三颗的采样横坐标算不出来；
+// 竖排三颗共用同一个 x，行高由组件自己钉死。
+func tabStripTiers(w *headless.Window, th *theme.Theme) *image.RGBA {
+	chips := []*components.Chip{
+		components.NewChip("web-01", ""),
+		components.NewChip("web-02", ""),
+		components.NewChip("web-03", ""),
+	}
+	chips[0].Selected = true
+	for _, c := range chips {
+		c.Closeable = true
+	}
+	var r input.Router
+
+	frame := func(events ...event.Event) *image.RGBA {
+		for _, e := range events {
+			r.Queue(e)
+		}
+		var ops op.Ops
+		gtx := app.NewContext(&ops, app.FrameEvent{Size: image.Pt(screenW, screenH), Metric: unit.Metric{}})
+		gtx.Source = r.Source()
+		gtx.Constraints = gio.Exact(image.Pt(screenW, screenH))
+		components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+			return gio.Inset{Left: unit.Dp(tabBoxX), Top: unit.Dp(tabBoxY)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				children := make([]gio.FlexChild, 0, len(chips)*2)
+				for _, c := range chips {
+					chip := c
+					children = append(children,
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return chip.Layout(gtx, th) }),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(tabGap)}.Layout),
+					)
+				}
+				return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children...)
+			})
+		})
+		r.Frame(&ops)
+		return grab(w, &ops)
+	}
+
+	frame() // 先登记命中区，悬停事件才有地方落
+	return frame(pointer.Event{
+		Kind: pointer.Move, Position: f32.Pt(float32(tabSampleX), float32(tabRowY(1))), Source: pointer.Mouse,
+	})
+}
+
 // rightmostAt 在一行上从右往左找第一个接近 wantHex 的像素，返回其横坐标；找不到返回 -1。
 func rightmostAt(img *image.RGBA, y, fromX int, wantHex string) int {
 	var want struct{ R, G, B uint8 }
@@ -558,6 +634,49 @@ func main() {
 			save(outDir, "dropdown-hover.png", hoverShot)
 		}
 	}
+
+	// ---- 页签胶囊三档底色（SQL 页签 / SSH 会话页签共用 components.Chip）----
+	// SSH 会话页签 2026-09-23 挂在这只胶囊上，于是它成了「选中档跟不跟随强调色」的
+	// 第二处现场。和结果网格那档不同，页签选中底是品牌 10% 蒙色（半透明），算不出
+	// 期望十六进制，所以正面证据只能靠「与静止档不同」＋「换强调色后与上一帧不同」。
+	tabBlue := map[theme.Mode]*image.RGBA{}
+	for _, tc := range []struct {
+		name string
+		mode theme.Mode
+	}{
+		{"tab-dark", theme.ModeDark},
+		{"tab-light", theme.ModeLight},
+	} {
+		theme.SetMode(tc.mode)
+		theme.SetAccent(config.AccentBlue)
+		pal := theme.DarkPalette()
+		if tc.mode == theme.ModeLight {
+			pal = theme.LightPalette()
+		}
+		shot := tabStripTiers(w, th)
+		checkDiffers(shot, tc.name+":sel", tabSampleX, tabRowY(0), hx(pal.SurfaceContainerLow))
+		check(shot, tc.name+":hover", tabSampleX, tabRowY(1), hx(pal.HoverControl))
+		// 负对照：静止那颗仍留在带底色上（悬停不串行），且选中档与悬停档不是同一色。
+		check(shot, tc.name+":idle", tabSampleX, tabRowY(2), hx(pal.SurfaceContainerLow))
+		checkDistinct(shot, shot, tc.name+":tiers", tabSampleX, tabRowY(0), tabRowY(1))
+		tabBlue[tc.mode] = shot
+		if tc.mode == theme.ModeDark {
+			save(outDir, "tab-strip-tiers.png", shot)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		mode theme.Mode
+	}{
+		{"tab-dark", theme.ModeDark},
+		{"tab-light", theme.ModeLight},
+	} {
+		theme.SetMode(tc.mode)
+		theme.SetAccent(config.AccentGreen)
+		shot := tabStripTiers(w, th)
+		checkDistinct(tabBlue[tc.mode], shot, tc.name+":sel-accent", tabSampleX, tabRowY(0), tabRowY(0))
+	}
+	theme.SetAccent(config.AccentBlue)
 
 	// ---- 全模块深色截图：与 HTML 原型逐屏比对 ----
 	for _, m := range []struct {

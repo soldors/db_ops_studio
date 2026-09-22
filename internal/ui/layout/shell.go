@@ -120,7 +120,7 @@ const runtimeSampleInterval = 2 * time.Second
 func NewShell() *Shell {
 	queryView := sql_query.NewView()
 	homeView := home.NewView()
-	sshView := ssh_terminal.NewView()
+	sshView := ssh_terminal.NewWorkspace()
 	settingsView := settings.NewView()
 	settingsView.SetSSHDownloadPathChanged(sshView.SetDownloadPath)
 	settingsView.SetSSHTerminalSettingsChanged(sshView.SetSSHTerminalSettings)
