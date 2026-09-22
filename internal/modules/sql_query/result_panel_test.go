@@ -12,6 +12,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
+	"db_ops_studio/internal/ui/icons"
 	"db_ops_studio/internal/ui/theme"
 )
 
@@ -215,8 +216,8 @@ func TestResultPanelCollapseToggleKeepsExpandReachable(t *testing.T) {
 	if toggle.X <= export.X {
 		t.Fatalf("收起按钮不在导出右边: toggle.x=%v export.x=%v", toggle.X, export.X)
 	}
-	if label := v.resultCollapse.Label; label != "收起" {
-		t.Fatalf("展开态的按钮文字 = %q, want %q", label, "收起")
+	if icon := v.resultCollapse.Icon; icon != icons.IconChevronDown {
+		t.Fatalf("展开态的按钮图标 = %q, want %q", icon, icons.IconChevronDown)
 	}
 
 	before := v.splitterValue
@@ -224,8 +225,8 @@ func TestResultPanelCollapseToggleKeepsExpandReachable(t *testing.T) {
 	if !v.resultCollapsed {
 		t.Fatal("点击收起按钮没有收起结果框")
 	}
-	if v.resultCollapse.Label != "展开" {
-		t.Fatalf("收起态的按钮文字 = %q, want %q", v.resultCollapse.Label, "展开")
+	if v.resultCollapse.Icon != icons.IconChevronUp {
+		t.Fatalf("收起态的按钮图标 = %q, want %q", v.resultCollapse.Icon, icons.IconChevronUp)
 	}
 	expanded, ok := h.revealAtX(v.resultCollapse.Clicked(), toggle.X)
 	if !ok {

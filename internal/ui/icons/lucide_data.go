@@ -7,6 +7,10 @@ var lucidePaths = map[string][]string{
 	IconChevronDown: {
 		"M 6 9 L 12 15 L 18 9",
 	},
+	IconChevronUp: {
+		// Lucide "chevron-up"：chevron-down 沿 y=12 的镜像。
+		"M 6 15 L 12 9 L 18 15",
+	},
 	IconChevronRight: {
 		"M 9 6 L 15 12 L 9 18",
 	},
@@ -200,6 +204,7 @@ var lucidePaths = map[string][]string{
 const (
 	IconChevronDown    = "chevron-down"
 	IconChevronRight   = "chevron-right"
+	IconChevronUp      = "chevron-up"
 	IconCode           = "code"
 	IconCollapse       = "collapse"
 	IconCopy           = "copy"

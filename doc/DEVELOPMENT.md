@@ -359,6 +359,18 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
 `hitTest` 里断链，关闭监听根本收不到这次按下（补全浮层靠 `gio.Stack` 的层序做到）。判定条件不要用
 `Pressed()`：按下后拖出弹层再松手，条目收不到 Release，`pressed` 会一直挂着，弹层就再也关不掉。
 
+**父子命中区不互相屏蔽，兄弟命中区才屏蔽**。行内嵌一个小按钮（页签的「×」、浮层行末的「×」）时，
+直觉会以为「更靠后登记的子区吃掉按下，父行收不到」——`io/pointer/doc.go` 那句
+「all events will go to h2 because it and h1 are siblings」说的正是**兄弟**之间。父子之间走的是另一条：
+`io/input/pointer.go` 的 `hitTest` 沿命中树向上收集（只要沿途 `pass` 为真就把节点收进 `p.handlers`），
+`deliverEvent` 再对**这一整串 handler** 逐个投递（只有最前的那个额外拿到 `pointer.Foremost` 优先级），
+而 `gesture.Click` 并不看这个优先级。结果就是：按在子按钮上，父行的 `Clicked()` 同帧也为真。
+所以行内动作必须在行那一层**先判子、再判父**（`if closeClicked { … } else if rowClicked { … }`），
+或者像 `components.Chip` 那样在 `OnClose` 之后直接 `return`、让父 `click.Layout` 那一帧根本不登记。
+两种写法都要配一条「点 × 只关、不切」的闸门：`TestTabOverflowCloseRemovesThatTabOnly` 断言关掉第 2 行
+之后 `activePage` 纹丝不动——少了这条互斥，实测是 `switchPage` 先把 activePage 指到 2、`closePage`
+再把它夹回 1，症状是「关一个标签，选中的页签跳一格」。
+
 ### 3.10 通用组件
 
 | 组件 | 文件 | 说明 |
@@ -445,6 +457,15 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
 - SVG 的 `M/L/C/A/Q` 命令统一转换为绝对坐标的 `M/L/C/Z`。
 - 渲染使用 Gio `clip.Path` + `clip.Stroke`；Gio 的 `Move/Line` 是相对坐标，必须用 `MoveTo/LineTo`（历史踩坑）。
 - 图标尺寸走 `unit.Dp` token（导航 16dp、面板标题 14dp），描边粗细随 `gtx.Metric` 缩放。
+- **`lucide_data.go` 头部那句「Code generated … DO NOT EDIT MANUAL」已经名存实亡**：仓库里没有任何生成器
+  （`cmd/genicon` 是个空目录），而 `collapse`/`expand`/`chevron-right`/`window-*`/`copy` 这些符号
+  `doc/index.html` 里根本没有，全是历次提交按 Lucide 原稿手抄进 `lucidePaths` 的（`IconCopy` 见 `8040e6a`，
+  `IconCollapse` 见 `68a6a54`）。缺字形时就照这个惯例补：在 `lucidePaths` 里加条目（附一句来源注释），
+  再在常量块按字母序加名字。手抄的风险只有一条——真有人日后拿生成器覆盖回来，未进 `doc/index.html` 的
+  符号会连常量一起消失，编译期立刻报错，不会静默变白块。
+- 方向成对的图标要**同轴**：纵向折叠的面板用 `chevron-down`/`chevron-up`（箭头指向面板移动的方向），
+  横向折叠的对象浏览器用 `collapse`/`expand`（`«`/`»`）。`chevron-up` 是 `chevron-down` 沿 `y=12` 的镜像，
+  即每个点的 `y' = 24 - y`，不要顺手拿 `collapse` 顶替——横竖两套箭头混在一排控件里读不出方向。
 
 ### 3.12 三态底色的真像素闸门（`cmd/themecheck.dropdownLadderShots`）
 
@@ -999,6 +1020,14 @@ db_ops_studio_ui/
   让位给编辑器，条带（页签 + 导出 + 本按钮）留在窗口底部。整块藏起来的代价很直接——展开入口随之消失，
   用户只能靠拖分隔条复原。行数变化在收起态仍看得见，因为「结果集 N (x 行)」标签的刷新放在
   `layoutResultBand` 里（展开与收起两条路径都会走到），放在 `layoutResult` 里就会停在旧行数。
+- **该按钮只有箭头、没有文字**（2026-09-22 按用户要求改）：`components.Button`（`ButtonTonal`，
+  「收起」/「展开」四字）换成 `components.IconButton`，展开态 `chevron-down`、收起态 `chevron-up`，
+  箭头指向结果框移动的方向；文字改由 `Hint` 悬停提示给出（「收起结果框」/「展开结果框」）。
+  尺寸上 `IconButtonSize` 与 `ButtonHeight` 同为 28dp，条带 32dp 的几何一字未动。
+  一个边角：`IconButton` 的提示卡固定画在按钮**下方**，收起态条带紧贴窗口底部的全局状态栏，提示会盖在
+  状态栏上。按 `unit.Metric{}` 算：条带上沿 = `winH-24-32`，提示卡顶 = 条带上沿 + 2 + 32 = `winH-22`，
+  卡高约 19dp，底沿落在 `winH-3` ——刚好放得下，但余量只有 3dp，实机若发现提示被切一角，就给它加
+  「下方放不下就朝上画」的分支（列在 10.3）。
 - **收起不动数据也不动比例**：`splitterValue` 原样保留，再展开回到用户上次拖出来的高度；
   查询完成时**不**自动展开（收起来就是为了腾编辑器空间，每次跑完弹回去等于替用户做决定）。
 - 闸门 `internal/modules/sql_query/result_panel_test.go` 用真实 `input.Router` 驱动整模块布局，
@@ -1034,6 +1063,29 @@ db_ops_studio_ui/
 - 组件侧为测试开了 `Chip.Clicked()` / `Chip.CloseClicked()`（与既有 `Button.Clicked()`、
   `IconButton.Clicked()` 同一约定）：页签的「+」和「×」都是 `Chip`，拿不到命中区就只能直接调回调，
   而那证明不了屏幕上真点得到。
+
+### 6.3.4 「显示所有标签」浮层的行内关闭
+
+2026-09-22 按用户要求给浮层每行右端加「×」（截图原话：「查看全部标签页功能，展开后，右侧增加关闭按钮」）。
+页签多起来之后，浮层是唯一能一次看全所有页签的地方，但关掉仍要回页签带逐个瞄准 hover 才露出「×」，
+等于列表只负责「跳」不负责「清」。
+
+- **动作走 `askClosePage`，不走 `closePage`**：前者才是页签「×」的入口——编辑器里有 SQL 时先弹确认、
+  `delete(v.pageChips, id)`、`syncPageSelection()`。直接调 `closePage` 会悄悄丢掉用户写的语句，
+  并且把那条 chip 留在 `pageChips` 里（下次同名页签复用一个已经该死的控件）。
+- **命中区成对扩容**：`tabOverflowCloseClicks` 与 `tabOverflowClicks` 一一对应，扩容判据同样按
+  **最后一个**下标定长（同 3.19 里 `clicks` 数组的教训），只补一行就会在页签数增长的那一帧越界。
+- **「×」必须与整行互斥判定**，否则点一次关闭会连带切页签（父子命中区不互相屏蔽，见 3.9）。
+  判定放在行那一层：先 `closeClicked` 再 `rowClicked`，`layoutTabOverflowClose` 只画不判。
+- **关掉一个之后浮层留着**，便于连续清理；两种情况例外：`confirmClose` 被置真（确认框要独占屏幕，
+  浮层是延迟绘制的真命中区，压在弹窗上会跟「确认关闭」抢按下）、`len(v.pages) == 0`
+  （否则 `tabOverflowOpen` 悬在 true，而 `layoutTabOverflow` 的早退分支只清几何不清标志位，
+  下次新建页签时浮层会自己冒出来）。
+- **行内布局靠 `Flexed(1)` 把「×」顶到右端**，标题那一项必须如实回报拿到的整宽（`gtx.Constraints.Min.X =
+  gtx.Constraints.Max.X`），否则按 3.9 那条「Flex 按回报尺寸累加」的规矩，「×」会贴回文字后面。
+  闸门里这条不是靠眼看：`revealClose` 从浮层右边缘往左扫，命中点若不在右端 40px 内就直接失败。
+- 悬停档沿用 `IconButton` 的口径（`ColorPrimaryHighlight` 底 + `ColorPrimary` 墨 + 手型光标），
+  与「所有可点条目划过都要有主题色背景」那条要求一致。
 
 ### 6.4 API 调试器核心实现
 
@@ -1240,7 +1292,8 @@ go run ./cmd/themecheck                      # UI 像素回归闸门，见 6.7
 ```
 
 当前结果（2026-09-22，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发
-+ DataGrid 列排序 + SelectBox 下拉键盘导航 + 列表行三态统一 + 查询默认行数上限 + 撤掉结果集分页条）：
++ DataGrid 列排序 + SelectBox 下拉键盘导航 + 列表行三态统一 + 查询默认行数上限 + 撤掉结果集分页条
++ 结果框收起按钮图标化 + 标签浮层行内关闭）：
 `go1.20` 下 `gofmt -l` 无输出；
 `go test ./internal/... -count=1`
 全部 `ok`（config / api_client / home / mssql_profiler / oracle_profiler / settings / sql_query /
@@ -1288,6 +1341,14 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 「降序下行点击仍回报原始下标且选中态落在原行」，以及 `cmd/themecheck` 的 `sort-ink` 像素断言。
 分页条已于 2026-09-22 整体删除，对应的 4 条分页闸门与 `pager-line`/`pager-bg`/`pager-sum` 三条像素断言
 一并撤掉（见 3.20），`themecheck` 由 40 项降到 37 项。
+标签浮层行内关闭的闸门在 `sql_query/tab_overflow_test.go`（新增 2 条，共 7 条）：
+`TestTabOverflowCloseRemovesThatTabOnly` 用真实跨帧点击关掉第 2 行，同时断言 `activePage` 不变
+（父子命中区不互斥时这里是 0→1，见 3.9）、浮层仍开着、`pageChips` 里不留脏 chip；
+`TestTabOverflowCloseWithUnsavedSQLAsksConfirm` 断有内容的页签点「×」先弹确认、页签不掉、浮层当帧撤。
+夹具的 `revealClose` 从浮层右边缘往左扫命中点，并断该点落在右端 40px 内——「×」被 `Flexed` 的
+回报宽度拽回文字后面时（3.9 那条 Flex 不变量）这条会立刻失败。结果框收起/展开按钮改成图标后，
+`result_panel_test.go` 原先比 `Label` 的两条断言改成比 `Icon`（展开态 `chevron-down`、收起态
+`chevron-up`），命中扫描与条带下移/比例保持的断言一字未动。
 列表行三态的闸门分两层：`select_box_popup_test.go` 的 `TestOptionVisualRowsDistinguishable` 与
 `TestOptionVisualSelectedIsThemePrimary` 纯函数断言（三档两两 ≥16 通道、选中档必须取自主色且不得等于
 `SecondaryContainer`），`cmd/themecheck` 的 `dropdownLadderShots` 则合成真实指针事件，把展开后的下拉渲染成像素，
@@ -1304,8 +1365,8 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 31,229,952 字节 | `C0FE4B33AC8D04BB2F007FC5B6BD37A21CEC0196E3B6052005CB23F54C433AEB` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,674,880 字节 | `4243B1FEC8632856F9813BC6D3343D358B24C18EA775CD0393ECEF65D16151BA` |
+| `bin/DbOpsStudio.exe` | x64 | 31,235,584 字节 | `14A8C346BD1C7F4328CE14C7D4BE1C815E8FAB7802124282F172CD45E2FE5D6F` |
+| `bin/DbOpsStudio-x86.exe` | x86 | 23,680,000 字节 | `8B4292CD8DA6667C9999952D60A20730A5BD0178D4884ECDAD208B051FCC3D0C` |
 
 > 窗口标题末尾带构建标记（副本为 `20260903a-ui`，冻结基线为 `20260903a`），用于确认运行的是哪一份产物。
 > 哈希只用于辨认「同一次构建」：PE 头里有链接时间戳，源码不变重新构建哈希也会变，因此比对哈希前要先看字节数是否一致。
@@ -1400,8 +1461,16 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 - SQL 查询结果框的显示时机与收起（2026-09-22 新增，见 6.3.2）：新建页签是否只剩整块编辑器、
   底下没有那条分隔带；点「执行」后结果框能否立刻以「查询执行中...」出现（展开不依赖执行结束）；
   「收起」后条带与「展开」按钮是否仍留在窗口底、再展开能否回到收起前的编辑/结果比例（拖动编辑器与结果框
-  之间的分隔带后再收起展开，验证比例没被重置）；窗口拉到很窄时「导出」与「收起」两个按钮是否换行或重叠。
+  之间的分隔带后再收起展开，验证比例没被重置）；窗口拉到很窄时「导出」与收起按钮是否换行或重叠。
   125%/150% DPI 下 32dp 条带 + 28dp 按钮的可点性同样要实机确认——进程内闸门按 1px/dp 量，验不出真实缩放。
+- 结果框收起/展开按钮的图标化（2026-09-22 改，见 6.3.2）：① 只有箭头没有文字之后，用户能不能认出这是
+  收起/展开（悬停提示是唯一文字来源）；② **收起态的提示卡固定画在按钮下方**，那里只剩全局状态栏那 24dp，
+  按 1px/dp 算余量只有 3dp，实机一旦提示被切角或被状态栏压住，就给 `IconButton` 补「下方放不下就朝上画」
+  的分支（当前刻意没加，见 6.3.2）；③ 125%/150% DPI 下 15dp 箭头是否还看得清。
+- 「显示所有标签」浮层的行内「×」（2026-09-22 新增，见 6.3.4）：连续点几个「×」能否一路关到底、
+  关掉当前页签后选中的是不是旁边那个（`askClosePage` 不主动改 `activePage`，只夹越界）；关掉最后一个
+  页签时浮层是否干净地退到空态而不是留一张空卡片；有 SQL 的页签点「×」，确认框与浮层的层序是否正确
+  （闸门只测了「浮层当帧撤掉」，弹窗压在哪一层要眼睛看）。
 - SQL 查询的页签空态（2026-09-22 新增，见 6.3.3）：进入模块是否真的一个页签都没有、只剩「+」和一块空背景，
   这块空背景看着像「正常待输入」还是像「界面坏了」（当前刻意不放提示文字，若判为后者再加一句）；
   关掉唯一页签（有文本时先弹确认）是否停在空态、不再自己长回来；空态下点「+」、双击对象树的库/表、
@@ -1582,6 +1651,8 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-22 | **【副本】** 经授权落地 3.18 里那笔「纯浪费」的字体回退：**只加兜底、不换字族**，预期回收 ~35MB。新增 `theme.TypefaceWithCJKFallback(family)`（只追加、不替换、可重复调用；追加的名字固定为 `Microsoft YaHei UI`，因为 `"Microsoft YaHei"` 会落到 msyh.ttc 第 0 面、同一集合再解析一遍 +36.8MB，比省下的更多），四个取用口收进来：`theme.CurrentEditorFont()`（DataGrid 单元格、热力格、SQL 编辑器、补全浮层、api_client、format 全走这里）、mssql/oracle 跟踪详情面板的 `"monospace"`、`ssh_terminal.effectiveTerminalFont()`，以及顺带把 `sql_highlight.go` 写死的 `font.Font{Typeface: "Consolas"}` 改成 `theme.CurrentEditorFont()`——那是一个既有的量/画不一致（用户改编辑器字体后高亮层仍按 Consolas 量宽）。`app_settings.json` 存的仍是用户原值，兜底只在取用时加，往返不叠加。第二轮探针（同 `fontscan` 路径，用完即删）另外证成两件事：generic 族打头时追加具体族仍然有效（`monospace, Microsoft YaHei UI` → 汉字 msyh.ttc#1、拉丁留在 DejaVu，所以两处详情面板不必换字族），以及「只留 1 个面」与「留全部面」存活字节相同——省钱的唯一办法是让查询命中**已经驻留的那个面**，不是少用字体。可见变化只有一处：编辑器/结果集/终端里的汉字从宋体变雅黑（全角宽度不变）。闸门 `TestTypefaceWithCJKFallback`（五条表驱动 + 一条设置往返）；gofmt、全量 test、vet(amd64+386)、`themecheck` 40 项全绿，`bash build.sh` 两份产物一起重建（x64 `31,224,320` / x86 `23,671,296` 字节，见第九节）。基线同源，**回补需另行授权** |
 | 09-22 | **【副本】** 按用户当日决定「系统设置里加上选项，可以设置查询返回所有的数据，或者返回固定的查询行数」实现查询结果集熔断，机制、限制与未做的翻页方案全写在新增的 3.19。① **熔断落在读取阶段**：`appendRemainingRows` 在 `limit > 0 && len(rs.Rows) >= limit` 时置 `Truncated` 并 `return nil`，剩下的行交给 `rows.Close()` 丢弃——若先读完再切片，几百兆照样过堆一次，削不掉 3.18 那笔 502MB 峰值（每行 ~3.3KB，1000 行只值 3.3MB）。② **截断是证据不是猜测**：循环是在 `rows.Next()` 已经多拿到一行之后才停的，所以恰等于上限的结果集不会误报，也不必另开 `COUNT(*)`（第二次访问数据库且改写语义）。③ **配置用 `*int`**：`query_row_limit` 的 `nil`（没设置过 → 默认 1000）与显式 `0`（不限）必须是两个能往返的取值，`EffectiveQueryRowLimit()` 另把负数回落默认；`IntPtr` 是给这类「0 有意义」的项声明默认值用的。④ **生效走两条既有先例**：`sql_query.NewView()` 启动读一次持久化偏好（同 `ssh_terminal.NewView()`，用户可能从没开过设置中心），设置中心改档经 `SetQueryRowLimitChanged` → `SetQueryRowLimit` 实时下发（同 `SetSSHTerminalSettingsChanged`，注册即回灌一次）；`runQuery` 在起后台协程前把上限取成局部快照，不与设置回调抢读。⑤ **新增设置树分组**「数据库与查询」（排在编辑器与通用之间）+ 叶子「默认行数上限 (Row Limit)」，档位 不限/100/500/1000/5000/10000；`clicks` 数组改成按最后一个节点 id 定长，新增设置项不必手改大小；提交条件比对「下拉映射值 vs 偏好」而非「这帧 vs 上帧下标」，因为档位由 `applyRuntimeSettings` 从偏好回灌，两侧变化都要收敛（旧的 `before != Selected` 写法在测试里根本驱动不动，是被闸门逼出来的）。⑥ **不藏限制**：状态栏「（已达行数上限 N，后续行未读取…）」会被后续操作冲掉，页签标题「结果集 1 (N 行·已截断)」不会，两处都写；排序/导出/复制只覆盖已读回的行这一条同时写进设置页说明与 §七。闸门 8 条（见 8.3）；gofmt、全量 test、vet(amd64+386)、`themecheck`、`bash build.sh` 全绿，两份产物重建为 x64 `31,240,192` / x86 `23,684,096` 字节（见第九节）。削峰还剩两刀**未授权**：`applyResult` 双写（实测 78MB）与流式导出。基线同源，**回补需另行授权** |
 | 09-22 | **【副本】** 按用户决定**整体撤掉结果集分页条**（机制、删除清单与代价全写在新增的 3.20）。起因是用户拿一张「网络结果 (第 1 页 · 1000 行) ＋ `« < [1] > 第 1-1000 行 · 每页 1000 行`」的截图要求「点下一页再查 1000 行，而不是现在这种查出 1000 行然后上一页下一页的翻看」——这句话点破了 3.19 之后真实存在的错位：网格里的分页条翻的是**已读回的那 1000 行**，长得像服务端翻页、做的是本地滚动。就问「用户 SQL 没写 ORDER BY 时怎么办」（服务端翻页的先决条件，见 3.19），答复是**「那就去掉上一页下一页的功能，就只使用系统设置中的行数限制」**，于是整条能力删除而不是留着误导人。删的是 `DataGrid.PageSize` 字段与 `page`/`pagePrev`/`pageNext`/`pagerReady` 状态、`SetPage`/`Page`/`PageCount`/`pageOffset`/`viewCount`/`layoutPager`/`pagerSummary`/`ensurePager` 九个方法、纵向 Flex 末尾那条带，以及 `sql_query` 的 `resultPageSize = 200` 与两处接线；**没有留「把 `PageSize` 设成 0 就关掉」的分支**，因为那是一条没人走也没人测的代码。`viewCount()` 的五个调用点直接换成 `len(g.Rows)`，`dataIndex(view)` 不再叠加页偏移、只剩排序置换。排序完整保留且契约一字未动（置换不改写 `Rows`、行点击回报原始下标、换结果 `SetSort(-1, true)`）：`datagrid_sort_test.go` 11→8 条（两条「排序 + 第 2 页」组合断言改成纯排序，新增越界行号返回 -1），`TestApplyResultResetsSortAndPage` 改名 `TestApplyResultResetsSort` 并补「30 行结果全部进网格」；`cmd/themecheck` 撤掉 `pager-line`/`pager-bg`/`pager-sum` 三条像素断言，**40 项→37 项**（第〇节回并验收口径同步改了）。与原型对账：`db_ops_studio_complete_suite.html` 里搜不到任何分页条/每页行数/跳页控件，撤掉之后结果区反而更贴 1:1，§10.2 那条「分页没给跳页输入框和每页行数选择器」的欠账描述随之作废。代价写在 §10.3 实机项里：「不限」档两万六千行是一条到底的长列表，只能滚不能跳。gofmt、全量 test、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建为 x64 `31,229,952` / x86 `23,674,880` 字节（见第九节）。基线同源（基线也有这批分页代码），**回补需另行授权** |
+| 09-22 | **【副本】** 按用户要求「收起展开改成按钮不要文字」，把结果框条带末端的 `resultCollapse` 从 `components.Button`（`ButtonTonal`，文字「收起」/「展开」）换成 `components.IconButton`：展开态 `chevron-down`、收起态 `chevron-up`，箭头指向结果框移动的方向，文字改由 `Hint` 悬停提示给出（机制与取舍写在 6.3.2 新增的那条）。方向选 `chevron-*` 而不是对象浏览器那对 `«`/`»`（`collapse`/`expand`）：纵向折叠的面板配横向箭头读不出方向，这条「同轴」规矩记进 3.11。`chevron-up` 字形仓库里没有——顺手把「`lucide_data.go` 的 `DO NOT EDIT MANUAL` 已名存实亡」查清了：`cmd/genicon` 是个空目录、没有任何生成器，而 `collapse`/`expand`/`window-*`/`copy` 连 `doc/index.html` 都没有，历次都是手抄（`IconCopy` 见 `8040e6a`、`IconCollapse` 见 `68a6a54`），于是按同一惯例补 `IconChevronUp`（`chevron-down` 沿 `y=12` 镜像，`y' = 24 - y`）。几何零改动：`IconButtonSize` 与 `ButtonHeight` 同为 28dp、条带仍 32dp。闸门侧 `result_panel_test.go` 两条比 `Label` 的断言改成比 `Icon`，命中扫描/条带下移/比例保持的断言一字未动。**一个已知的边角**：`IconButton` 的提示卡固定画在按钮下方，收起态条带紧贴 24dp 的全局状态栏，按 1px/dp 算余量只剩 3dp——没为它加「放不下就朝上画」的分支（那要改共享组件），改成实机项挂在 10.3。目测靠一次性 headless 夹具（`PEEK=1` 渲染四张 PNG 后删除，未入库）确认两条箭头都真画出来 |
+| 09-22 | **【副本】** 按用户要求「查看全部标签页功能，展开后，右侧增加关闭按钮」，给「显示所有标签」浮层每行右端加「×」（新增 6.3.4 记录全部要点）。三处不是想当然就能写对的地方：① **动作走 `askClosePage` 而不是 `closePage`**——前者才带「编辑器有内容先弹确认」+ `delete(v.pageChips, id)` + `syncPageSelection()`，直接关会悄悄丢掉用户写的 SQL 并留下脏 chip；② **父子命中区不互相屏蔽**：第一版按「子区更晚登记、吃掉按下」的直觉写，实测点「×」同时触发了整行的 `switchPage`（`activePage` 先被指到 2、`closePage` 再夹回 1，症状是「关一个标签，选中跳一格」）。翻 vendored 源码定性：`io/pointer/doc.go` 那句「events go to h2」讲的是**兄弟**，父子走 `io/input/pointer.go` 的 `hitTest`（沿命中树向上收，只要 `pass` 为真）+ `deliverEvent`（对整串 handler 逐个投递，只给最前的那个标 `pointer.Foremost`，而 `gesture.Click` 不看它），于是父子同帧都报 `Clicked()`；正确写法是在行那一层先判「×」再判行（`components.Chip` 靠 `OnClose` 后直接 `return` 达到同一互斥）。这条不变量记进 3.9；③ 行内用 `Flexed(1)` 把「×」顶到右端时，标题项必须如实回报整宽（`Constraints.Min.X = Max.X`），否则撞上 3.9 那条「Flex 按回报尺寸累加」——「×」会贴回文字后面，且**不报错、只有渲染出来才看得见**。浮层关掉一个后保持打开便于连续清理，两个例外当帧撤：弹了确认框（浮层是延迟绘制的真命中区，压在弹窗上会抢按下）、列表空了（否则 `tabOverflowOpen` 悬真，下次新建页签自己冒出来）。行末右内缩 4dp→6dp 让「×」离开卡片边框。新增闸门 2 条（`TestTabOverflowCloseRemovesThatTabOnly` 断 `activePage` 纹丝不动 + `pageChips` 不残留 + 浮层仍开；`TestTabOverflowCloseWithUnsavedSQLAsksConfirm` 断有内容先弹确认、页签不掉、浮层当帧撤），夹具 `revealClose` 从右边缘往左扫且**断命中点落在右端 40px 内**（②③两条缺陷都会让它失败）。gofmt、全量 test（13 包）、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建为 x64 `31,235,584` / x86 `23,680,000` 字节（见第九节）。基线同源，**回补需另行授权** |
 
 ---
 

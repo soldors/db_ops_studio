@@ -153,7 +153,8 @@ type View struct {
 
 	// resultCollapse 折叠/展开结果框。它必须始终可见，所以收起时保留结果框的
 	// 头部条带（页签 + 导出 + 本按钮），只收起表格与状态条。
-	resultCollapse *components.Button
+	// 按钮只画箭头不写字：箭头指向结果框移动的方向，字交给悬停提示。
+	resultCollapse *components.IconButton
 
 	schemaRenameOpen     bool
 	schemaRenameModal    components.ModalDialog
@@ -252,6 +253,8 @@ type View struct {
 	tabOverflowDismissTag  int
 	tabOverflowOpen        bool
 	tabOverflowClicks      []widget.Clickable
+	// tabOverflowCloseClicks 与 tabOverflowClicks 一一对应：每行右侧的「×」。
+	tabOverflowCloseClicks []widget.Clickable
 	tabOverflowPopup       image.Point // 浮层本帧的宽高（像素）；右边缘与视图右边缘对齐
 	tabOverflowTop         int         // 浮层上边，关闭判定时用页面自己的 Max.X 还原矩形
 	activeScope            activeScope
@@ -288,7 +291,7 @@ func NewView() *View {
 		ExportFormat: components.NewSelectBox([]string{"CSV", "XLS", "XLSX"}, ""),
 		TabOverflow:  components.NewIconButton(icons.IconChevronDown, "显示所有查询标签"),
 
-		resultCollapse: components.NewButton("收起", "", components.ButtonTonal),
+		resultCollapse: components.NewIconButton(icons.IconChevronDown, "收起结果框"),
 	}
 	v.ctx, v.cancel = context.WithCancel(context.Background())
 	// 用户可能从没打开过设置中心，熔断行数也要在首次执行前就位。
@@ -586,12 +589,15 @@ func (v *View) toggleSchemaPanel() {
 // 按钮长在条带里，整块藏起来就没有再展开的入口了。查询完成时不自动展开：
 // 用户收起来是为了腾编辑器空间，每次跑完又弹回去等于替他做了决定，
 // 行数变化由条带上的「结果集 N (x 行)」直接回报。
+// 箭头指向结果框移动的方向：展开态向下折，收起态向上放回来。
 func (v *View) toggleResultPanel() {
 	v.resultCollapsed = !v.resultCollapsed
 	if v.resultCollapsed {
-		v.resultCollapse.Label = "展开"
+		v.resultCollapse.Icon = icons.IconChevronUp
+		v.resultCollapse.Hint = "展开结果框"
 	} else {
-		v.resultCollapse.Label = "收起"
+		v.resultCollapse.Icon = icons.IconChevronDown
+		v.resultCollapse.Hint = "收起结果框"
 	}
 }
 
@@ -2645,6 +2651,9 @@ func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimension
 	if len(v.tabOverflowClicks) < len(v.pages) {
 		v.tabOverflowClicks = append(v.tabOverflowClicks, make([]widget.Clickable, len(v.pages)-len(v.tabOverflowClicks))...)
 	}
+	if len(v.tabOverflowCloseClicks) < len(v.pages) {
+		v.tabOverflowCloseClicks = append(v.tabOverflowCloseClicks, make([]widget.Clickable, len(v.pages)-len(v.tabOverflowCloseClicks))...)
+	}
 	width := gtx.Dp(230)
 	if width > gtx.Constraints.Max.X {
 		width = gtx.Constraints.Max.X
@@ -2660,7 +2669,13 @@ func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimension
 			idx := i
 			page := page
 			children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				if v.tabOverflowClicks[idx].Clicked(gtx) {
+				// 行的命中区是「×」的父区，同一次按下会同时送给父子两个 handler
+				// （Gio 的 hitTest 沿命中树向上收，不像兄弟命中区那样互相屏蔽），
+				// 所以必须先判「×」：点了关闭就不能顺带把页签切过去。components.Chip
+				// 的 closeClick 走的是同一条互斥。
+				if v.tabOverflowCloseClicks[idx].Clicked(gtx) {
+					v.closeTabOverflowRow(page.ID)
+				} else if v.tabOverflowClicks[idx].Clicked(gtx) {
 					v.switchPage(page.ID)
 					v.tabOverflowOpen = false
 				}
@@ -2671,8 +2686,18 @@ func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimension
 					selected := idx == v.activePage
 					bg, ink := components.OptionVisual(selected, hovered)
 					dims := components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
-						return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-							return components.IconText(gtx, th, icons.IconNavQuery, unit.Dp(13), theme.ColorOnSurfaceVariant, page.Title, unit.Sp(11), ink, unit.Dp(6))
+						return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(6), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+								gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+									// 必须回报拿到的整宽：gio.Flex 按子项回报的尺寸累加摆放，
+									// 标题的自然宽度会把右侧的「×」拽回到文字后面。
+									gtx.Constraints.Min.X = gtx.Constraints.Max.X
+									return components.IconText(gtx, th, icons.IconNavQuery, unit.Dp(13), theme.ColorOnSurfaceVariant, page.Title, unit.Sp(11), ink, unit.Dp(6))
+								}),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+									return v.layoutTabOverflowClose(gtx, idx)
+								}),
+							)
 						})
 					})
 					if selected {
@@ -2702,6 +2727,41 @@ func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimension
 	}()
 	op.Defer(gtx.Ops, deferred)
 	return gio.Dimensions{}
+}
+
+// closeTabOverflowRow 是浮层行末「×」的动作，与页签上的「×」共用 askClosePage。
+func (v *View) closeTabOverflowRow(id string) {
+	v.askClosePage(id)
+	// 关掉一个就留着浮层，便于连续清理；但弹出确认框时必须撤掉——浮层是延迟绘制
+	// 的真命中区，压在弹窗上就会跟「确认关闭」抢按下。列表清空后同样要撤，
+	// 否则 flag 悬在 true，下次新建页签时它会自己冒出来。
+	if v.confirmClose || len(v.pages) == 0 {
+		v.tabOverflowOpen = false
+	}
+}
+
+// layoutTabOverflowClose 画浮层每行右侧的「×」。命中区登记在整行 Clickable 之内、
+// 时间上更晚；它与整行的互斥判定在 layoutTabOverflow 的行里做，这里只画不判。
+func (v *View) layoutTabOverflowClose(gtx gio.Context, idx int) gio.Dimensions {
+	click := &v.tabOverflowCloseClicks[idx]
+	return click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		size := gtx.Dp(18)
+		gtx.Constraints.Min = image.Pt(size, size)
+		gtx.Constraints.Max = gtx.Constraints.Min
+		ink := theme.ColorOnSurfaceVariant
+		draw := func(gtx gio.Context) gio.Dimensions {
+			return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return icons.Draw(gtx, icons.IconX, ink, unit.Dp(11))
+			})
+		}
+		// 悬停电平只能在绘制回调里读：Clickable.Layout 先排空本帧事件才调它。
+		if !click.Hovered() {
+			return draw(gtx)
+		}
+		pointer.CursorPointer.Add(gtx.Ops)
+		ink = theme.ColorPrimary
+		return components.RoundedBackground(gtx, theme.ColorPrimaryHighlight, gtx.Dp(4), draw)
+	})
 }
 
 func (v *View) layoutBody(gtx gio.Context, th *theme.Theme) gio.Dimensions {
