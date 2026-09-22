@@ -1932,22 +1932,13 @@ func nextQueryTitle(pages []*QueryPage) string {
 
 func (v *View) addPage() {
 	title := nextQueryTitle(v.pages)
-	sqlText := ""
 	if v.activeScope.Table != "" {
+		// 只继承「选中了哪个对象」——页签按对象命名、并绑好连接与库，但**不替用户生成语句**：
+		// 表/视图/函数/存储过程共用一条 SELECT 模板，对后两种必然错（存储过程不是可 FROM 的
+		// 关系），而错出来的样子很像对的，用户得先把整行删干净再写。
 		title = v.activeScope.Table
-		name := v.activeScope.Table
-		if v.activeScope.Schema != "" && !strings.Contains(name, ".") {
-			name = v.activeScope.Schema + "." + name
-		}
-		profile := v.profileByName(v.activeScope.Connection)
-		quotedName := v.quoteObjectNameForProfile(name, profile)
-		if profile != nil && profile.Type == config.ProfileMSSQL {
-			sqlText = "SELECT TOP 100 * FROM " + quotedName
-		} else {
-			sqlText = "SELECT * FROM " + quotedName
-		}
 	}
-	page := v.newPage(title, sqlText)
+	page := v.newPage(title, "")
 	scopeApplied := false
 	if v.activeScope.Connection != "" {
 		page.Connection = v.activeScope.Connection

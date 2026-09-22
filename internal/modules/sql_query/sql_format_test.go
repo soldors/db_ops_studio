@@ -288,3 +288,34 @@ func TestAddPageBindsSelectedScope(t *testing.T) {
 		t.Fatalf("选中高亮未清除: %q", v.selectedTreePath)
 	}
 }
+
+// TestNewTabDoesNotPrefillStatement 钉住「选中对象后点新建不生成语句」。四类节点
+// （表/视图/函数/存储过程）曾共用同一条 SELECT 模板填进新页签，对后两类必然是错的
+// ——存储过程不是能 FROM 的关系——而且错得很像对的，用户得先删干净再写。
+// 页签按对象命名、连接与库继承这两件事要留着，语句不要。
+func TestNewTabDoesNotPrefillStatement(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	closeLoggersForTest(t)
+
+	for _, kind := range []string{"table", "view", "function", "procedure"} {
+		v := NewView()
+		v.activeScope = activeScope{
+			Connection: "本机-MSSQL", Database: "IcsHis6", Schema: "dbo",
+			Table: "Prc_pivas_fee", ObjType: kind,
+		}
+		v.addPage()
+		page := v.currentPage()
+		if page == nil {
+			t.Fatalf("%s: 没有新建页签", kind)
+		}
+		if got := page.Editor.Text(); got != "" {
+			t.Errorf("%s: 新建页签被预填了 %q，四类对象都不该生成语句", kind, got)
+		}
+		if page.Title != "Prc_pivas_fee" {
+			t.Errorf("%s: 页签名 = %q, want Prc_pivas_fee", kind, page.Title)
+		}
+		if page.Connection != "本机-MSSQL" || page.Database != "IcsHis6" {
+			t.Errorf("%s: 作用域未继承: conn=%q db=%q", kind, page.Connection, page.Database)
+		}
+	}
+}
