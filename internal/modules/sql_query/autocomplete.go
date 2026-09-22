@@ -156,6 +156,23 @@ func (c *completionCatalog) addEntities(names []string) {
 }
 
 // Version 返回目录版本号，实体集合变化时递增（供着色层做缓存失效）。
+// textBytes 汇总目录里实体名与字段名的文本字节数，只给内存取证日志用。
+// 按上面的存储布局，三个 map 的键都指向这两个切片里的同一批字符串，所以不再重复计入；
+// map 自身的桶开销也不在这里，真要吃它得看堆画像。
+func (c *completionCatalog) textBytes() int64 {
+	if c == nil {
+		return 0
+	}
+	var n int64
+	for _, s := range c.entities {
+		n += int64(len(s))
+	}
+	for _, s := range c.fields {
+		n += int64(len(s))
+	}
+	return n
+}
+
 func (c *completionCatalog) Version() uint64 {
 	if c == nil {
 		return 0

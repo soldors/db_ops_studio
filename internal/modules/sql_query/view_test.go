@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"gioui.org/f32"
 	"gioui.org/io/input"
@@ -1162,5 +1163,55 @@ func TestNewPageHandsFocusToEditor(t *testing.T) {
 	frame()
 	if !r.Source().Focused(&first.Editor) {
 		t.Fatal("切换到已有页签后键盘焦点不在该页编辑器上")
+	}
+}
+
+// TestApplyResultStoresCellsOnce 钉住取证日志量出来的那 78MB：同一批单元格曾经同时
+// 住在 Result.Rows 和 Grid.Rows 里，两份「每格 16 字节」的表头在 26165×169 的结果集
+// 上是纯重复，而全仓库只从 Result.Rows 读过 len()。
+func TestApplyResultStoresCellsOnce(t *testing.T) {
+	v := newTestView()
+	page := v.currentPage()
+	v.applyResult(page, ResultSet{
+		Columns: []ResultColumn{{Name: "id"}, {Name: "name"}},
+		Rows:    [][]string{{"1", "x"}, {"2", ""}, {"3", "中文"}},
+	})
+	if page.Result.Rows != nil {
+		t.Fatalf("结果集仍留着单元格副本（%d 行），行数请记在 ResultRows", len(page.Result.Rows))
+	}
+	if page.ResultRows != 3 {
+		t.Fatalf("ResultRows=%d，应为 3：页签标题和状态栏「共 N 行」都读它", page.ResultRows)
+	}
+	if len(page.Result.Columns) != 2 {
+		t.Fatalf("列元数据丢了：%d 列", len(page.Result.Columns))
+	}
+	if len(page.Grid.Rows) != 3 || page.Grid.Rows[2].Cells[0] != "3" || page.Grid.Rows[2].Cells[2] != "中文" {
+		t.Fatalf("网格没接上数据：第3行=%v", page.Grid.Rows[2].Cells)
+	}
+	text := v.MemoryReport()
+	if !strings.Contains(text, "结果行3") || !strings.Contains(text, "补全文本") {
+		t.Fatalf("取证串没跟上字段：%q", text)
+	}
+}
+
+// TestSnapshotExportPageSharesCellSlices 锁住导出快照的浅拷贝：导出只读不改，换结果
+// 时又是整体替换 Rows 切片，所以逐行 append 复制出来的那一份（同样的 78MB 形状）没必要。
+func TestSnapshotExportPageSharesCellSlices(t *testing.T) {
+	v := newTestView()
+	page := v.currentPage()
+	v.applyResult(page, ResultSet{
+		Columns: []ResultColumn{{Name: "v"}},
+		Rows:    [][]string{{"a1"}, {"b2"}},
+	})
+	snap := snapshotExportPage(page)
+	if len(snap.Grid.Rows) != 2 || snap.Grid.Rows[1].Cells[0] != "2" || snap.Grid.Rows[1].Cells[1] != "b2" {
+		t.Fatalf("快照没拿到数据：%v", snap.Grid.Rows[1].Cells)
+	}
+	if unsafe.SliceData(snap.Grid.Rows[1].Cells) != unsafe.SliceData(page.Grid.Rows[1].Cells) {
+		t.Fatal("快照又给每行复制了一份单元格表头")
+	}
+	// 行结构本身必须按值拷两份：导出期间原页被换掉时，两边各看各的行数组。
+	if unsafe.SliceData(snap.Grid.Rows) == unsafe.SliceData(page.Grid.Rows) {
+		t.Fatal("行结构共用了同一条数组，原页改写会串到导出里")
 	}
 }

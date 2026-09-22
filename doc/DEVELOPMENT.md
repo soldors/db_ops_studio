@@ -556,12 +556,49 @@ up=2m13s heap=412.7MB inuse=… heapSys=… idle=… sys=… nextGC=… objs=…
   预期而非重复分配；而环形队列的 `Pop` 只挪 `head`、不清槽位，已消费事件的文本仍被数组钉住，`环形驻留` 记的
   就是这一份（覆盖槽位时才回落）。
 - 这条日志是按域懒初始化的长期设施（与 `schema-browser.log` 同一套形状），不是临时 `println`。
+- **2026-09-22 第一次实机读数把结论定了**（一次 `结果行26165 列169` 的查询）：稳态
+  `heap=406.7MB inuse=446.2MB idle=13.5MB nextGC=442.2MB gogc=default(100) gc num=18`，之后 12 个采样点
+  `heap` 一字节没动、`objs` 每 2 秒只 +36。四条判据一次全清：① **不是 GC 平台期**——`idle` 只有 13.5MB
+  且 `heap` 已贴着 `nextGC`，这 406MB 几乎全是活对象，调 `SetGCPercent`/`SetMemoryLimit` 省不下来；
+  ② **不是泄漏**——稳态无增长曲线；③ **与跟踪模块无关**——全程 `事件0 去重键0 环形驻留0B`，
+  原计划里「去重索引改有界 LRU」这一项对本场景没有收益，先划掉；④ **成本在形状不在数据**——
+  文本只有 15.1MB，442 万个单元格的「索引形状」才是大头，详见 3.17。任务管理器对的是 `sys` 那列（484.7MB）。
 
 闸门：`TestSnapshotMemoryAttribution` 断三个大 holder 都在串里、未实现 `MemoryView` 的模块不许出现；
 `TestSampleRuntimeMemoryWritesLine` 断这一行真的落到盘上且关键字段齐全；
 `TestRingRetainedBytesCoversHeldSlots` 钉住「`Pop` 不回收文本、覆盖才回落、被拒的 `Push` 不改计数」。
 另外 `TestShellLayoutSmoke` 现在顺带把三个 `MemoryReport` 在空引擎/空结果集下各跑了一遍——采样挂在定时器上，
 panic 会带走整个应用。
+
+### 3.17 结果集只存一份索引，其余交给堆画像
+
+3.16 的读数里有一笔账对不上：406MB 活堆中结果文本只占 15.1MB，两份行索引按算术约 142MB，**还剩约 160MB
+归属日志说不清**。这一节处理「说得清的那 78MB」，并把「说不清的部分」变成可查的东西。
+
+- **同一批单元格存了两份索引**。`applyResult` 过去既把 `rs` 整体留在 `page.Result`，又把每行
+  `append([]string{idx}, line...)` 交给网格——字符串是共享的（所以「结果文本 ≈ 网格文本」是预期），
+  但每格 16 字节的**切片头**被复制了两遍。用 stdlib 写了个同形状的探针实测：26165×169、内容 26.4MB 时
+  第一份 `[][]string` 占 115.5MB，**加第二份 `[]Row` 再多 78.2MB 且对象数几乎不涨**（`objs +33987`，
+  正是每行一条表头 + 行结构），确认这 78MB 是纯索引开销。而全仓库只从第一份读过 `len()`
+  （`MemoryReport` 的行数、状态栏「共 N 行」、页签标题三处），所以改成：`page.Result` 只留 `Columns`，
+  行数记进 `QueryPage.ResultRows`，`applyResult` 不再保留 `Rows`。三个读点全部改走 `ResultRows`，
+  行为与显示一字不变。
+- **导出快照同样别复制**。`snapshotExportPage` 原先逐行 `append` 重抄单元格表头，导出一个大结果集时
+  瞬时再要 78MB。改成 `append([]components.Row(nil), page.Grid.Rows...)`：行结构按值拷两份（导出期间
+  原页被换掉也互串不到），单元格与徽标切片共用——换结果是整体替换 `Grid.Rows`，从不原地改写某一格，
+  所以只读方共享是安全的。
+- **剩下那 160MB 用堆画像查**：`diagnostics.WriteHeapProfile(tag)` 把 `runtime/pprof` 的 `heap` 画像
+  （默认 `MemProfileRate` 就是开的，按调用栈采样存活字节）写成 `%APPDATA%\DBOpsStudio2026\heap-up<N>s-<M>mb.pprof`，
+  `go tool pprof -top` 直接可读。`Shell.writeHeapProfileIfNeeded` 的闸是：越过 128MB 才落第一份、
+  之后每比上一份涨一半再落、一次运行封顶三份（每份要遍历整堆，百毫秒量级）。**自动路径由
+  `EnableHeapProfiles()` 控制，只有 `cmd/studio` 会开**——测试和 `cmd/themecheck` 一次跑会造出十几个
+  `Shell`，各自的采样器都在跑，不开这个闸的话一次 `go test` 就往用户目录丢了 27 个画像文件（实测发生过）。
+
+闸门：`TestApplyResultStoresCellsOnce` 断 `Result.Rows` 必须是 `nil`、行数改由 `ResultRows` 记账、
+网格内容与取证串都跟着走；`TestSnapshotExportPageSharesCellSlices` 两头都锁——单元格表头必须共用
+（`unsafe.SliceData` 比指针），行数组必须各一份（否则原页改写会串进导出）；
+`TestWriteHeapProfileIfNeededIsGated` 用六步表驱动钉住「未越线不落 / 首落 / 没涨一半不落 / 涨过 1.5 倍再落 /
+第三份 / 封顶不落」并断落下来的文件非空；`TestHeapProfilesOffByDefault` 反向保证没开闸时一份都不写。
 
 ---
 
@@ -1033,6 +1070,9 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 内存取证的闸门在 `internal/ui/layout/shell_test.go`（`TestSnapshotMemoryAttribution`、`TestSampleRuntimeMemoryWritesLine`）
 与 `mssql_profiler/engine_test.go`（`TestRingRetainedBytesCoversHeldSlots`）：三个大 holder 必须出现在归属串里、未实现
 `MemoryView` 的模块不得混入、那一行必须真的落盘且字段齐全、环形队列的驻留量随槽位覆盖才回落（见 3.16）。
+堆画像与「结果集只存一份索引」的闸门在 `shell_test.go`（`TestWriteHeapProfileIfNeededIsGated` 六步表驱动 +
+`TestHeapProfilesOffByDefault`）与 `sql_query/view_test.go`（`TestApplyResultStoresCellsOnce`、
+`TestSnapshotExportPageSharesCellSlices`，见 3.17）。
 排序与分页的闸门在 `datagrid_sort_test.go`（11 条）：置换表不得改写 `Rows`、三态循环、流式追加重排、
 分页切片与越界钳制、排序 + 分页下的视图→数据映射、单页不画分页条；另有三条走真实 `input.Router` 的
 交互断言——「拖动列宽不得顺手翻排序」（含 4 个列边界坐标）、「降序 + 第 2 页时行点击仍回报原始下标」、
@@ -1053,8 +1093,8 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 31,102,976 字节 | `37FCE8EA20461DB2F14A9BDE9CDCBDD6FE447B1D8BF124C1F3157F5B4DBC020B` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,552,512 字节 | `064601BC64297F2C07ED9FBCC5BEB0619CF5E1E540765C1AE14259FFC82CB536` |
+| `bin/DbOpsStudio.exe` | x64 | 31,262,208 字节 | `3436D0EC33DE2D7EFD2781385A4076315DE1DBAEBE4106BF86024886EF5BD7AC` |
+| `bin/DbOpsStudio-x86.exe` | x86 | 23,670,272 字节 | `C783C1D857F3FFBFA6312A23F8CA92226FDA4EF1915425E287E63CF4ECEE40B2` |
 
 > 窗口标题末尾带构建标记（副本为 `20260903a-ui`，冻结基线为 `20260903a`），用于确认运行的是哪一份产物。
 > 哈希只用于辨认「同一次构建」：PE 头里有链接时间戳，源码不变重新构建哈希也会变，因此比对哈希前要先看字节数是否一致。
@@ -1181,14 +1221,14 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 - 动作控件的焦点归还（2026-09-22 新增，见 3.13）：在 SQL 编辑器里点一下光标定位，再点工具栏的执行/停止/导出，
   随后直接按 F5 与 Ctrl+Space，看是否**无需再点一次编辑器**就生效；SSH 终端里点过工具栏按钮后按键是否仍进终端；
   反向也要看一眼——点过结果集某行再点导出，之后 Ctrl+C 复制单元格需不需要重新点网格（当前设计需要，与修复前等价）。
-- 内存翻倍到底算谁的（2026-09-22 新增，见 3.16）：跑副本产物，打开 SQL 查询执行一条大结果集，然后**同时**看
-  任务管理器的工作集与 `%APPDATA%\DBOpsStudio2026\runtime-mem.log` 每 2 秒那一行，重点三件事：
-  ① `heap` 与 `sys` 谁贴近任务管理器那个数（状态栏读的是 `HeapAlloc`，含未回收垃圾，本来就不等于工作集）；
-  ② 查询结束后 `heap` 是回落到接近查询前，还是长期停在高位——若长期停在高位，看 `[SQL查询] 结果行/结果文本`
-  是否与增量同量级（同量级＝结果集本身就这么大，要谈的是行数上限与流式导出；不同量级＝另有 holder，
-  按 `[SQL跟踪] 去重文本/环形驻留`、补全实体、着色 token 逐列排查）；
-  ③ `nextGC` 是否约为 `heap` 的两倍（GOGC=100 的默认行为，属「平台抬到两倍」而非泄漏）。
-  另外确认一次窗口最小化/切走模块后数字是否回落——不回落才需要动业务逻辑，动哪一条要先看这份数字再定。
+- 内存翻倍到底算谁的（2026-09-22 新增，见 3.16 / 3.17）：**第一份实机读数已经回答完**（一次
+  `结果行26165 列169` 的查询，结论在 3.16 末尾），三个问题的答案依次是 `sys` 才对应任务管理器、
+  `heap` 不回落且比 `结果文本` 大一个数量级、`nextGC` 与 `heap` 基本贴合（不是「两倍平台期」）。
+  **剩下要实机再跑一轮的只有两件事**：① 用含 3.17 的产物重跑同一条查询，比对 `heap` 稳定值是否比上次的
+  406MB 低约 78MB、`结果行` 与页签标题「共 N 行」显示照旧；② 越线时 `%APPDATA%\DBOpsStudio2026\` 下会多出
+  `heap-up<N>s-<M>mb.pprof`（日志里同时写明路径），把它连同那一时段的 `runtime-mem.log` 一起取回来，
+  用 `go tool pprof -top` 说清归属日志仍对不上的那约 160MB（怀疑方向：驱动的接收缓冲与打开连接的
+  每连接缓冲区，因为 `totalAlloc=1.3GB` 说明整条查询流过一吉多字节）。在画像出来之前不动业务逻辑。
 
 ---
 
@@ -1306,6 +1346,7 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-22 | **【副本】** 实现 §10.2 里那条「MSSQL 跟踪筛选行窄窗口折行」（同日早些时候记为「经决定暂不修改」，据实机比对结论转为动手，机制见新增的 3.14）。① 新增可复用原语 `internal/ui/components/wrap.go`：`NaturalWidths` 在**无界约束**下量每个控件的自然宽度，测量上下文取 `gtx.Disabled()` 并换一条 scratch `op.Ops`——禁用事件源后 `Event()` 恒不返回、`Execute()` 空转、`Focused()` 恒假，于是既不会吃掉本帧的按下-抬起，也不会翻转 chip/复选框的状态；不用宏回放（`op.Record`+`CallOp`）是因为 `SelectBox.Layout` 自己就用它画弹层，回放会把指针收集器的节点链重置回根区域。`PackRows` 贪心装箱返回每行的控件数，`avail <= 0`（额度未知，如离屏渲染）时退成单行＝折行之前的行为；曾误写成返回 `[0]` 把控件全部丢掉，被自己的表驱动用例抓住。② 接线：`layoutFilters` 拆成 `planFilters`（量一次、装箱、算带高）+ 排版一次，`avail` 按 `gio.Flex` 自己的算法算而不是估——整条额度 − 左右 `Pad12` − `Rigid` 复选框的自然宽度 − 预留的 `filterColGap`（`SpaceBetween` 在此插间隙，不给会让下拉贴上复选框），剩下原样下发给 `Flexed(1)`，故「每行之和 ≤ 额度」成立后结构上不可能再重叠；带高单行仍是 `ButtonHeightMini+Pad12`（34dp），每多一行加 `InputHeight+filterRowGap`。删掉只此一处使用的 `chipChild`。③ 每个闭包一帧走两遍，`filterWidgets` 因此必须可重入（`v.TargetDB.Width = unit.Dp(120)` 是幂等赋值，留着；往里塞计数器或消费事件就是 bug）。④ 闸门：`wrap_test.go` 5 条（装箱表驱动、`avail` 1..700 全扫断「不丢控件且每行塞得下」、测量额度与父约束无关、测量不偷点击、测量不双翻布尔）+ `mssql_profiler/filter_layout_test.go` 3 条（700→2400 逐 10px 扫窗口宽断 `avail > 0`／每行不越额度／控件总数不变／窄窗口确实折行，带高随行数线性增长，三次排版零 `OnClick`）。两条活性闸门做过还原验证：把 `gtx.Disabled()` 换成 `gtx` 后，第一条曾因「判不出哪一轮是测量」而假绿，改成按 op 流指针认路（`gtx.Ops != &h.ops`）、第二条改成帧首先记布尔初值，此后两条都如期失败。⑤ 顺带确认另外三处「只是变紧」不是同一病因：Oracle 模式下拉与搜索框、API 工具栏的资产名与「0 bytes」都在自己的盒模型里按 `MaxLines=1` 省略号截断，容器完整、不重叠，逐项加宽度特例只会与 token 清单打架，故不动。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 40 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在该重叠，**回补需另行授权** |
 | 09-22 | **【副本】** 动作控件点击后把键盘焦点**归还**上一个持焦的文本控件，改 `internal/ui/components/button.go` 等七处（机制见新增的 3.13）。旧行为是「消费点击那一帧清空焦点」——那是为修「回车重复触发页签」加的，副作用是点一次执行/停止/导出后 F5、Ctrl+Space 全无接收者（F5 在 `sql_query` 是按 `key.Filter{Focus: &page.Editor}` 过滤的），要再点一次编辑器才恢复。不改 vendored `Clickable`（去掉按下那次 `FocusCmd` 会连带改变指针派发，见 09-21 那条），Gio 也不暴露上一焦点标签，于是在副本内自己记一份：包级 `focusHome event.Tag` + 导出的 `KeepFocusHome(gtx, tag)`（**只在 `gtx.Focused(tag)` 为真那帧改写**；`Focused` 读上一帧状态，所以同帧内谁先排版无关），`releaseClickFocus` 改成 `FocusCmd{Tag: focusHome}`，从未登记过时为 `nil`＝等价旧行为。登记点五处：`SingleLineEditor`（一处覆盖所有 `TextField` 与单行编辑器）、`sql_query.layoutEditor`、`api_client.layoutEditorBox`、`format.layoutEditor`、`ssh_terminal.handlePointer`，后四处是多行/终端编辑器、不是 `components` 的控件，只能各自显式登记。DataGrid 的 `gridTag`（只接 Ctrl+C）与 `SelectBox` 的 `focusTag` 刻意不登记：归还给它们等于让 F5/Ctrl+Space 失效，而它们没有「按下去继续输入」的语义。按钮按下那帧焦点在按钮上、输入框的登记自动跳过，标签因此停在「最后一次真正持焦的那个」，正是抬起时要归还的对象；目标消失时路由器自己收回焦点，无需清理，变量只在渲染线程读写故不加锁。闸门 `focus_home_test.go` 2 条走真实 `input.Router`：①两个输入框排队、焦点给后者，点过按钮后断言焦点回第二个输入框且不在按钮上；②无焦点输入框排在持焦者**之后**，断言归还目标没被它刷掉。两处还原验证：`FocusCmd{Tag: nil}` 退回旧行为 → ①失败；去掉 `KeepFocusHome` 的持焦判据 → ②失败（此条要求 bystander 排在后面，第一版排在前面时是假绿）。gofmt、全量 test、vet(amd64+386)、`themecheck` 40 项、`bash build.sh` 全绿。基线同源存在该次优行为，**回补需另行授权** |
 | 09-22 | **【副本】** 针对「内存占用过高、SQL 查询后大概翻倍」做两件事（机制见新增的 3.15 与 3.16）。① **先加取证、不动业务**：新增 `internal/diagnostics/runtime_log.go`（与 `schema-browser.log` 同一套按域懒初始化的形状），`Shell` 的 2 秒采样 goroutine 除刷新状态栏外，再往 `%APPDATA%\DBOpsStudio2026\runtime-mem.log` 写一行 `heap/inuse/heapSys/idle/sys/nextGC/objs/totalAlloc/stackSys + gc num/pause/gogc/memlimit + goroutines`，并把状态栏那个数读的是 `HeapAlloc`（含未回收垃圾）、不是工作集这件事写明。存活字节归属只能由 UI 线程算（页签表/事件表只受布局线程保护），故新增 `MemoryView`（`MemoryReport() string`）由 `Shell.Layout` 每 2 秒收一次、经 `atomic.Value` 交给采样 goroutine：`sql_query` 报页签/结果行/列/结果文本/网格文本/补全实体字段/树行/着色 token，`mssql_profiler` 报事件文本＋**去重索引钉住的键文本字节**（`eventKey` 里含整条 SQL）＋环形队列驻留，`oracle_profiler` 报事件/网格文本。计入而不改行为：`QueryPage.ResultBytes` 在 `applyResult` 已有遍历里顺带累加，`DataGrid.TextBytes`/`Engine.MemStat`/`RingBuffer.RetainedBytes` 全为纯读；顺带量化到两处口径——结果集与网格共用同一批字符串（`append([]string{idx}, line…)` 只复制切片头，故「结果文本≈网格文本」是预期），以及 `RingBuffer.Pop` 只挪 `head` 不清槽位、已消费事件的文本仍被数组钉住。同时确认全仓库没有 `SetGCPercent`/`SetMemoryLimit`/`GOGC`/`GODEBUG`，go1.20 的 `runtime/debug` 也没有读回接口，故日志两列直接读环境变量。② **修掉今天自己引进的每帧开销**：3.14 的折行是每帧把 11 个控件按无限宽度量两遍，流式跟踪页每秒三十帧白烧 CPU；现在 `planFilters` 先算 `filterWrapKey`（主题指针 + `Min.X`/`Max.X` + `PxPerDp`/`PxPerSp` + 10 个 chip 文本与选中态 + 目标库文本 + 滚屏态），键不变就复用 `filterPlan`，`chipOrder [filterChipCount]*components.Chip` 让「取指纹」和「建闭包」共用一份清单（第 11 个 chip 忘了改常量会在编译期报错）。③ **闸门**：`TestPlanFiltersCachesMeasurement`（5 帧同输入仍只量 1 次；改 chip 文本/目标库文本/窗口宽度各恰好多量一次）、`TestSnapshotMemoryAttribution`（三个大 holder 必须在串里、未实现 `MemoryView` 的模块不得出现）、`TestSampleRuntimeMemoryWritesLine`（这行真的落盘且字段齐全）、`TestRingRetainedBytesCoversHeldSlots`（`Pop` 不回落、覆盖才回落、被拒 `Push` 不改计数）；`TestShellLayoutSmoke` 顺带在空引擎/空结果集下把三个 `MemoryReport` 各跑一遍（采样挂在定时器上，panic 会带走整个应用）。④ **仍未动的是结论**：两大驻留（去重索引按整条 SQL 建键、结果集无行数上限且被双存）在冻结基线里字节相同，不是 Phase 6 引入；要把它们压进 500MB 需要动业务逻辑（结果集上限＋流式导出、去重索引改有界 LRU 并在停止会话时清空、`SetGCPercent`/`SetMemoryLimit`、视口内的 SQL 着色），**等这份日志的实际数字出来并另行确认后再做**。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 全绿，`bash build.sh` 重建两份产物（新哈希见第九节） |
+| 09-22 | **【副本】** 按 `runtime-mem.log` 第一次实机读数做「③补取证 + ④去重复」（机制见新增的 3.17）。**读数结论**：`结果行26165 列169` 那次查询稳态 `heap=406.7MB idle=13.5MB nextGC=442.2MB gc num=18`，此后 12 个采样点零增长——不是 GC 平台期（`heap` 已贴着 `nextGC`，几乎全是活对象，调 `SetGCPercent`/`SetMemoryLimit` 无效）、不是泄漏、跟踪模块全程 0B（原计划「去重索引改有界 LRU」对本场景无收益，划掉）；任务管理器对的是 `sys=484.7MB`，离 500MB 线只差 15MB。④ **去重复**：442 万格里文本只 15.1MB，另两份「每格 16 字节」的切片头才是大头——用 stdlib 同形状探针实测「第一份 `[][]string` 115.5MB、加第二份 `[]Row` 再 +78.2MB 而对象数几乎不涨」。`applyResult` 从此不把 `rs.Rows` 留在 `page.Result`（全仓库只从它读过 `len()`），行数改记 `QueryPage.ResultRows`，状态栏「共 N 行」、页签标题、取证串三处跟着改；`snapshotExportPage` 由逐行 `append` 复制改成 `append([]Row(nil), …)` 浅拷贝（单元格与徽标切片共用、行结构各一份），导出大结果集时不再瞬时多要一份 78MB。③ **补取证**：`diagnostics.WriteHeapProfile` 落 `heap-up<N>s-<M>mb.pprof`（`go tool pprof -top` 可读），`Shell.writeHeapProfileIfNeeded` 的闸是「越过 128MB 落第一份、之后每比上一份涨一半再落、一次运行封顶三份」；自动路径由 `EnableHeapProfiles()` 控制且只有 `cmd/studio` 调用——一次 `go test` 曾因十几个 `NewShell()` 各起采样器往用户目录丢了 27 个画像文件，这个闸就是被那次逼出来的；`MemoryReport` 另补 `补全文本`（`completionCatalog.textBytes`，按存储布局三个 map 的键与前两者共享，故不重复计入）。⑤ **仍未动**：结果集行数上限＋流式导出（唯一能控量级的手段，会改变可见行为，要先定产品口径）、视口内 SQL 着色；归属仍差约 160MB，等下一轮画像（怀疑驱动接收缓冲与每连接缓冲区，`totalAlloc=1.3GB` 说明整条查询流过一吉多字节）。闸门 4 条：`TestApplyResultStoresCellsOnce`、`TestSnapshotExportPageSharesCellSlices`（两头都锁：表头必须共用、行数组必须各一份）、`TestWriteHeapProfileIfNeededIsGated`（六步表驱动并断文件非空）、`TestHeapProfilesOffByDefault`。gofmt、全量 test、vet(amd64+386)、`themecheck` 全绿。两份产物均已含本节改动（x64 31,262,208 字节、x86 23,670,272 字节，见第九节）；13:37 那份 `runtime-mem.log` 由**旧 x86** 写的，它不会落堆画像，下一轮取证必须换成新产物重跑 |
 | 09-22 | **【副本】** 补掉自适应列宽内容指纹的**等长替换盲区**，改 `internal/ui/components/datagrid.go` 的 `autoSignature`。旧实现对每个采样单元格只 `mix(uint64(len(cell)))`，所以「20 个 `M` 换成 20 个 `i`」（字节数相同、字形宽窄差几倍）不触发重测，列宽长期停在旧值；文档原先记的「8 位数字换 8 位汉字」其实已被字节长度差捕获，真正的盲区是等字节长的拉丁/符号替换——这条正是 §10.2 那条欠账描述失效的地方。现改为字节值也逐个混入，并保留每格 `mix(len)` 前置，使跨行拼接的 `["ab","c"]` 与 `["a","bc"]` 不撞值；列标题、`MaxWidth`、`Mono`、`Heat` 的混合照旧。代价是每轮多一趟纯字节扫描（采样上限与 4000 次排版预算的分摊都不变），比排版文本便宜约三个数量级，而漏测的代价是列宽偏窄一档。闸门：`TestAutoWidthRecalculationTrigger` 的「等长替换」期望由 `false` 改 `true`，新增 `TestAutoColumnRemeasuresEqualLengthContent`（20×`M` vs 20×`i`，断两档宽度都严格落在 `[ColumnMinWidth, ColumnMaxWidth]` 之内，这样断的是「重测发生了」而不是「夹取生效了」），`datagrid_autofit_test.go` 13→14 条。gofmt、全量 test、vet(amd64+386)、`themecheck` 40 项、`bash build.sh` 全绿。基线同源，**回补需另行授权** |
 
 ---

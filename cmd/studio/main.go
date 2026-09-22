@@ -137,6 +137,9 @@ func main() {
 func run(w *app.Window) error {
 	startupf("run.begin")
 	shell := applayout.NewShell()
+	// 只有真实运行的程序才允许把堆画像写进 %APPDATA%：测试与 cmd/themecheck 会造出
+	// 一批 Shell，采样器逐个落盘会变成往用户目录丢文件。
+	shell.EnableHeapProfiles()
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

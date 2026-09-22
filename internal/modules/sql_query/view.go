@@ -83,8 +83,13 @@ type QueryPage struct {
 	Title      string
 	Connection string
 	Editor     gvEditor.Editor
-	Result     ResultSet
-	// ResultBytes 是 Result.Rows 全部单元格文本的字节数，由 applyResult 顺带累加，供取证采样 O(1) 读取。
+	// Result 只留列元数据。单元格唯一的副本在 Grid.Rows 里：取证日志量过一次
+	// 26165 行 × 169 列的结果集，文本才 15.1MB，而「每格 16 字节」的切片头多存一份
+	// 经探针实测要多花 78MB——整份 ResultSet.Rows 从头到尾只被 len() 用过。
+	Result ResultSet
+	// ResultRows 是最近一次结果集的行数，原先由 len(Result.Rows) 现算，现在在这里记账。
+	ResultRows int
+	// ResultBytes 是结果集全部单元格文本的字节数，由 applyResult 顺带累加，供取证采样 O(1) 读取。
 	ResultBytes   int64
 	Status        string
 	Duration      time.Duration
@@ -795,7 +800,8 @@ func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 		cells := append([]string{strconv.Itoa(i + 1)}, line...)
 		rows = append(rows, components.Row{Cells: cells})
 	}
-	page.Result = rs
+	page.Result = ResultSet{Columns: rs.Columns}
+	page.ResultRows = len(rs.Rows)
 	page.ResultBytes = textBytes
 	page.Grid.Columns = cols
 	page.Grid.Rows = rows
@@ -817,7 +823,7 @@ func (v *View) MemoryReport() string {
 	var rows, cols int
 	var resultBytes, gridBytes int64
 	for _, p := range v.pages {
-		rows += len(p.Result.Rows)
+		rows += p.ResultRows
 		if n := len(p.Result.Columns); n > cols {
 			cols = n
 		}
@@ -827,14 +833,16 @@ func (v *View) MemoryReport() string {
 		}
 	}
 	var entities, fields int
+	var catalogBytes int64
 	for _, catalog := range v.completionCatalogs {
 		entities += len(catalog.entities)
 		fields += len(catalog.fields)
+		catalogBytes += catalog.textBytes()
 	}
-	return fmt.Sprintf("页签%d 结果行%d 列%d 结果文本%s 网格文本%s 补全实体%d 补全字段%d 树行%d 着色token%d",
+	return fmt.Sprintf("页签%d 结果行%d 列%d 结果文本%s 网格文本%s 补全实体%d 补全字段%d 补全文本%s 树行%d 着色token%d",
 		len(v.pages), rows, cols,
 		diagnostics.HumanBytes(resultBytes), diagnostics.HumanBytes(gridBytes),
-		entities, fields, len(v.schemaRows), len(v.hlTokens))
+		entities, fields, diagnostics.HumanBytes(catalogBytes), len(v.schemaRows), len(v.hlTokens))
 }
 
 // formatSQL 美化当前页签 SQL：关键字大写、主子句换行、WHERE/SELECT 列表缩进。
@@ -2085,14 +2093,9 @@ func snapshotExportPage(page *QueryPage) *QueryPage {
 		return snapshot
 	}
 	snapshot.Grid.Columns = append([]components.Column(nil), page.Grid.Columns...)
-	snapshot.Grid.Rows = make([]components.Row, len(page.Grid.Rows))
-	for i, row := range page.Grid.Rows {
-		snapshot.Grid.Rows[i] = components.Row{
-			Cells:     append([]string(nil), row.Cells...),
-			BadgeKind: append([]components.BadgeKind(nil), row.BadgeKind...),
-			Selected:  row.Selected,
-		}
-	}
+	// 导出只读单元格文本，而换结果是整体替换 Grid.Rows、不原地改写某一格，
+	// 所以行结构按值浅拷贝就够：单元格切片共用，不再逐行 append 复制。
+	snapshot.Grid.Rows = append([]components.Row(nil), page.Grid.Rows...)
 	return snapshot
 }
 
@@ -4913,8 +4916,8 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				return v.currentPage().Grid.Layout(gtx, th)
 			}),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				text := fmt.Sprintf("共 %d 行 | 耗时: %dms", len(page.Result.Rows), page.Duration.Milliseconds())
-				if page.Status != "" && len(page.Result.Rows) == 0 {
+				text := fmt.Sprintf("共 %d 行 | 耗时: %dms", page.ResultRows, page.Duration.Milliseconds())
+				if page.Status != "" && page.ResultRows == 0 {
 					text = page.Status
 				}
 				dims := components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
@@ -4941,7 +4944,7 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 // 行数标签也在这里刷新——收起态不走 layoutResult，放那边就会停在旧行数。
 func (v *View) layoutResultBand(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	page := v.currentPage()
-	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", len(page.Result.Rows))
+	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", page.ResultRows)
 	return components.Band(gtx, theme.PaneTabHeight, theme.ColorSurfaceContainer, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {

@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"strconv"
 	"sync"
 	"time"
@@ -56,6 +57,21 @@ func CloseRuntimeLogger() {
 	if runtimeLogger.file != nil {
 		_ = runtimeLogger.file.Close()
 	}
+}
+
+// WriteHeapProfile 把当前堆画像按调用栈落成 go tool pprof 能读的二进制文件，
+// 和取证日志放同一个目录。它要遍历整堆，只允许由采样 goroutine 且被调用方限次触发。
+func WriteHeapProfile(tag string) (string, error) {
+	path := filepath.Join(filepath.Dir(RuntimeLogPath()), "heap-"+tag+".pprof")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	if err := pprof.Lookup("heap").WriteTo(file, 0); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 // HumanBytes 用二进制量级（1024）把字节数写成短串，供各模块拼接存活字节归属。

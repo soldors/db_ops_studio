@@ -126,7 +126,7 @@ func TestSnapshotMemoryAttribution(t *testing.T) {
 	}
 	for _, want := range []string{
 		"活动=", "[SQL查询]", "[SQL跟踪]", "[Ora跟踪]",
-		"结果行", "网格文本", "去重键", "环形", "事件文本",
+		"结果行", "网格文本", "去重键", "环形", "事件文本", "补全文本",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("取证串缺 %q：%s", want, text)
@@ -134,5 +134,64 @@ func TestSnapshotMemoryAttribution(t *testing.T) {
 	}
 	if strings.Contains(text, "[工作台]") || strings.Contains(text, "[设置配置]") {
 		t.Fatalf("没实现 MemoryView 的模块也被写进了取证串：%s", text)
+	}
+}
+
+// TestWriteHeapProfileIfNeededIsGated 锁住堆画像的两道闸：越线才落、之后每份要再涨一半，
+// 一次运行封顶三份（每份都要遍历整堆）。归属日志报不出来的那部分字节只有画像能按调用栈
+// 说清，所以「真落盘、而且是可读的非空文件」这件事本身也要验一次。
+func TestWriteHeapProfileIfNeededIsGated(t *testing.T) {
+	s := NewShell()
+	s.runtimeStart = time.Now()
+	var made []string
+	defer func() {
+		for _, path := range made {
+			_ = os.Remove(path)
+		}
+	}()
+	steps := []struct {
+		heap    uint64
+		wantNew bool
+		why     string
+	}{
+		{heapProfileTrigger / 2, false, "没越过阈值"},
+		{heapProfileTrigger, true, "首次越线"},
+		{heapProfileTrigger + 1, false, "比上一份没再涨一半"},
+		{heapProfileTrigger * 2, true, "涨过 1.5 倍"},
+		{1 << 40, true, "继续涨，第三份"},
+		{1 << 41, false, "已到封顶三份"},
+	}
+	for i, step := range steps {
+		path := s.writeHeapProfileIfNeeded(step.heap)
+		if step.wantNew && path == "" {
+			t.Fatalf("第%d步（%s）该落画像却没落", i+1, step.why)
+		}
+		if !step.wantNew && path != "" {
+			t.Fatalf("第%d步（%s）不该落却落了：%s", i+1, step.why, path)
+		}
+		if path == "" {
+			continue
+		}
+		made = append(made, path)
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("第%d步的画像读不到：%v", i+1, err)
+		}
+		if info.Size() == 0 {
+			t.Fatalf("第%d步的画像 %s 是空的", i+1, path)
+		}
+	}
+	if n := s.heapProfiles.Load(); n != heapProfileMax {
+		t.Fatalf("计数=%d，封顶后应为 %d", n, heapProfileMax)
+	}
+}
+
+// TestHeapProfilesOffByDefault 保证不开开关就不会往用户目录写东西：测试和 cmd/themecheck
+// 都会造出一批 Shell，它们各自的采样器仍在跑，只有 cmd/studio 开了这个闸。
+func TestHeapProfilesOffByDefault(t *testing.T) {
+	s := NewShell()
+	s.maybeWriteHeapProfile(1 << 50)
+	if n := s.heapProfiles.Load(); n != 0 {
+		t.Fatalf("没调 EnableHeapProfiles 就落了 %d 份画像", n)
 	}
 }

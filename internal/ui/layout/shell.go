@@ -105,6 +105,11 @@ type Shell struct {
 	runtimeReport atomic.Value
 	runtimeSnap   time.Time
 	runtimeStart  time.Time
+	// heapProfileBytes 是上一份堆画像落盘时的 heap，heapProfiles 记已经落了几份。
+	// 都在采样 goroutine 上读写，用原子即可。heapProfilesOn 是总开关，见 EnableHeapProfiles。
+	heapProfileBytes atomic.Int64
+	heapProfiles     atomic.Int32
+	heapProfilesOn   atomic.Bool
 }
 
 // runtimeSampleInterval 是堆指标的采样周期：状态栏的运行信息靠它刷新，取证日志
@@ -222,6 +227,51 @@ func (s *Shell) sampleRuntimeMemory() {
 		runtime.NumGoroutine(),
 		attribution,
 	)
+	s.maybeWriteHeapProfile(stats.HeapAlloc)
+}
+
+const (
+	// heapProfileTrigger 定在 128MB：这个量级以下靠归属日志就够说得清，而实测一次
+	// 26165 行 × 169 列的查询会把 heap 从 60MB 直接抬到 406MB。
+	heapProfileTrigger = 128 << 20
+	// heapProfileMax 限定一次运行最多落几份堆画像：每份都要遍历整堆，百毫秒量级。
+	heapProfileMax = 3
+)
+
+// maybeWriteHeapProfile 是采样器走的自动路径：只有开过 EnableHeapProfiles 的 Shell 才落盘。
+// 落下来的画像按调用栈归类存活字节，用来回答归属日志对不上的那部分到底在哪。
+func (s *Shell) maybeWriteHeapProfile(heap uint64) {
+	if !s.heapProfilesOn.Load() {
+		return
+	}
+	s.writeHeapProfileIfNeeded(heap)
+}
+
+// EnableHeapProfiles 打开堆画像的自动落盘。只有真正跑起来的程序该开：测试和
+// cmd/themecheck 会造出一批 Shell，每个的采样器都会往用户目录丢文件。
+func (s *Shell) EnableHeapProfiles() { s.heapProfilesOn.Store(true) }
+
+// writeHeapProfileIfNeeded 判一次要不要落堆画像，越线且没封顶才落，返回路径（没落返回空串）。
+// 每份画像要遍历整堆，所以越过阈值只落头一份，之后每要求 heap 再涨一半才落下一份，
+// 一次运行封顶三份——免得一个大结果把整堆反复扫完。
+func (s *Shell) writeHeapProfileIfNeeded(heap uint64) string {
+	if heap < heapProfileTrigger || s.heapProfiles.Load() >= heapProfileMax {
+		return ""
+	}
+	if last := s.heapProfileBytes.Load(); last > 0 && int64(heap) < last+last/2 {
+		return ""
+	}
+	s.heapProfileBytes.Store(int64(heap))
+	s.heapProfiles.Add(1)
+	tag := fmt.Sprintf("up%ds-%dmb", int(time.Since(s.runtimeStart).Seconds()), heap>>20)
+	path, err := diagnostics.WriteHeapProfile(tag)
+	if err != nil {
+		diagnostics.Runtimef("堆画像写入失败：%v", err)
+		return ""
+	}
+	diagnostics.Runtimef("堆画像已落盘：%s（heap=%s，第%d/%d份）",
+		path, diagnostics.HumanBytes(int64(heap)), s.heapProfiles.Load(), heapProfileMax)
+	return path
 }
 
 // snapshotMemoryAttribution 每 2 秒在 UI 线程收一次各模块的存活字节归属。
