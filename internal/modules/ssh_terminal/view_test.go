@@ -344,6 +344,34 @@ func TestSSHTerminalFollowBackgroundTracksTheme(t *testing.T) {
 	}
 }
 
+// TestTerminalAnsiSchemeTracksEveryBackgroundMode 三种「SSH 终端背景」设置都得
+// 配上与之同档的 ANSI 基础色：follow 跟随全局主题，dark/light 固定，
+// 只要落到浅色终端表面上就必须换浅档，否则 ls --color 的目录色会糊在白底里。
+func TestTerminalAnsiSchemeTracksEveryBackgroundMode(t *testing.T) {
+	original := theme.CurrentMode()
+	defer theme.SetMode(original)
+
+	for _, tc := range []struct {
+		name    string
+		mode    theme.Mode
+		setting string
+		want    termScheme
+	}{
+		{"follow-dark", theme.ModeDark, "follow", schemeDark},
+		{"follow-light", theme.ModeLight, "follow", schemeLight},
+		{"force-dark-on-light-ui", theme.ModeLight, "dark", schemeDark},
+		{"force-light-on-dark-ui", theme.ModeDark, "light", schemeLight},
+	} {
+		theme.SetMode(tc.mode)
+		v := NewView()
+		v.SetSSHTerminalSettings("Consolas", 13, tc.setting)
+		v.syncTerminalTheme()
+		if got := v.grid.scheme; got != tc.want {
+			t.Fatalf("%s: ANSI 档位=%v，期望 %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestKeyTranslation 覆盖常用按键 → PTY 字节序列的映射。
 func TestKeyTranslation(t *testing.T) {
 	cases := []struct {

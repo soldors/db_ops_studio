@@ -7,7 +7,8 @@ import (
 
 // 终端网格的初始配色：与 Dark Ops 重构原型的工业黑终端一致
 // （bg #050608 / 正文 zinc-300）。View 在首帧和设置变化时会按
-// SSH 终端背景模式同步默认前景/背景色。
+// SSH 终端背景模式同步默认前景/背景色，ANSI 0-15 那 16 档也跟着背景的
+// 明暗切换（见 palette.go 的 ansiBase）。
 var (
 	termDefaultFg = color.NRGBA{R: 0xD4, G: 0xD4, B: 0xD8, A: 0xFF} // #D4D4D8
 	termDefaultBg = color.NRGBA{R: 0x05, G: 0x06, B: 0x08, A: 0xFF} // #050608
@@ -71,6 +72,9 @@ type TerminalGrid struct {
 	defaultFg, defaultBg color.NRGBA
 	attr                 uint8
 
+	// scheme 是 ANSI 0-15 的配色档，随默认背景的明暗切换（见 SetDefaultColors）。
+	scheme termScheme
+
 	// OnRespond 主机查询应答出口（CPR 等），由 View 接线到 PTY stdin。
 	OnRespond func(string)
 }
@@ -92,6 +96,7 @@ func NewTerminalGrid(cols, rows int) *TerminalGrid {
 		bg:            termDefaultBg,
 		defaultFg:     termDefaultFg,
 		defaultBg:     termDefaultBg,
+		scheme:        schemeForBackground(termDefaultBg),
 	}
 	g.mainLines = g.allocLines()
 	g.altLines = g.allocLines()
@@ -248,21 +253,43 @@ func (g *TerminalGrid) FullReset() {
 
 func (g *TerminalGrid) SetTitle(string) {}
 
-// SetDefaultColors 更新终端主题的默认前景色和背景色。
-// 已经写入网格的默认色同步更新，明确由 ANSI 设置的颜色保持不变。
+// SetDefaultColors 更新终端主题的默认前景色和背景色，并按新背景的明暗
+// 切换 ANSI 0-15 的配色档（浅底用浅档，深底用深档）。
+// 已经写入网格的默认色与基础色同步换档，明确由 256 色/真彩色设置的颜色保持不变。
 func (g *TerminalGrid) SetDefaultColors(fg, bg color.NRGBA) {
-	if g.defaultFg == fg && g.defaultBg == bg {
+	scheme := schemeForBackground(bg)
+	if g.defaultFg == fg && g.defaultBg == bg && g.scheme == scheme {
 		return
 	}
-	oldFg, oldBg := g.defaultFg, g.defaultBg
+	oldFg, oldBg, oldScheme := g.defaultFg, g.defaultBg, g.scheme
+	g.defaultFg, g.defaultBg, g.scheme = fg, bg, scheme
+	// 换档时把旧的 0-15 搬到新档的同槽位：浅底留着深板那套粉彩，ls 的目录色
+	// 与可执行文件色就几乎看不见；深底留着浅板的深色则沉成一团。
+	var remap map[color.NRGBA]color.NRGBA
+	if oldScheme != scheme {
+		newBase := scheme.base16()
+		remap = make(map[color.NRGBA]color.NRGBA, 16)
+		for i, c := range oldScheme.base16() {
+			// 先到先得：深档的 0-7 与 8-15 有多对同色（它用加粗而不是换色做「亮色」），
+			// 让普通档先落位，SGR 32 这类常见码才会搬到浅档的绿而不是亮绿。
+			if _, seen := remap[c]; !seen {
+				remap[c] = newBase[i]
+			}
+		}
+	}
+	mapColor := func(c, oldDef, newDef color.NRGBA) color.NRGBA {
+		if c == oldDef {
+			return newDef
+		}
+		if next, ok := remap[c]; ok {
+			return next
+		}
+		return c
+	}
 	replaceLine := func(line []Cell) {
 		for x := range line {
-			if line[x].Fg == oldFg {
-				line[x].Fg = fg
-			}
-			if line[x].Bg == oldBg {
-				line[x].Bg = bg
-			}
+			line[x].Fg = mapColor(line[x].Fg, oldFg, fg)
+			line[x].Bg = mapColor(line[x].Bg, oldBg, bg)
 		}
 	}
 	replace := func(lines [][]Cell) {
@@ -275,13 +302,8 @@ func (g *TerminalGrid) SetDefaultColors(fg, bg color.NRGBA) {
 	for i := range g.scrollback {
 		replaceLine(g.scrollback[i])
 	}
-	if g.fg == oldFg {
-		g.fg = fg
-	}
-	if g.bg == oldBg {
-		g.bg = bg
-	}
-	g.defaultFg, g.defaultBg = fg, bg
+	g.fg = mapColor(g.fg, oldFg, fg)
+	g.bg = mapColor(g.bg, oldBg, bg)
 }
 
 // OnRespond 由视图注入：主机查询（CPR 等）的应答出口，写入 PTY stdin。
@@ -597,9 +619,9 @@ func (g *TerminalGrid) applySGR(params []int) {
 		case v == 27:
 			g.attr &^= attrInverse
 		case v >= 30 && v <= 37:
-			g.fg = paletteColor(v - 30)
+			g.fg = g.scheme.color(v - 30)
 		case v == 38 || v == 48:
-			col, consumed := extendedColor(params[i:])
+			col, consumed := g.extendedColor(params[i:])
 			if consumed > 0 {
 				i += consumed
 				if v == 38 {
@@ -611,21 +633,21 @@ func (g *TerminalGrid) applySGR(params []int) {
 		case v == 39:
 			g.fg = g.defaultFg
 		case v >= 40 && v <= 47:
-			g.bg = paletteColor(v - 40)
+			g.bg = g.scheme.color(v - 40)
 		case v == 49:
 			g.bg = g.defaultBg
 		case v >= 90 && v <= 97:
-			g.fg = paletteColor(v - 90 + 8)
+			g.fg = g.scheme.color(v - 90 + 8)
 		case v >= 100 && v <= 107:
-			g.bg = paletteColor(v - 100 + 8)
+			g.bg = g.scheme.color(v - 100 + 8)
 		}
 	}
 }
 
 // extendedColor 解析 38;5;n / 38;2;r;g;b，返回颜色与其额外消耗的参数个数。
-func extendedColor(rest []int) (color.NRGBA, int) {
+func (g *TerminalGrid) extendedColor(rest []int) (color.NRGBA, int) {
 	if len(rest) < 2 {
-		return termDefaultFg, 0
+		return g.defaultFg, 0
 	}
 	switch rest[1] {
 	case 5:
@@ -637,17 +659,17 @@ func extendedColor(rest []int) (color.NRGBA, int) {
 			if idx > 255 {
 				idx = 255
 			}
-			return paletteColor(idx), 2
+			return g.scheme.color(idx), 2
 		}
 	case 2:
 		if len(rest) >= 5 {
 			r := clampInt(rest[2], 0, 255)
-			g := clampInt(rest[3], 0, 255)
+			green := clampInt(rest[3], 0, 255)
 			b := clampInt(rest[4], 0, 255)
-			return color.NRGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: 0xFF}, 4
+			return color.NRGBA{R: uint8(r), G: uint8(green), B: uint8(b), A: 0xFF}, 4
 		}
 	}
-	return termDefaultFg, 0
+	return g.defaultFg, 0
 }
 
 // ---------- 尺寸与视图输出 ----------
@@ -750,14 +772,14 @@ func (g *TerminalGrid) VisibleRows(offset, count int) []([]Run) {
 		} else {
 			line = g.mainLines[gi-len(g.scrollback)]
 		}
-		out = append(out, buildRuns(line))
+		out = append(out, buildRuns(line, g.scheme))
 	}
 	return out
 }
 
 // buildRuns 将一行单元格合并为同样式 run；行尾空白截断；
 // attrInverse 在此烘焙为前后景互换，简化视图绘制。
-func buildRuns(line []Cell) []Run {
+func buildRuns(line []Cell, scheme termScheme) []Run {
 	runs := make([]Run, 0, 8)
 	lastEnd := 0
 	flush := func(end int) {
@@ -766,7 +788,7 @@ func buildRuns(line []Cell) []Run {
 		if text == "" {
 			return
 		}
-		runs = append(runs, makeRun(text, seg[0], lastEnd))
+		runs = append(runs, makeRun(text, seg[0], lastEnd, scheme))
 	}
 	for x := 1; x <= len(line); x++ {
 		if x == len(line) || styleKey(line[x]) != styleKey(line[x-1]) {
@@ -787,14 +809,14 @@ func buildRuns(line []Cell) []Run {
 	return runs
 }
 
-// makeRun 生成渲染 run：反显在此交换前后景，加粗做提亮。
-func makeRun(text string, c Cell, startCol int) Run {
+// makeRun 生成渲染 run：反显在此交换前后景，加粗按配色档做提亮/压暗。
+func makeRun(text string, c Cell, startCol int, scheme termScheme) Run {
 	fg, bg := c.Fg, c.Bg
 	if c.Attr&attrInverse != 0 {
 		fg, bg = bg, fg
 	}
 	if c.Attr&attrBold != 0 {
-		fg = bolden(fg)
+		fg = scheme.bold(fg)
 	}
 	return Run{Text: text, Fg: fg, Bg: bg, Attr: c.Attr, StartCol: startCol}
 }

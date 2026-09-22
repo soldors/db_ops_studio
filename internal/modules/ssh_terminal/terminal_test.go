@@ -4,6 +4,8 @@ import (
 	"image/color"
 	"strings"
 	"testing"
+
+	"db_ops_studio/internal/ui/theme"
 )
 
 func newTestGrid(cols, rows int) (*TerminalGrid, *vtParser) {
@@ -62,21 +64,21 @@ func TestSGRColorsAndReset(t *testing.T) {
 	g, p := newTestGrid(40, 3)
 	p.Feed([]byte("\x1b[31mR\x1b[0mW\x1b[1;32mG"))
 	line := g.mainLines[0]
-	if line[0].Fg != paletteColor(1) {
+	if line[0].Fg != schemeDark.color(1) {
 		t.Fatalf("red fg = %v", line[0].Fg)
 	}
 	if line[1].Fg != termDefaultFg {
 		t.Fatalf("reset fg = %v", line[1].Fg)
 	}
-	wantGreen := paletteColor(2)
+	wantGreen := schemeDark.color(2)
 	if line[2].Fg != wantGreen || line[2].Attr&attrBold == 0 {
 		t.Fatalf("bold green cell: fg=%v attr=%x", line[2].Fg, line[2].Attr)
 	}
-	// 渲染 run 应对加粗做提亮。
+	// 渲染 run 应对加粗做提亮（深档）。
 	p.Feed([]byte("\r\n\x1b[1;32mB"))
 	run := g.VisibleRows(0, g.rows)[1][0]
-	if run.Text != "B" || run.Fg == wantGreen {
-		t.Fatalf("render run should brighten bold text: %+v", run)
+	if run.Text != "B" || relativeLuminance(run.Fg) <= relativeLuminance(wantGreen) {
+		t.Fatalf("render run should brighten bold text on dark: %+v", run)
 	}
 }
 
@@ -103,7 +105,7 @@ func TestSetDefaultColorsUpdatesExistingDefaultsAndReset(t *testing.T) {
 
 	p.Feed([]byte("\x1b[31mR\x1b[0mD"))
 	line := g.mainLines[0]
-	if line[1].Fg != paletteColor(1) {
+	if line[1].Fg != schemeDark.color(1) {
 		t.Fatalf("explicit ANSI foreground=%v, want red", line[1].Fg)
 	}
 	if line[2].Fg != fg || line[2].Bg != bg {
@@ -114,7 +116,7 @@ func TestSetDefaultColorsUpdatesExistingDefaultsAndReset(t *testing.T) {
 func TestSGR256Color(t *testing.T) {
 	g, p := newTestGrid(20, 3)
 	p.Feed([]byte("\x1b[38;5;196mX")) // 索引色
-	if got := g.mainLines[0][0].Fg; got != paletteColor(196) {
+	if got := g.mainLines[0][0].Fg; got != schemeDark.color(196) {
 		t.Fatalf("256color fg = %v", got)
 	}
 	p.Feed([]byte("\x1b[48;2;10;20;30mY")) // 真彩色背景
@@ -282,19 +284,67 @@ func TestModesExposed(t *testing.T) {
 	}
 }
 
-func TestPaletteBounds(t *testing.T) {
-	for i := -5; i <= 300; i++ {
-		c := paletteColor(i)
-		if c.A != 0xFF {
-			t.Fatalf("paletteColor(%d) alpha != opaque", i)
+// TestLightTerminalUsesLightAnsiScheme 覆盖用户报的那半边：把 SSH 终端背景设成浅色
+// （或深色 UI + 浅色终端）之后，SGR 30-37/90-97 必须落到浅档色板上，
+// 而不是继续用给工业黑调出来的那套粉彩。
+func TestLightTerminalUsesLightAnsiScheme(t *testing.T) {
+	g, p := newTestGrid(40, 3)
+	lpal := lightTerminalColors()
+	g.SetDefaultColors(lpal[0], lpal[1])
+	if g.scheme != schemeLight {
+		t.Fatalf("浅底终端的配色档=%v，期望 schemeLight", g.scheme)
+	}
+	p.Feed([]byte("\x1b[31mR\x1b[32mG\x1b[94mB\x1b[0mD"))
+	line := g.mainLines[0]
+	for _, tc := range []struct {
+		x    int
+		slot int
+		rune rune
+	}{
+		{0, 1, 'R'}, {1, 2, 'G'}, {2, 12, 'B'},
+	} {
+		if want := schemeLight.color(tc.slot); line[tc.x].Fg != want {
+			t.Fatalf("%v 的 ANSI %d 号=%v，期望浅档 %v", tc.rune, tc.slot, line[tc.x].Fg, want)
 		}
 	}
-	// 16 应是色立方起点 (0x00,0x00,0x00)；231 是 (0xFF,0xFF,0xFF)；
-	// 232 灰阶起点 8；255 灰阶终点 238。
-	if paletteColor(16) != (color.NRGBA{A: 0xFF}) {
-		t.Fatalf("cube start = %v", paletteColor(16))
+	if line[3].Fg != lpal[0] {
+		t.Fatalf("SGR 0 应回到浅档默认前景，得到 %v", line[3].Fg)
 	}
-	if got := paletteColor(255); got.R != 238 || got.G != 238 || got.B != 238 {
-		t.Fatalf("gray end = %v", got)
+	// 加粗在浅底上要往深处走，否则「绿色加粗」比不粗还淡。
+	p.Feed([]byte("\r\n\x1b[1;32mB"))
+	run := g.VisibleRows(0, g.rows)[1][0]
+	if relativeLuminance(run.Fg) >= relativeLuminance(schemeLight.color(2)) {
+		t.Fatalf("浅档加粗未压暗：%+v", run)
 	}
+}
+
+// TestSetDefaultColorsRemapsAnsiBaseCells 覆盖会话中途换主题：已经把深档颜色
+// 写进网格的输出，要随档位搬到浅档同槽位，否则切完还是那片看不见的粉彩。
+// 负对照：256 色/真彩色是公式与字面值，不参与换档。
+func TestSetDefaultColorsRemapsAnsiBaseCells(t *testing.T) {
+	g, p := newTestGrid(40, 3)
+	p.Feed([]byte("\x1b[32mG\x1b[38;5;196mX\x1b[0mD"))
+	before := g.mainLines[0]
+	if before[0].Fg != schemeDark.color(2) {
+		t.Fatalf("前置条件破了：起始应为深档绿，得到 %v", before[0].Fg)
+	}
+
+	lpal := lightTerminalColors()
+	g.SetDefaultColors(lpal[0], lpal[1])
+	line := g.mainLines[0]
+	if line[0].Fg != schemeLight.color(2) {
+		t.Fatalf("换档后绿字=%v，期望浅档 %v", line[0].Fg, schemeLight.color(2))
+	}
+	if line[1].Fg != schemeDark.color(196) {
+		t.Fatalf("256 色不该随换档变动：%v", line[1].Fg)
+	}
+	if line[2].Fg != lpal[0] || line[2].Bg != lpal[1] {
+		t.Fatalf("默认色应换到浅档终端色，得到 (%v,%v)", line[2].Fg, line[2].Bg)
+	}
+}
+
+// lightTerminalColors 返回浅色终端表面的默认前后景（与 View 取的是同一对 token）。
+func lightTerminalColors() [2]color.NRGBA {
+	p := theme.LightPalette()
+	return [2]color.NRGBA{p.OnSurface, p.TerminalSurface}
 }
