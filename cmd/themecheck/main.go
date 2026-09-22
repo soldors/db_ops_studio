@@ -267,9 +267,9 @@ func hasPrimaryInk(img *image.RGBA, x0, x1, y0, y1 int) bool {
 	return false
 }
 
-// renderSortGrid 单独渲染一张排序 + 分页的结果表：4 行、每页 2 行、按序号列升序。
-// 布局不带内缩，表头与分页条的坐标可直接由 token 推出。被排序的列特意选最窄的
-// 40dp 序号列：箭头要在标题已经排满的情况下仍然画得出来。
+// renderSortGrid 单独渲染一张排序表：4 行、按序号列升序。布局不带内缩，
+// 表头坐标可直接由 token 推出。被排序的列特意选最窄的 40dp 序号列：
+// 箭头要在标题已经排满的情况下仍然画得出来。
 func renderSortGrid(w *headless.Window, th *theme.Theme, sorted bool) *image.RGBA {
 	cols := []components.Column{
 		{Title: "#", Width: unit.Dp(40), Mono: true, Sortable: true},
@@ -283,7 +283,6 @@ func renderSortGrid(w *headless.Window, th *theme.Theme, sorted bool) *image.RGB
 		{Cells: []string{"4", "sessions", "7"}},
 	}
 	grid := components.NewDataGrid(cols, rows)
-	grid.PageSize = 2
 	if sorted {
 		grid.SetSort(0, true)
 	}
@@ -420,30 +419,10 @@ func main() {
 	}
 	save(outDir, "grid-autofit.png", auto)
 
-	// ---- 列排序标记与分页条 ----
-	// 排序与分页都是新画的带：表头排序列改主色、底部分页条 28dp 且页码右对齐。
-	// 分页条是视口级导航，纵向 Flex 里排在 Flexed 列表之后，因此落在窗口底边。
+	// ---- 列排序标记 ----
+	// 排序列表头改主色并带箭头；未排序时整条表头都不该出现主色笔画。
 	sortedShot := renderSortGrid(w, th, true)
 	plainShot := renderSortGrid(w, th, false)
-	pagerTop := screenH - int(theme.HeaderRowHeight)
-	check(sortedShot, "pager-line", 600, pagerTop, hx(gp.OutlineVariant))
-	check(sortedShot, "pager-bg", 600, pagerTop+13, hx(gp.SurfaceContainerLow))
-	pagerMid := pagerTop + int(theme.HeaderRowHeight)/2
-	// 10sp 的页码文本很细，单条扫描线可能正好落在笔画间隙里，按整带取最右笔画。
-	ink := -1
-	for y := pagerTop + 4; y < pagerTop+int(theme.HeaderRowHeight)-4; y++ {
-		if x := rightmostBright(sortedShot, y, screenW-1); x > ink {
-			ink = x
-		}
-	}
-	gap := screenW - 1 - ink
-	status := "PASS"
-	if ink < 0 || gap > 12 {
-		status = "FAIL"
-		failures++
-	}
-	fmt.Printf("[%s] %-10s (%4d,%3d) 距右边界 %4dpx want<=12\n", status, "pager-sum", ink, pagerMid, gap)
-	// 排序列的表头改主色；未排序时整条表头都不该出现主色笔画。
 	sortInk := hasPrimaryInk(sortedShot, 0, screenW, 0, int(theme.HeaderRowHeight))
 	plainInk := hasPrimaryInk(plainShot, 0, screenW, 0, int(theme.HeaderRowHeight))
 	if !sortInk || plainInk {

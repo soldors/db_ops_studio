@@ -64,17 +64,15 @@ type Row struct {
 }
 
 // DataGrid 基于 gio.List 实现仅渲染可见行的高密度只读表格。
-// 支持列排序（Column.Sortable）与分页（PageSize > 0）；两者都只改变视图顺序，
-// 不打乱调用方传入的 Rows，点击与复制回调拿到的都是 Rows 的原始下标。
+// 支持列排序（Column.Sortable）；排序只改变视图顺序，不打乱调用方传入的 Rows，
+// 点击与复制回调拿到的都是 Rows 的原始下标。
 type DataGrid struct {
 	Columns []Column
 	Rows    []Row
-	// OnRowClick 设置后，表格行变为可点击行。回调参数是 Rows 下标（不是页内行号）。
+	// OnRowClick 设置后，表格行变为可点击行。回调参数是 Rows 下标。
 	OnRowClick func(index int)
 	// OnCellCopy 在用户选中单元格并按 Ctrl+C 后回调。
 	OnCellCopy func(value string)
-	// PageSize > 0 时按页渲染，并在表格底部显示分页条；0 表示连续滚动。
-	PageSize int
 
 	list             widget.List
 	hScroll          widget.Scrollbar
@@ -108,11 +106,6 @@ type DataGrid struct {
 	order []int
 	// sortSig 是上次重建置换时的输入指纹，用于跳过重复排序。
 	sortSig uint64
-	// page 是当前页（0 基），pagePrev/pageNext 是分页条按钮。
-	page       int
-	pagePrev   Chip
-	pageNext   Chip
-	pagerReady bool
 }
 
 // centeredCell keeps the full grid-cell bounds while laying out its content
@@ -159,7 +152,7 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	g.refreshAutoWidths(gtx, th)
 	// 置换必须先于任何按下标取行的代码重建：点击处理、行布局与选中态共用它。
 	g.refreshOrder()
-	views := g.viewCount()
+	views := len(g.Rows)
 	g.syncRowPosition()
 
 	// 点击处理必须先于行布局，保证同帧内选中态一致。
@@ -170,7 +163,7 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				continue
 			}
 			// 视图行号 → Rows 下标：调用方用回调参数索引自己那份切片，
-			// 排序与翻页都只能改变呈现顺序，不能改变它拿到的下标。
+			// 排序只能改变呈现顺序，不能改变它拿到的下标。
 			data := g.dataIndex(i)
 			if data < 0 {
 				continue
@@ -266,10 +259,6 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			dims := hScrollStyle.Layout(gtx, gio.Horizontal, start, end)
 			hDistance = g.hScroll.ScrollDistance()
 			return dims
-		}),
-		// 分页条不随行横向滚动：它是视口级的导航，不是数据。
-		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-			return g.layoutPager(gtx, th)
 		}),
 	)
 	if hDistance != 0 {
@@ -467,9 +456,8 @@ func (g *DataGrid) resolvedWidth(index int) unit.Dp {
 // changes size. Gio's list keeps its Position between frames; after an empty
 // result it can retain a negative Offset, which puts newly returned rows
 // outside the viewport even though Rows is non-empty.
-// 计数用当前页的行数：翻页会让可见行数变化，但视口修补贴的正是这份行数。
 func (g *DataGrid) syncRowPosition() {
-	rowCount := g.viewCount()
+	rowCount := len(g.Rows)
 	if rowCount == 0 {
 		g.list.ScrollToEnd = false
 		g.scrollEndPending = false
@@ -695,8 +683,8 @@ func (g *DataGrid) columnPixelWidths(gtx gio.Context) []int {
 	return widths
 }
 
-// layoutRow 的 index 是「当前页内的视图行号」；行内容、选中态与回调都用它换算出的
-// Rows 下标，手势槽位则保持按视图行号分配，翻页时才不会为整表建输入区。
+// layoutRow 的 index 是「视图行号」；行内容、选中态与回调都用它换算出的 Rows 下标，
+// 手势槽位则保持按视图行号分配。
 func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, view int) gio.Dimensions {
 	index := g.dataIndex(view)
 	if index < 0 {
@@ -708,7 +696,7 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, view int) gio.Dim
 
 	rowWidget := func(gtx gio.Context) gio.Dimensions {
 		if g.OnRowClick == nil {
-			g.ensureCellGestures(g.viewCount(), len(g.Columns))
+			g.ensureCellGestures(len(g.Rows), len(g.Columns))
 		}
 		divider := theme.ColorOutlineVariant
 		divider.A = 0x80 // 原型 divide-darkops-border/50：行分隔线只用五成强度
@@ -772,7 +760,7 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, view int) gio.Dim
 	if g.OnRowClick == nil {
 		return rowWidget(gtx)
 	}
-	g.ensureRowClicks(g.viewCount())
+	g.ensureRowClicks(len(g.Rows))
 	return g.rowClicks[view].Layout(gtx, rowWidget)
 }
 

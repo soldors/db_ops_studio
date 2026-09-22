@@ -126,9 +126,9 @@ func TestNewViewUsesPersistedRowLimit(t *testing.T) {
 	}
 }
 
-// TestApplyResultResetsSortAndPage 锁住换结果时的视图状态：排序与页号都属于
-// 上一份结果，留下来会把新表按语义无关的列悄悄排好，甚至停在一个空页上。
-func TestApplyResultResetsSortAndPage(t *testing.T) {
+// TestApplyResultResetsSort 锁住换结果时的视图状态：排序属于上一份结果，
+// 留下来会把新表按语义无关的列悄悄排好，列数变少时甚至指向越界的列。
+func TestApplyResultResetsSort(t *testing.T) {
 	v := newTestView()
 	page := v.currentPage()
 	result := func(values ...string) ResultSet {
@@ -145,19 +145,19 @@ func TestApplyResultResetsSortAndPage(t *testing.T) {
 		}
 		return result(values...)
 	}
-	v.applyResult(page, many(resultPageSize*3))
-	if got := page.Grid.PageSize; got != resultPageSize {
-		t.Fatalf("result grid PageSize = %d, want %d", got, resultPageSize)
+	v.applyResult(page, many(30))
+	// 结果集整份呈现，不再切页：30 行就在网格里，滚动由 gio.List 负责。
+	if got := len(page.Grid.Rows); got != 30 {
+		t.Fatalf("result grid rows = %d, want all 30 loaded rows", got)
 	}
 	page.Grid.SetSort(1, false)
-	page.Grid.SetPage(2)
+	if got := page.Grid.SortColumn(); got != 1 {
+		t.Fatalf("sorting not applied before the swap, got column %d", got)
+	}
 
 	v.applyResult(page, result("9", "8"))
 	if got := page.Grid.SortColumn(); got != -1 {
 		t.Fatalf("new result kept sorting on column %d, want cleared", got)
-	}
-	if got := page.Grid.Page(); got != 0 {
-		t.Fatalf("new result stayed on page %d, want 0", got)
 	}
 }
 

@@ -45,7 +45,7 @@
 - 副本里这 5 个改动**不是** Phase 6 产生的，是从基线脏工作区一起复制过来的：`third_party/gioui/app/internal/windows/windows.go`、`third_party/gioui/app/os_windows.go`、`cmd/studio/window_transitions_windows_test.go`、`third_party/gioui/app/window_mode_windows.go`、`third_party/gioui/app/window_mode_windows_test.go`（窗口生命周期/原生最大化那批），另有从基线继承、现已在副本提交的两份高保真原型 `doc/fluent2.html`、`doc/vscode.html`（基线侧已改为 `.gitignore` 忽略，视觉稿不进发布线）。区分归属时以本节列表为准，勿把它们当作换肤改动回并。
 - 基线侧自 09-21 起已回补四个交互缺陷，并在 09-22 修掉了 `cmd/themecheck` 长期误报的亮色 FAIL；这些提交都在基线的独立分支 `fix/ui-interaction-backport` 上且**未推送**，`main` 仍等于 `origin/main`，即与已发布产物一致。归属与根因见基线文档第十一节 09-21 / 09-22 各行。
 
-**回并（promote）流程**：副本验收（Win7 SP1 x86/x64 真机 + D3D11 帧率 + `cmd/themecheck` 40 项像素 + `go test ./internal/...`）通过后，把 `internal/ui/**`（含新增 `theme/size.go`、`components/heat_cell.go`、`components/datagrid_sort.go`）、`internal/modules/**/view.go`、`internal/modules/settings/global_settings.go`、`internal/config/appsettings.go`、`internal/version/version.go` 同步回基线（等价于只挑 Phase 6 那批文件做 `git diff` 补丁），**落在基线的新分支上而不是 `main`**（`fix/ui-interaction-backport` 那样的专用分支，与 09-21/09-22 那批回补同处），在基线内重新构建并替换 `bin/`，同时把基线文档的第九节产物表更新；真机验收与发布决策通过后才由该分支合入 `main` 并推送。验收不通过则副本继续迭代，基线产物与代码不动。窗口标题末尾的构建标记（`20260903a` / `20260903a-ui`）用于区分两者。
+**回并（promote）流程**：副本验收（Win7 SP1 x86/x64 真机 + D3D11 帧率 + `cmd/themecheck` 37 项像素 + `go test ./internal/...`）通过后，把 `internal/ui/**`（含新增 `theme/size.go`、`components/heat_cell.go`、`components/datagrid_sort.go`）、`internal/modules/**/view.go`、`internal/modules/settings/global_settings.go`、`internal/config/appsettings.go`、`internal/version/version.go` 同步回基线（等价于只挑 Phase 6 那批文件做 `git diff` 补丁），**落在基线的新分支上而不是 `main`**（`fix/ui-interaction-backport` 那样的专用分支，与 09-21/09-22 那批回补同处），在基线内重新构建并替换 `bin/`，同时把基线文档的第九节产物表更新；真机验收与发布决策通过后才由该分支合入 `main` 并推送。验收不通过则副本继续迭代，基线产物与代码不动。窗口标题末尾的构建标记（`20260903a` / `20260903a-ui`）用于区分两者。
 
 ---
 
@@ -283,7 +283,7 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
   拖动表头边界后该列写入 `Width` 转为固定宽度，不再随后续结果重排。
   SQL 查询结果集走自适应模式；两张跟踪表的列仍按原型固定宽度——流式刷新逐帧改列宽会让视线丢失，与热力条
   「固定量程」是同一条理由。
-- 列排序与分页在 `components/datagrid_sort.go`。`Column.Sortable` 为真的表头可点击，同列三态循环
+- 列排序在 `components/datagrid_sort.go`。`Column.Sortable` 为真的表头可点击，同列三态循环
   「升序 → 降序 → 取消」，换列从升序开始；排序列的标题与箭头改 `ColorPrimary`，其余表头保持 `ColorOutline`，
   标题排满时箭头由 `Flex{Flexed(1, 标题), Rigid(箭头)}` 保住，被截断的是标题而不是箭头。
   **排序不改写 `Rows`**：网格内部只维护一份「视图行号 → `Rows` 下标」的置换，`OnRowClick`、选中行、
@@ -292,11 +292,11 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
   `312 ms`、`99.9%`），但含 `:` 或单位里还有数字的串（`15:04:05`、`2026-09-21`、`1.2.3`）判为文本；
   数字与文本混排时数字在前。重排由 `sort.SliceStable` + 内容指纹（行数 + 排序列首尾单元格）驱动，
   跟踪表每帧追加行的代价是几次字符串拼接，不是整表比较。
-  分页由 `PageSize > 0` 开启（SQL 结果集取 `resultPageSize = 200`），未跨页时不占高度；
-  底部 28dp 分页条左侧「上一页/下一页」`Chip`、右侧 `第 2/3 页 · 第 11–20 行 · 共 25 行`，
-  行号变少导致页号越界时由 `pageOffset` 自动回落，无需调用方照看。
-  **换结果必须 `SetSort(-1, true)` + `SetPage(0)`**：新表沿用一个语义无关的旧排序列、或停在旧页号，
-  都会让用户以为数据错了；列数还可能变少，越界的排序列尤其不能留。
+  **换结果必须 `SetSort(-1, true)`**：新表沿用一个语义无关的旧排序列，用户会以为数据错了；
+  列数还可能变少，越界的排序列尤其不能留。
+- 结果集**没有分页条**（2026-09-22 决定，见 3.20）：一次查询给出多少行就滚多少行，
+  行数由设置中心的「默认行数上限」控制。曾实现过的 `PageSize`/上一页下一页/`第 n/m 页` 摘要已整体删除，
+  不要靠把 `PageSize` 留成 0 来「关掉」它——组件里不留没人走的分支。
 
 ### 3.8 皮肤代次与迁移
 
@@ -371,7 +371,7 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
 | SelectBox | `components/select_box.go` | 图标 + 名称 + 下拉箭头，覆盖层菜单点击外部关闭，键盘导航见 3.10.1 |
 | Chip | `components/chip.go` | 过滤条件 / Tab / 快捷命令 |
 | Badge | `components/badge.go` | Success / Warning / Error / Info 徽章 |
-| DataGrid | `components/datagrid.go`、`datagrid_sort.go` | 虚拟滚动表格，固定/弹性/自适应列宽、行点击、横向滚动、表头拖动列宽、表头点击排序、分页、单元格/整行复制 |
+| DataGrid | `components/datagrid.go`、`datagrid_sort.go` | 虚拟滚动表格，固定/弹性/自适应列宽、行点击、横向滚动、表头拖动列宽、表头点击排序、单元格/整行复制 |
 | TextField / SingleLineEditor | `components/textfield.go`、`single_line_editor.go` | 单行输入，可选前缀图标 |
 | IconButton | `components/icon_button.go` | 紧凑图标按钮、悬停背景与帧末 Tooltip |
 | IconText | `components/icon_text.go` | 基于文字 baseline 的图标+文本对齐 |
@@ -735,8 +735,9 @@ for rows.Next() {
 
 **没有做翻页式懒取**（「默认只查 1000 行，按上下页续取」）。两条机制都不划算：保留 `*sql.Rows` 与连接
 要在半读的 SELECT 上长期持共享锁（SQL Server），还得管页签切换/刷新/关闭的生命周期；改写 SQL 加
-`OFFSET/FETCH` 需要稳定 `ORDER BY`，且 DML、`WITH`、多语句批包都套不进去。而 `PageCount()` 由
-`len(g.Rows)` 推总页数、分页器印「起止行 / 总行数」（`datagrid_sort.go`），只读一页就会让这两处说谎。
+`OFFSET/FETCH` 需要稳定 `ORDER BY`，且 DML、`WITH`、多语句批包都套不进去。而当时网格里的分页条
+（`PageCount()` 由 `len(g.Rows)` 推总页数、印「起止行 / 总行数」）翻的其实只是已读回的那 1000 行，
+长得像服务端翻页、做的是本地滚动——这处错位已于同日整体删除，见 3.20。
 当前实现是「上限 + 显式截断标记」，不假装屏幕上那是全量。
 
 **闸门 8 条**：`TestReadSQLResultStopsReadingAtRowLimit`（五档表驱动：不限 / 上限小于行数 / 上限等于行数 /
@@ -748,6 +749,46 @@ for rows.Next() {
 `TestRowLimitOptionMapping`。gofmt、全量 test、vet(amd64+386)、`themecheck`、`bash build.sh` 全绿。
 **削峰还剩两刀未授权**：`applyResult` 那份双写（3.17 实测 78MB）与流式导出（XLSX 用 `excelize.NewStreamWriter`、
 XLS 由 `strings.Builder` 改为直接写文件）。
+
+### 3.20 分页条整体撤掉：翻页要么重查数据库、要么骗人，两者都不要
+
+用户拿一张「网络结果 (第 1 页 · 1000 行) ＋ `« < [1] > 第 1-1000 行 · 每页 1000 行`」的截图要求：
+**「点下一页再查 1000 行，而不是现在这种查出 1000 行，然后上一页下一页的翻看。」**
+这句话点出了 3.19 落地后真实存在的错位——网格里的分页条翻的是**已经读回的那 1000 行**，
+它长得像服务端翻页，做的却是本地滚动，容易被当成「下一页还有」而其实数据库里根本没取。
+
+服务端翻页的先决条件在 3.19 末尾已经列过：每页一次真实查询，而 `OFFSET/FETCH` 没有稳定 `ORDER BY`
+就会在两页之间重复行或漏行。就此问过用户「用户 SQL 里没写 ORDER BY 时怎么办」，答复是
+**「那就去掉上一页下一页的功能，就只使用系统设置中的行数限制」**。于是分页这条能力整体删除，
+而不是留着一个会误导人的翻页器。
+
+**删掉的东西**（不留「把 `PageSize` 设成 0 就关掉」这种没人走也没人测的分支）：
+
+| 位置 | 删除内容 |
+|---|---|
+| `components/datagrid.go` | `PageSize` 字段、`page`/`pagePrev`/`pageNext`/`pagerReady` 状态、纵向 Flex 末尾那条分页带 |
+| `components/datagrid_sort.go` | `SetPage`/`Page`/`PageCount`/`pageOffset`/`viewCount`/`layoutPager`/`pagerSummary`/`ensurePager` |
+| `sql_query/view.go` | `resultPageSize = 200`、`newPage` 里的接线、`applyResult` 的 `SetPage(0)` |
+| 闸门 | 4 条分页单测 + `pager-line`/`pager-bg`/`pager-sum` 三条像素断言（`themecheck` 40→37 项） |
+
+`viewCount()` 的五个调用点直接换成 `len(g.Rows)`；`dataIndex(view)` 不再叠加页偏移，只剩排序置换。
+
+**排序照旧保留**，它与分页是两件事：置换不改写 `Rows`、行点击回报原始下标、换结果时 `SetSort(-1, true)`
+的契约一字未动，`datagrid_sort_test.go` 剩 8 条，其中 `TestDataGridSortedViewMapsToData` 与
+`TestDataGridRowClickReportsDataIndex` 由原来「排序 + 第 2 页」的组合改成纯排序断言（降序 25 行的首行
+必须落回原下标 24，行点击回报 24/23 且选中态落在原行）。SQL 查询侧 `TestApplyResultResetsSortAndPage`
+改名 `TestApplyResultResetsSort`，并补一条断言：30 行结果全部进网格，不再切页。
+
+**现在的行为**：一次执行读回多少行就滚多少行（`gio.List` 只渲染视口内的行），行数由 3.19 的上限控制——
+默认 1000 行约 3.3MB。要看更多就调高上限或选「不限」，界面上不再有「下一页」这个暗示。
+
+**代价说清楚**：「不限」档下两万六千行是一条到底的长列表，只能靠滚轮与滚动条定位，没有跳页。
+这是选择的代价，不是缺陷。以后若要恢复翻页，先决条件不变：**稳定 `ORDER BY` ＋ 每页一次真实查询 ＋
+重做分页器**（总页数不能再由 `len(g.Rows)` 推，见 3.19）。
+
+**与原型的关系**：`doc/db_ops_studio_complete_suite.html` 里搜不到任何分页条、每页行数或跳页控件，
+所以撤掉之后结果区反而更贴 1:1；§10.2 原先那条「分页只做上一页/下一页，没给跳页输入框和每页行数选择器——
+原型里没有这两处控件」的欠账描述随之作废。
 
 ---
 
@@ -821,9 +862,9 @@ db_ops_studio_ui/
 | Phase 6 | Dark Ops / Slate Pro 双主题 token 落地（色板 + 密度 + 字号） | ✅ 完成，泛紫/MD3 底色清零 |
 | Phase 6 | 布局原语 `Band`/`VCenterLeft`/`FillRect` + DataGrid 行内热力条 | ✅ 完成 |
 | Phase 6 | 原型 9 个分区中的 8 个 1:1 换肤（MSSQL/Oracle 跟踪、查询、API、SSH、格式化、凭据设置、全局设置），首页沿用同一视觉语言 | ✅ 已完成，业务逻辑零改动 |
-| Phase 6 | `cmd/themecheck` 40 项像素断言 + 14 张截图 | ✅ 全部 PASS |
+| Phase 6 | `cmd/themecheck` 37 项像素断言 + 14 张截图 | ✅ 全部 PASS |
 | Phase 6 | SQL 结果集列宽自适应（测量 + 上下限 + 省略号 + 拖动钉死） | ✅ 已完成，业务逻辑零改动 |
-| Phase 6 | DataGrid 列排序（三态、置换表不改 `Rows`）+ 结果集分页（200 行/页） | ✅ 已完成，业务逻辑零改动 |
+| Phase 6 | DataGrid 列排序（三态、置换表不改 `Rows`） | ✅ 已完成，业务逻辑零改动。同批实现过的结果集分页条已于同日按决定撤掉（见 3.20） |
 | Phase 6 | MSSQL 跟踪筛选行窄窗口折行（`NaturalWidths` + `PackRows`，见 3.14） | ✅ 已完成，业务逻辑零改动 |
 | Phase 6 | 动作控件点击后键盘焦点归还原持有者（focus home，见 3.13） | ✅ 已完成，业务逻辑零改动 |
 | Phase 6 | 自适应列宽内容指纹改逐字节混合（补等长替换漏测，见 3.7） | ✅ 已完成 |
@@ -1122,9 +1163,9 @@ API 调试器当前定位为 DB & Ops Studio 内置的轻量 REST 调试器，�
 
 **像素级回归**：`cmd/themecheck` 用离屏窗口渲染全部模块，输出 `%TEMP%\module-<name>.png` 共 8 张模块截图，
 另有 `themecheck-dark/light`、`grid-heat`、`grid-autofit`、`grid-sort`、`dropdown-hover` 六张整窗/局部图供人工
-比对，并对 40 个采样点做断言（深/浅双主题的窗口底、一级/二级容器、品牌色、
-边框细线、状态色、终端与编辑器表面、自适应列宽的分隔线右端落点、排序列表头的主色笔画、分页条的顶边细线
-与右对齐页码，以及对象浏览器标题行动作按钮与面板右边界的
+比对，并对 37 个采样点做断言（深/浅双主题的窗口底、一级/二级容器、品牌色、
+边框细线、状态色、终端与编辑器表面、自适应列宽的分隔线右端落点、排序列表头的主色笔画，
+以及对象浏览器标题行动作按钮与面板右边界的
 间距——`gio.Flex` 占位回报 0 宽会让按钮静默左移，见 3.9）。深/浅两板各 5 项断言取自**带合成指针输入**的
 下拉渲染（静止/悬停/选中三档 + 换行后上一行退档），见 3.12。半透明叠加层按 3.9 的说明只断言
 "与背景可区分"。命令：
@@ -1199,12 +1240,12 @@ go run ./cmd/themecheck                      # UI 像素回归闸门，见 6.7
 ```
 
 当前结果（2026-09-22，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发
-+ DataGrid 列排序与分页 + SelectBox 下拉键盘导航 + 列表行三态统一 + 查询默认行数上限）：
++ DataGrid 列排序 + SelectBox 下拉键盘导航 + 列表行三态统一 + 查询默认行数上限 + 撤掉结果集分页条）：
 `go1.20` 下 `gofmt -l` 无输出；
 `go test ./internal/... -count=1`
 全部 `ok`（config / api_client / home / mssql_profiler / oracle_profiler / settings / sql_query /
 ssh_terminal / textformat / components / layout / theme）；amd64 与 386 的 `go vet` 零告警；
-`cmd/themecheck` 40 项像素断言全 PASS、0 FAIL，输出 14 张截图。窗口切换的原生几何回归
+`cmd/themecheck` 37 项像素断言全 PASS、0 FAIL，输出 14 张截图。窗口切换的原生几何回归
 （`go test gioui.org/app`、`TestNativeWindowTransitions`）仍按第 6.1 节说明单独执行。
 `internal/ui/layout/shell_nav_test.go` 用真实 `input.Router` 注入指针事件，回归「点击导航必切换模块」
 与「任一模块激活时 8 个导航项均可命中」，是交互层缺陷（命中区遮挡）的唯一自动闸门。
@@ -1241,10 +1282,12 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 `config/appsettings_test.go` 的 `TestQueryRowLimitDistinguishesUnlimitedFromUnset`（「不限」与「没设置过」
 必须是两个取值，保存重载不丢）、`settings/query_row_limit_test.go` 四条（下发+持久化、外部改动回灌档位、
 新页可完整布局、档位映射往返），见 3.19。
-排序与分页的闸门在 `datagrid_sort_test.go`（11 条）：置换表不得改写 `Rows`、三态循环、流式追加重排、
-分页切片与越界钳制、排序 + 分页下的视图→数据映射、单页不画分页条；另有三条走真实 `input.Router` 的
-交互断言——「拖动列宽不得顺手翻排序」（含 4 个列边界坐标）、「降序 + 第 2 页时行点击仍回报原始下标」、
-「分页条 `Chip` 可点」，以及 `cmd/themecheck` 的 `pager-line`/`pager-bg`/`pager-sum`/`sort-ink` 四条像素断言。
+排序的闸门在 `datagrid_sort_test.go`（8 条）：置换表不得改写 `Rows`、三态循环、流式追加重排、
+排序后的视图→数据映射（含越界行号返回 -1）、比较规则表驱动（千分位/单位/日期串/数字与文本混排）；
+另有两条走真实 `input.Router` 的交互断言——「拖动列宽不得顺手翻排序」（含 4 个列边界坐标）、
+「降序下行点击仍回报原始下标且选中态落在原行」，以及 `cmd/themecheck` 的 `sort-ink` 像素断言。
+分页条已于 2026-09-22 整体删除，对应的 4 条分页闸门与 `pager-line`/`pager-bg`/`pager-sum` 三条像素断言
+一并撤掉（见 3.20），`themecheck` 由 40 项降到 37 项。
 列表行三态的闸门分两层：`select_box_popup_test.go` 的 `TestOptionVisualRowsDistinguishable` 与
 `TestOptionVisualSelectedIsThemePrimary` 纯函数断言（三档两两 ≥16 通道、选中档必须取自主色且不得等于
 `SecondaryContainer`），`cmd/themecheck` 的 `dropdownLadderShots` 则合成真实指针事件，把展开后的下拉渲染成像素，
@@ -1261,8 +1304,8 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 31,240,192 字节 | `546DAADC42BE90DFAC4F507DB3BE71A8605ED83C3D412B39A79DBE632CC12188` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,684,096 字节 | `4B1AB070B0D4A92B242FE39B360563E539076ECB505CC1833CF2CDACA9AD880D` |
+| `bin/DbOpsStudio.exe` | x64 | 31,229,952 字节 | `C0FE4B33AC8D04BB2F007FC5B6BD37A21CEC0196E3B6052005CB23F54C433AEB` |
+| `bin/DbOpsStudio-x86.exe` | x86 | 23,674,880 字节 | `4243B1FEC8632856F9813BC6D3343D358B24C18EA775CD0393ECEF65D16151BA` |
 
 > 窗口标题末尾带构建标记（副本为 `20260903a-ui`，冻结基线为 `20260903a`），用于确认运行的是哪一份产物。
 > 哈希只用于辨认「同一次构建」：PE 头里有链接时间戳，源码不变重新构建哈希也会变，因此比对哈希前要先看字节数是否一致。
@@ -1299,10 +1342,11 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
   **登记范围只含文本控件**：DataGrid 的 `gridTag`（只接 Ctrl+C 复制）与下拉框键盘展开时的 `focusTag` 不登记，
   因为 F5/Ctrl+Space 这类快捷键是按编辑器焦点过滤的，还给网格就等于让它们失效；代价是「点行 → 点导出」之后
   Ctrl+C 要再点一次网格，这与归还前（焦点清空、同样失效）相比没有变差。
-- DataGrid 已支持垂直虚拟列表、横向滚动、固定/弹性/自适应三种列宽、表头拖动列宽、表头点击排序、分页、
-  单元格/整行复制；SQL 查询结果集走自适应列宽并按 200 行分页，两张跟踪表与设置中心资产表已开放排序列（见 3.7）。
-  列筛选尚未实现。分页只做「上一页/下一页 + 页码摘要」，没给跳页输入框和每页行数选择器——原型里没有这两处控件，
-  按约定不在换肤阶段造。
+- DataGrid 已支持垂直虚拟列表、横向滚动、固定/弹性/自适应三种列宽、表头拖动列宽、表头点击排序、
+  单元格/整行复制；SQL 查询结果集走自适应列宽并整份呈现（行数由设置中心的「默认行数上限」控制，见 3.19/3.20），
+  两张跟踪表与设置中心资产表已开放排序列（见 3.7）。列筛选尚未实现。
+  分页曾按「上一页/下一页 + 页码摘要」实现过，2026-09-22 经决定整体删除（原型里没有分页条，也没有跳页
+  输入框和每页行数选择器，按约定不在换肤阶段造，见 3.20）。
 - SQL 编辑器已支持真彩语法高亮、补全、SQL/JSON 格式化和上下/左右滚动条；后续可继续优化大文本渲染和异步元数据刷新。
 - 内置 JetBrains Mono / Segoe UI / CJK 字体资源尚未嵌入，当前依赖 Gio 系统字体扫描。
 - SSH 终端：选区列宽按 rune 数近似（CJK 双宽字符选区边界有偏差）；终端暂无 256 色以外的真彩降级策略；SFTP 目录选择器仍需在 Windows 7 SP1 裸机验证显示层级与取消行为。
@@ -1392,6 +1436,11 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
   肉眼看是否真的取回全部行（并留意内存，这一档就是 3.18 那 502MB 峰值的来源）；从「不限」改回默认档后重开程序，
   偏好是否仍是 1000 而不是被「不限」带跑。基线安装升级上来的 `app_settings.json` 没有 `query_row_limit` 字段，
   首帧应读成 1000 而不是 0。
+- 结果集分页条已撤掉（2026-09-22 新增，见 3.20）：结果区底部**不应再出现**「上一页/下一页 + 第 n/m 页」那条
+  28dp 带，撤掉后腾出的高度是否被列表自然吃掉（没有留白、也没有把表头挤掉一行）；1000 行的结果一路滚到底
+  顺不顺手、拖动纵向滚动条能否定位到中间某行——**这是撤掉翻页换来的唯一实际代价，若判为不可接受，
+  恢复翻页的前提是「稳定 ORDER BY ＋每页一次真实查询」，不是把这条带画回来**。排序仍要顺手验一遍：
+  点表头三态循环、降序后点某行仍选中原来那一行、拖动列宽不顺手翻排序。
 - 动作控件的焦点归还（2026-09-22 新增，见 3.13）：在 SQL 编辑器里点一下光标定位，再点工具栏的执行/停止/导出，
   随后直接按 F5 与 Ctrl+Space，看是否**无需再点一次编辑器**就生效；SSH 终端里点过工具栏按钮后按键是否仍进终端；
   反向也要看一眼——点过结果集某行再点导出，之后 Ctrl+C 复制单元格需不需要重新点网格（当前设计需要，与修复前等价）。
@@ -1532,6 +1581,7 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 | 09-22 | **【副本】** 第二轮取证：3.17 的堆画像把「对不上的 160MB」结清，**答案不是数据库驱动，是字体回退**（机制、探针数字与取舍全部写在新增的 3.18；本轮**只取证与改文档，未动一行代码**）。① **④ 的效果被实测确认**：同一条 `结果行26165 列169` 的查询，稳态 `heap` 406.7→324.7MB、`objs` 1,618,985→1,199,024（−42 万，正是少一份行索引），`结果文本` 仍是 15.1MB。② **画像点名**：`go tool pprof -top/-peek` 显示 412MB 那次采样里 `fontscan.loadFromDisk → font.ParseTTC → api/font.NewFont` 一条链占 110.20MB（59.8%，其中 `ParseGlyf` 64.29MB、`loader.RawTable` 44.89MB），`appendCurrentRow` 61.92MB，帧资源约 9MB——加上归属日志自报的 15.1MB 文本，账全平，没有第三种隐藏持有者。③ **根因在依赖侧的形状**：go-text v0.1.1 里 `ParseTTC` 对集合内每个面都调 `NewFont`，而 `NewFont` 一次性解析整张 `glyf`；`footprint.loadFromDisk` 只要一个面却把整个文件读完。临时探针（跑真实 `fontscan` 路径，用完即删，不入库）量到 `msyh.ttc` 18.8MB→73.5MB、`simsun.ttc` 17.5MB→69.5MB、`msyhbd.ttc` 16.1MB→67.6MB，且「只留 1 个面」与「留全部面」存活字节相同。④ **可回收的那一份**：编辑器字族 `Consolas` 无汉字，回退到 SimSun → 第二个 17.5MB 集合，实测 +34.7MB；把 CJK 族追加进 `theme.CurrentEditorFont()` 后同一探针增量 0（拉丁仍 Consolas，汉字换成已驻留的雅黑），但这是**可见字形变更**（宋体→雅黑），需授权后再改，且两处 `"monospace"` 与 `sql_highlight.go` 写死的 `"Consolas"` 要一起收口，否则省下的又被要回。⑤ **改口径的一条**：`sys` 跟的是瞬时峰值不是稳态——本轮稳态降了 82MB，`sys` 却从 484.7 涨到 **544.0MB**，因为执行期峰值 `inuse=502.3MB` 把 `heapSys` 顶到 515.5MB 且 `idle=117.7MB` 在 54 秒内没还给系统；3.16 那句「`SetGCPercent` 无效」据此限定为只对稳态成立。要回 500MB 以下只剩削峰（⑤ 行数上限＋流式导出）或让 GC 更早收两条路，**都要另行授权**；另需一次「静置几分钟看 `idle` 是否归还」的实机复核（本轮日志太短判不了）。§3.16/3.17/§10.3 三处结论跟着收了口 |
 | 09-22 | **【副本】** 经授权落地 3.18 里那笔「纯浪费」的字体回退：**只加兜底、不换字族**，预期回收 ~35MB。新增 `theme.TypefaceWithCJKFallback(family)`（只追加、不替换、可重复调用；追加的名字固定为 `Microsoft YaHei UI`，因为 `"Microsoft YaHei"` 会落到 msyh.ttc 第 0 面、同一集合再解析一遍 +36.8MB，比省下的更多），四个取用口收进来：`theme.CurrentEditorFont()`（DataGrid 单元格、热力格、SQL 编辑器、补全浮层、api_client、format 全走这里）、mssql/oracle 跟踪详情面板的 `"monospace"`、`ssh_terminal.effectiveTerminalFont()`，以及顺带把 `sql_highlight.go` 写死的 `font.Font{Typeface: "Consolas"}` 改成 `theme.CurrentEditorFont()`——那是一个既有的量/画不一致（用户改编辑器字体后高亮层仍按 Consolas 量宽）。`app_settings.json` 存的仍是用户原值，兜底只在取用时加，往返不叠加。第二轮探针（同 `fontscan` 路径，用完即删）另外证成两件事：generic 族打头时追加具体族仍然有效（`monospace, Microsoft YaHei UI` → 汉字 msyh.ttc#1、拉丁留在 DejaVu，所以两处详情面板不必换字族），以及「只留 1 个面」与「留全部面」存活字节相同——省钱的唯一办法是让查询命中**已经驻留的那个面**，不是少用字体。可见变化只有一处：编辑器/结果集/终端里的汉字从宋体变雅黑（全角宽度不变）。闸门 `TestTypefaceWithCJKFallback`（五条表驱动 + 一条设置往返）；gofmt、全量 test、vet(amd64+386)、`themecheck` 40 项全绿，`bash build.sh` 两份产物一起重建（x64 `31,224,320` / x86 `23,671,296` 字节，见第九节）。基线同源，**回补需另行授权** |
 | 09-22 | **【副本】** 按用户当日决定「系统设置里加上选项，可以设置查询返回所有的数据，或者返回固定的查询行数」实现查询结果集熔断，机制、限制与未做的翻页方案全写在新增的 3.19。① **熔断落在读取阶段**：`appendRemainingRows` 在 `limit > 0 && len(rs.Rows) >= limit` 时置 `Truncated` 并 `return nil`，剩下的行交给 `rows.Close()` 丢弃——若先读完再切片，几百兆照样过堆一次，削不掉 3.18 那笔 502MB 峰值（每行 ~3.3KB，1000 行只值 3.3MB）。② **截断是证据不是猜测**：循环是在 `rows.Next()` 已经多拿到一行之后才停的，所以恰等于上限的结果集不会误报，也不必另开 `COUNT(*)`（第二次访问数据库且改写语义）。③ **配置用 `*int`**：`query_row_limit` 的 `nil`（没设置过 → 默认 1000）与显式 `0`（不限）必须是两个能往返的取值，`EffectiveQueryRowLimit()` 另把负数回落默认；`IntPtr` 是给这类「0 有意义」的项声明默认值用的。④ **生效走两条既有先例**：`sql_query.NewView()` 启动读一次持久化偏好（同 `ssh_terminal.NewView()`，用户可能从没开过设置中心），设置中心改档经 `SetQueryRowLimitChanged` → `SetQueryRowLimit` 实时下发（同 `SetSSHTerminalSettingsChanged`，注册即回灌一次）；`runQuery` 在起后台协程前把上限取成局部快照，不与设置回调抢读。⑤ **新增设置树分组**「数据库与查询」（排在编辑器与通用之间）+ 叶子「默认行数上限 (Row Limit)」，档位 不限/100/500/1000/5000/10000；`clicks` 数组改成按最后一个节点 id 定长，新增设置项不必手改大小；提交条件比对「下拉映射值 vs 偏好」而非「这帧 vs 上帧下标」，因为档位由 `applyRuntimeSettings` 从偏好回灌，两侧变化都要收敛（旧的 `before != Selected` 写法在测试里根本驱动不动，是被闸门逼出来的）。⑥ **不藏限制**：状态栏「（已达行数上限 N，后续行未读取…）」会被后续操作冲掉，页签标题「结果集 1 (N 行·已截断)」不会，两处都写；排序/导出/复制只覆盖已读回的行这一条同时写进设置页说明与 §七。闸门 8 条（见 8.3）；gofmt、全量 test、vet(amd64+386)、`themecheck`、`bash build.sh` 全绿，两份产物重建为 x64 `31,240,192` / x86 `23,684,096` 字节（见第九节）。削峰还剩两刀**未授权**：`applyResult` 双写（实测 78MB）与流式导出。基线同源，**回补需另行授权** |
+| 09-22 | **【副本】** 按用户决定**整体撤掉结果集分页条**（机制、删除清单与代价全写在新增的 3.20）。起因是用户拿一张「网络结果 (第 1 页 · 1000 行) ＋ `« < [1] > 第 1-1000 行 · 每页 1000 行`」的截图要求「点下一页再查 1000 行，而不是现在这种查出 1000 行然后上一页下一页的翻看」——这句话点破了 3.19 之后真实存在的错位：网格里的分页条翻的是**已读回的那 1000 行**，长得像服务端翻页、做的是本地滚动。就问「用户 SQL 没写 ORDER BY 时怎么办」（服务端翻页的先决条件，见 3.19），答复是**「那就去掉上一页下一页的功能，就只使用系统设置中的行数限制」**，于是整条能力删除而不是留着误导人。删的是 `DataGrid.PageSize` 字段与 `page`/`pagePrev`/`pageNext`/`pagerReady` 状态、`SetPage`/`Page`/`PageCount`/`pageOffset`/`viewCount`/`layoutPager`/`pagerSummary`/`ensurePager` 九个方法、纵向 Flex 末尾那条带，以及 `sql_query` 的 `resultPageSize = 200` 与两处接线；**没有留「把 `PageSize` 设成 0 就关掉」的分支**，因为那是一条没人走也没人测的代码。`viewCount()` 的五个调用点直接换成 `len(g.Rows)`，`dataIndex(view)` 不再叠加页偏移、只剩排序置换。排序完整保留且契约一字未动（置换不改写 `Rows`、行点击回报原始下标、换结果 `SetSort(-1, true)`）：`datagrid_sort_test.go` 11→8 条（两条「排序 + 第 2 页」组合断言改成纯排序，新增越界行号返回 -1），`TestApplyResultResetsSortAndPage` 改名 `TestApplyResultResetsSort` 并补「30 行结果全部进网格」；`cmd/themecheck` 撤掉 `pager-line`/`pager-bg`/`pager-sum` 三条像素断言，**40 项→37 项**（第〇节回并验收口径同步改了）。与原型对账：`db_ops_studio_complete_suite.html` 里搜不到任何分页条/每页行数/跳页控件，撤掉之后结果区反而更贴 1:1，§10.2 那条「分页没给跳页输入框和每页行数选择器」的欠账描述随之作废。代价写在 §10.3 实机项里：「不限」档两万六千行是一条到底的长列表，只能滚不能跳。gofmt、全量 test、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建为 x64 `31,229,952` / x86 `23,674,880` 字节（见第九节）。基线同源（基线也有这批分页代码），**回补需另行授权** |
 
 ---
 

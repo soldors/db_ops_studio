@@ -2,13 +2,11 @@ package components
 
 import (
 	"fmt"
-	"image"
 	"strconv"
 	"testing"
 
 	"gioui.org/f32"
 	gio "gioui.org/layout"
-	"gioui.org/op"
 	"gioui.org/unit"
 
 	"db_ops_studio/internal/ui/theme"
@@ -143,68 +141,23 @@ func TestDataGridResortsWhenRowsStreamIn(t *testing.T) {
 	}
 }
 
-func TestDataGridPagingSlicesPagesAndClamps(t *testing.T) {
-	grid := NewDataGrid([]Column{{Title: "v", Width: unit.Dp(60)}}, numberRows(25))
-	grid.PageSize = 10
-	if got := grid.PageCount(); got != 3 {
-		t.Fatalf("PageCount = %d, want 3", got)
-	}
-	if got := grid.viewCount(); got != 10 {
-		t.Fatalf("page 1 viewCount = %d, want 10", got)
-	}
-	if got := grid.dataIndex(0); got != 0 {
-		t.Fatalf("page 1 first data index = %d, want 0", got)
-	}
-	grid.SetPage(99)
-	if grid.Page() != 2 {
-		t.Fatalf("SetPage(99) landed on page %d, want clamped to 2", grid.Page())
-	}
-	if got := grid.viewCount(); got != 5 {
-		t.Fatalf("last page viewCount = %d, want 5", got)
-	}
-	if got := grid.dataIndex(4); got != 24 {
-		t.Fatalf("last page last row data index = %d, want 24", got)
-	}
-	// 结果集收紧后页号自动回落，不需要调用方照看。
-	grid.Rows = numberRows(3)
-	if got := grid.dataIndex(0); got != 0 {
-		t.Fatalf("after Rows shrank, first data index = %d, want page reset to 0", got)
-	}
-	if grid.Page() != 0 {
-		t.Fatalf("after Rows shrank, page = %d, want 0", grid.Page())
-	}
-}
-
-func TestDataGridSortedPagingMapsViewToData(t *testing.T) {
+// TestDataGridSortedViewMapsToData 验证排序只改呈现顺序：视图行号经置换映射回
+// 调用方那份 Rows 的下标，逐行都落对。
+func TestDataGridSortedViewMapsToData(t *testing.T) {
 	grid := NewDataGrid([]Column{{Title: "v", Width: unit.Dp(60), Sortable: true}}, numberRows(25))
-	grid.PageSize = 10
 	grid.SetSort(0, false)
-	grid.SetPage(1)
-	// 降序第 11 大的值是 "15"，而它在原表里是第 14 个下标。
-	if got := grid.dataIndex(0); got != 14 {
-		t.Fatalf("second page first data index = %d, want 14", got)
+	// 降序首行是最大值 "25"，它在原表里是最后一个下标。
+	if got := grid.dataIndex(0); got != 24 {
+		t.Fatalf("first view row data index = %d, want 24", got)
 	}
-	if got := grid.Rows[grid.dataIndex(0)].Cell(0); got != "15" {
-		t.Fatalf("second page first cell = %q, want 15", got)
+	if got := grid.Rows[grid.dataIndex(0)].Cell(0); got != "25" {
+		t.Fatalf("first view row cell = %q, want 25", got)
 	}
-}
-
-func TestDataGridLayoutPagerOnlyForMultiplePages(t *testing.T) {
-	th := theme.New()
-	var ops op.Ops
-	gtx := testGtx(&ops, image.Pt(600, 240))
-	grid := NewDataGrid([]Column{{Title: "v", Flex: 1}}, numberRows(5))
-	grid.PageSize = 10
-	if dims := grid.layoutPager(gtx, th); dims.Size.Y != 0 {
-		t.Fatalf("pager height = %d for a single page, want 0", dims.Size.Y)
+	if got := grid.dataIndex(24); got != 0 {
+		t.Fatalf("last view row data index = %d, want 0", got)
 	}
-	grid.Rows = numberRows(25)
-	dims := grid.layoutPager(gtx, th)
-	if want := gtx.Dp(theme.HeaderRowHeight); dims.Size.Y != want {
-		t.Fatalf("pager height = %d, want %d", dims.Size.Y, want)
-	}
-	if got := pagerSummary(2, 3, 11, 20, 25); got != "第 2/3 页 · 第 11–20 行 · 共 25 行" {
-		t.Fatalf("pagerSummary = %q", got)
+	if got := grid.dataIndex(25); got != -1 {
+		t.Fatalf("out of range view row = %d, want -1", got)
 	}
 }
 
@@ -263,58 +216,28 @@ func TestDataGridHeaderClickSortsAndKeepsResize(t *testing.T) {
 	}
 }
 
-// TestDataGridRowClickReportsDataIndex 验证排序与翻页都不改变回调参数语义：
+// TestDataGridRowClickReportsDataIndex 验证排序不改变回调参数语义：
 // 四个模块都用它索引自己那份切片。
 func TestDataGridRowClickReportsDataIndex(t *testing.T) {
 	h := newRouterHarness(t)
 	grid := NewDataGrid([]Column{{Title: "v", Flex: 1, Sortable: true}}, numberRows(25))
-	grid.PageSize = 10
 	var got []int
 	grid.OnRowClick = func(index int) { got = append(got, index) }
 	layout := func(gtx gio.Context) { grid.Layout(gtx, h.th) }
 
 	grid.SetSort(0, false)
-	grid.SetPage(1)
-	// 第二页首行是降序第 11 条，即原下标 14。
+	// 降序后头两行是 "25" 与 "24"，原下标 24 与 23。
 	rowY := float32(int(theme.HeaderRowHeight+theme.RowHeight/2)) - 1
 	for _, y := range []float32{rowY, rowY + float32(theme.RowHeight)} {
 		h.click(f32.Point{X: 30, Y: y}, layout)
 	}
-	want := []int{14, 13}
+	want := []int{24, 23}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("row click indices = %v, want %v", got, want)
 	}
 	for i, row := range grid.Rows {
-		if expect := i == 13; row.Selected != expect {
+		if expect := i == 23; row.Selected != expect {
 			t.Fatalf("Rows[%d].Selected = %v, want %v", i, row.Selected, expect)
 		}
-	}
-}
-
-// pagerClickAt 在分页条上从左到右逐点试点击，返回第一个把页号从 from 改到 to 的横坐标。
-// Chip 宽度由字形决定，测试不猜坐标：这一条上只有上一页/下一页两个可点控件，
-// 点完页号变了就是充分判据。
-func pagerClickAt(t *testing.T, from, to int) float32 {
-	t.Helper()
-	for x := float32(10); x <= 140; x += 6 {
-		h := newRouterHarness(t)
-		grid := NewDataGrid([]Column{{Title: "v", Flex: 1}}, numberRows(25))
-		grid.PageSize = 10
-		grid.SetPage(from)
-		y := float32(h.size.Y - int(theme.HeaderRowHeight)/2)
-		h.click(f32.Point{X: x, Y: y}, func(gtx gio.Context) { grid.Layout(gtx, h.th) })
-		if grid.Page() == to {
-			return x
-		}
-	}
-	t.Fatalf("no click on the pager band moved page %d to %d", from, to)
-	return 0
-}
-
-func TestDataGridPagerChipsAreClickable(t *testing.T) {
-	prev := pagerClickAt(t, 1, 0)
-	next := pagerClickAt(t, 1, 2)
-	if prev >= next {
-		t.Fatalf("prev button at x=%v must sit left of next button at x=%v", prev, next)
 	}
 }

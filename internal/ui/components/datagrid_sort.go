@@ -13,15 +13,10 @@ import (
 	"gioui.org/op/clip"
 
 	gio "gioui.org/layout"
-	"gioui.org/unit"
-	"gioui.org/widget/material"
-
-	"db_ops_studio/internal/ui/theme"
 )
 
-// DataGrid 的排序与分页都不改写调用方给的 Rows：网格内部维护一份
-// 「视图位置 → g.Rows 下标」的置换，视图位置 = 页起始偏移 + 页内行号。
-// 因此 OnRowClick 回调收到的始终是调用方自己那份切片的下标，
+// DataGrid 的排序不改写调用方给的 Rows：网格内部维护一份「视图行号 → g.Rows 下标」
+// 的置换，因此 OnRowClick 回调收到的始终是调用方自己那份切片的下标，
 // 导出、按 Seq 反查事件等既有语义不受影响。
 
 // headerResizeSlop 是表头列边界两侧可拖动调宽的容差（px），
@@ -267,125 +262,13 @@ func parseCellNumber(raw string) (float64, bool) {
 	return v, true
 }
 
-// SetPage 跳到第 page 页（0 基）并夹到有效范围，换页后视口回到页首。
-func (g *DataGrid) SetPage(page int) {
-	if g.PageSize <= 0 {
-		return
-	}
-	if page < 0 {
-		page = 0
-	}
-	if pages := g.PageCount(); page >= pages {
-		page = pages - 1
-	}
-	if page == g.page {
-		return
-	}
-	g.page = page
-	g.ScrollTo(0)
-}
-
-// Page 返回当前页（0 基）。
-func (g *DataGrid) Page() int {
-	g.pageOffset()
-	return g.page
-}
-
-// PageCount 返回总页数，至少为 1。
-func (g *DataGrid) PageCount() int {
-	if g.PageSize <= 0 || len(g.Rows) == 0 {
-		return 1
-	}
-	return (len(g.Rows) + g.PageSize - 1) / g.PageSize
-}
-
-// pageOffset 把页号夹到有效范围并返回该页在排序序列中的起始位置。
-// 行数变少时（例如收紧过滤条件）页号会在这里自动回落，不需要调用方照看。
-func (g *DataGrid) pageOffset() int {
-	if g.PageSize <= 0 {
-		return 0
-	}
-	if pages := g.PageCount(); g.page >= pages {
-		g.page = pages - 1
-	}
-	if g.page < 0 {
-		g.page = 0
-	}
-	return g.page * g.PageSize
-}
-
-// viewCount 是当前页要渲染的行数；未分页时等于 len(Rows)。
-func (g *DataGrid) viewCount() int {
-	total := len(g.Rows)
-	start := g.pageOffset()
-	if start >= total {
-		return 0
-	}
-	end := start + g.PageSize
-	if g.PageSize <= 0 || end > total {
-		end = total
-	}
-	return end - start
-}
-
-// dataIndex 把页内视图行号换成 g.Rows 下标，越界返回 -1。
+// dataIndex 把视图行号换成 g.Rows 下标，越界返回 -1。
 func (g *DataGrid) dataIndex(view int) int {
-	pos := g.pageOffset() + view
-	if pos < 0 || pos >= len(g.Rows) {
+	if view < 0 || view >= len(g.Rows) {
 		return -1
 	}
 	if len(g.order) == len(g.Rows) {
-		return g.order[pos]
+		return g.order[view]
 	}
-	return pos
-}
-
-// layoutPager 是分页条：上一页/下一页 + 「第 n/m 页 · 起止行 / 总行数」。
-// 只有一页时不占高度，避免给小结果集添一条空带。
-func (g *DataGrid) layoutPager(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	if g.PageSize <= 0 || len(g.Rows) <= g.PageSize {
-		return gio.Dimensions{}
-	}
-	g.ensurePager()
-	start := g.pageOffset()
-	first, last := start+1, start+g.viewCount()
-	page, pages := g.page+1, g.PageCount()
-	gtx.Constraints.Min.Y = gtx.Dp(theme.HeaderRowHeight)
-	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
-	return Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
-		FillRect(gtx, theme.ColorOutlineVariant, image.Rect(0, 0, gtx.Constraints.Max.X, 1))
-		return gio.Inset{Left: unit.Dp(theme.Pad8), Right: unit.Dp(theme.Pad8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return g.pagePrev.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Width: unit.Dp(theme.Pad4)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return g.pageNext.Layout(gtx, th) }),
-				// 占位必须回报真实尺寸，否则后面的页码文本会贴回按钮右边。
-				gio.Flexed(1, gio.Spacer{}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					lbl := material.Body1(th.Theme, pagerSummary(page, pages, first, last, len(g.Rows)))
-					lbl.Color = theme.ColorOnSurfaceVariant
-					lbl.TextSize = theme.FontCaption
-					lbl.MaxLines = 1
-					return lbl.Layout(gtx)
-				}),
-			)
-		})
-	})
-}
-
-func pagerSummary(page, pages, first, last, total int) string {
-	return "第 " + strconv.Itoa(page) + "/" + strconv.Itoa(pages) + " 页 · 第 " +
-		strconv.Itoa(first) + "–" + strconv.Itoa(last) + " 行 · 共 " + strconv.Itoa(total) + " 行"
-}
-
-// ensurePager 懒建分页按钮，Chip 的点击回调只装一次。
-func (g *DataGrid) ensurePager() {
-	if g.pagerReady {
-		return
-	}
-	g.pagerReady = true
-	g.pagePrev.Label = "上一页"
-	g.pagePrev.OnClick = func() { g.SetPage(g.page - 1) }
-	g.pageNext.Label = "下一页"
-	g.pageNext.OnClick = func() { g.SetPage(g.page + 1) }
+	return view
 }
