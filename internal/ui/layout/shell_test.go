@@ -2,6 +2,7 @@ package layout
 
 import (
 	"image"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	gio "gioui.org/layout"
 	"gioui.org/op"
 
+	"db_ops_studio/internal/diagnostics"
 	"db_ops_studio/internal/ui/theme"
 	"db_ops_studio/internal/version"
 )
@@ -88,5 +90,49 @@ func TestRuntimeInfoShowsApplicationVersion(t *testing.T) {
 	}
 	if strings.Contains(got, "Go ") {
 		t.Fatalf("运行信息仍显示 Go 版本：%q", got)
+	}
+}
+
+// TestSampleRuntimeMemoryWritesLine 确认取证真的落盘：这行日志的全部价值在于
+// 事后能按时间轴和任务管理器对齐，格式没跑通就等于什么都没记下来。
+func TestSampleRuntimeMemoryWritesLine(t *testing.T) {
+	s := NewShell()
+	s.snapshotMemoryAttribution(time.Now())
+	s.sampleRuntimeMemory()
+	text, err := os.ReadFile(diagnostics.RuntimeLogPath())
+	if err != nil {
+		t.Fatalf("读取证日志 %s: %v", diagnostics.RuntimeLogPath(), err)
+	}
+	line := string(text)
+	for _, want := range []string{"heap=", "sys=", "nextGC=", "gogc=", "goroutines=", "[SQL查询]"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("取证日志缺 %q：%s", want, line)
+		}
+	}
+}
+
+// TestSnapshotMemoryAttribution 保证内存取证串能归因到三个大 holder。采样挂在
+// 2 秒定时器上，任何 panic 都会带走整个应用，所以这里同时是「空引擎、空结果集、
+// 未启动会话」三种空状态不许炸的闸门。
+func TestSnapshotMemoryAttribution(t *testing.T) {
+	s := NewShell()
+	if text, _ := s.runtimeReport.Load().(string); text != "" {
+		t.Fatalf("还没采过就有内容：%q", text)
+	}
+	s.snapshotMemoryAttribution(time.Now())
+	text, ok := s.runtimeReport.Load().(string)
+	if !ok || text == "" {
+		t.Fatal("采样后没有归属内容")
+	}
+	for _, want := range []string{
+		"活动=", "[SQL查询]", "[SQL跟踪]", "[Ora跟踪]",
+		"结果行", "网格文本", "去重键", "环形", "事件文本",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("取证串缺 %q：%s", want, text)
+		}
+	}
+	if strings.Contains(text, "[工作台]") || strings.Contains(text, "[设置配置]") {
+		t.Fatalf("没实现 MemoryView 的模块也被写进了取证串：%s", text)
 	}
 }

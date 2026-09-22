@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
+	"db_ops_studio/internal/diagnostics"
 	"db_ops_studio/internal/modules/api_client"
 	"db_ops_studio/internal/modules/format"
 	"db_ops_studio/internal/modules/home"
@@ -97,7 +99,17 @@ type Shell struct {
 	runtimeStop context.CancelFunc
 	runtimeMem  atomic.Uint64
 	runtimeWG   sync.WaitGroup
+
+	// runtimeReport 是 UI 线程采到的各模块存活字节归属，采样 goroutine 只读它。
+	// 两边都是原子交接：模块的页签/事件切片只由布局线程保护，跨线程读会 racing。
+	runtimeReport atomic.Value
+	runtimeSnap   time.Time
+	runtimeStart  time.Time
 }
+
+// runtimeSampleInterval 是堆指标的采样周期：状态栏的运行信息靠它刷新，取证日志
+// 也按同一节奏写一行。
+const runtimeSampleInterval = 2 * time.Second
 
 // NewShell 创建主窗口骨架，默认激活工作台模块。
 func NewShell() *Shell {
@@ -125,19 +137,20 @@ func NewShell() *Shell {
 	}
 	s.confirmExitEnabled = settingsView.ConfirmOnExit
 	s.runtimeCtx, s.runtimeStop = context.WithCancel(context.Background())
+	// 必须在起采样 goroutine 前赋值：它立刻采一次，晚一步既是数据竞争也让首行 up= 失真。
+	s.runtimeStart = time.Now()
 	s.runtimeWG.Add(1)
 	go func() {
 		defer s.runtimeWG.Done()
-		ticker := time.NewTicker(2 * time.Second)
+		ticker := time.NewTicker(runtimeSampleInterval)
 		defer ticker.Stop()
+		s.sampleRuntimeMemory()
 		for {
-			var stats runtime.MemStats
-			runtime.ReadMemStats(&stats)
-			s.runtimeMem.Store(stats.HeapAlloc)
 			select {
 			case <-s.runtimeCtx.Done():
 				return
 			case <-ticker.C:
+				s.sampleRuntimeMemory()
 			}
 		}
 	}()
@@ -168,6 +181,67 @@ func NewShell() *Shell {
 		}
 	}
 	return s
+}
+
+// sampleRuntimeMemory 读一次堆指标：状态栏取 HeapAlloc，取证日志把「进程向系统
+// 要了多少」和「堆里活着多少」分开记下，再附上 UI 线程采到的存活字节归属。
+// 状态栏显示的一直是 HeapAlloc（基线也一样），所以任务管理器更高时先看 sys 那列。
+func (s *Shell) sampleRuntimeMemory() {
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	s.runtimeMem.Store(stats.HeapAlloc)
+	attribution := ""
+	if text, ok := s.runtimeReport.Load().(string); ok {
+		attribution = text
+	}
+	pauseMS := 0.0
+	if stats.NumGC > 0 {
+		pauseMS = float64(stats.PauseNs[(stats.NumGC+255)%256]) / float64(time.Millisecond)
+	}
+	memLimit := "off"
+	if limit := os.Getenv("GOMEMLIMIT"); limit != "" {
+		memLimit = limit
+	}
+	// GC 姿态只可能来自环境变量：全仓库没调过 SetGCPercent/SetMemoryLimit，而 go1.20 的 runtime/debug 没有读回接口。
+	gcTuned := os.Getenv("GOGC")
+	if gcTuned == "" {
+		gcTuned = "default(100)"
+	}
+	diagnostics.Runtimef("up=%s heap=%s inuse=%s heapSys=%s idle=%s sys=%s nextGC=%s objs=%d totalAlloc=%s stackSys=%s | gc num=%d pause=%.2fms gogc=%s memlimit=%s | goroutines=%d | %s",
+		time.Since(s.runtimeStart).Truncate(time.Second),
+		diagnostics.HumanBytes(int64(stats.HeapAlloc)),
+		diagnostics.HumanBytes(int64(stats.HeapInuse)),
+		diagnostics.HumanBytes(int64(stats.HeapSys)),
+		diagnostics.HumanBytes(int64(stats.HeapIdle)),
+		diagnostics.HumanBytes(int64(stats.Sys)),
+		diagnostics.HumanBytes(int64(stats.NextGC)),
+		stats.HeapObjects,
+		diagnostics.HumanBytes(int64(stats.TotalAlloc)),
+		diagnostics.HumanBytes(int64(stats.StackSys)),
+		stats.NumGC, pauseMS, gcTuned, memLimit,
+		runtime.NumGoroutine(),
+		attribution,
+	)
+}
+
+// snapshotMemoryAttribution 每 2 秒在 UI 线程收一次各模块的存活字节归属。
+// 必须在布局线程跑：模块的页签表和事件表只由布局线程保护，采样 goroutine 直接
+// 读它们就是数据竞争。它只读不改状态，代价是 O(存活条目数) 的整数加法。
+func (s *Shell) snapshotMemoryAttribution(now time.Time) {
+	if !s.runtimeSnap.IsZero() && now.Sub(s.runtimeSnap) < runtimeSampleInterval {
+		return
+	}
+	s.runtimeSnap = now
+	var b strings.Builder
+	fmt.Fprintf(&b, "活动=%s", moduleMetas[s.Active].label)
+	for i, view := range s.views {
+		reporter, ok := view.(MemoryView)
+		if !ok {
+			continue
+		}
+		fmt.Fprintf(&b, " | [%s] %s", moduleMetas[i].label, reporter.MemoryReport())
+	}
+	s.runtimeReport.Store(b.String())
 }
 
 // SetInvalidate wires the application window's redraw callback into views
@@ -225,6 +299,7 @@ func (s *Shell) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// 密度只压缩间距、不缩放字号，详见 theme.ScaleMetrics：把 0.92 乘进 PxPerSp 会让
 	// 整条字号阶梯集体掉一档，实测每字墨量少 15%~20%，正是「界面发虚」的来源。
 	gtx.Metric = theme.ScaleMetrics(gtx.Metric)
+	s.snapshotMemoryAttribution(gtx.Now)
 	// 所有导航点击必须先于布局处理，避免同帧内旧/新激活背景同时绘制。
 	if !s.confirmExit {
 		for i := range s.navClicks {

@@ -57,7 +57,19 @@ type RingBuffer struct {
 	capacity uint64
 	head     atomic.Uint64
 	tail     atomic.Uint64
+	// retained 是槽位里当前还挂着的文本字节数。Pop 只挪 head、不清槽位，所以
+	// 已消费事件的字符串会继续被数组钉住；这个量就是那部分驻留的大小。
+	retained atomic.Int64
 }
+
+// textBytes 汇总一条事件持有的文本字节，仅用于内存取证。
+func (ev TraceEvent) textBytes() int64 {
+	return int64(len(ev.EventClass) + len(ev.Status) + len(ev.Hostname) + len(ev.App) +
+		len(ev.Database) + len(ev.Username) + len(ev.Message) + len(ev.Statement) + len(ev.RawXML))
+}
+
+// RetainedBytes 返回环形数组当前钉住的文本字节数（含已消费但尚未被覆盖的槽位）。
+func (r *RingBuffer) RetainedBytes() int64 { return r.retained.Load() }
 
 // NewRingBuffer 创建容量为 capacity 的环形队列。
 func NewRingBuffer(capacity int) *RingBuffer {
@@ -74,7 +86,9 @@ func (r *RingBuffer) Push(ev TraceEvent) bool {
 	if tail-head >= r.capacity {
 		return false
 	}
-	r.buf[tail%r.capacity] = ev
+	slot := tail % r.capacity
+	r.retained.Add(ev.textBytes() - r.buf[slot].textBytes())
+	r.buf[slot] = ev
 	r.tail.Store(tail + 1)
 	return true
 }
@@ -206,6 +220,18 @@ func (e *Engine) SetEventHandler(fn func(TraceEvent)) { e.mu.Lock(); e.onEvent =
 
 // Running reports whether the server session and polling loop are active.
 func (e *Engine) Running() bool { e.mu.Lock(); defer e.mu.Unlock(); return e.running }
+
+// MemStat 给运行期内存取证采样用：去重索引的条目数与它钉住的键文本字节数。
+// eventKey 里拼了整条 Statement 与 Message，所以这一列是「清列表、停会话都不会掉」的那部分驻留。
+func (e *Engine) MemStat() (dedupEntries int, dedupBytes int64) {
+	e.mu.Lock()
+	dedupEntries = len(e.seen)
+	for key := range e.seen {
+		dedupBytes += int64(len(key))
+	}
+	e.mu.Unlock()
+	return dedupEntries, dedupBytes
+}
 
 // SessionConfig returns a copy of the active XEvents session configuration.
 func (e *Engine) SessionConfig() XEventSessionConfig {

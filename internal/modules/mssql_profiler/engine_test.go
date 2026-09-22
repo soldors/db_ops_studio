@@ -5,6 +5,43 @@ import (
 	"testing"
 )
 
+func TestRingRetainedBytesCoversHeldSlots(t *testing.T) {
+	r := NewRingBuffer(2)
+	if got := r.RetainedBytes(); got != 0 {
+		t.Fatalf("空队列驻留 = %d, want 0", got)
+	}
+	a := TraceEvent{Seq: 1, Statement: strings.Repeat("a", 100)}
+	b := TraceEvent{Seq: 2, Message: strings.Repeat("b", 200)}
+	c := TraceEvent{Seq: 3, RawXML: strings.Repeat("c", 300)}
+	if !r.Push(a) || !r.Push(b) {
+		t.Fatal("未满的队列拒收了事件")
+	}
+	held := a.textBytes() + b.textBytes()
+	if got := r.RetainedBytes(); got != held {
+		t.Fatalf("两条事件的驻留 = %d, want %d", got, held)
+	}
+	// Pop 只挪 head、不清槽位：文本仍被数组钉住，取证量必须继续算它，
+	// 否则日志会低估「消费完也降不下来」的那部分。
+	if _, ok := r.Pop(); !ok {
+		t.Fatal("Pop 读不到刚写入的事件")
+	}
+	if got := r.RetainedBytes(); got != held {
+		t.Fatalf("Pop 后驻留 = %d, want 仍为 %d", got, held)
+	}
+	if !r.Push(c) {
+		t.Fatal("腾出槽位后仍拒收")
+	}
+	if got, want := r.RetainedBytes(), b.textBytes()+c.textBytes(); got != want {
+		t.Fatalf("覆盖旧槽位后驻留 = %d, want %d", got, want)
+	}
+	if r.Push(TraceEvent{Seq: 4, Statement: "d"}) {
+		t.Fatal("队列已满却收下了新事件，驻留量会虚高")
+	}
+	if got, want := r.RetainedBytes(), b.textBytes()+c.textBytes(); got != want {
+		t.Fatalf("被拒的 Push 改动了驻留 = %d, want %d", got, want)
+	}
+}
+
 func TestBuildXEventSessionDDL(t *testing.T) {
 	ddl := BuildXEventSessionDDL(XEventSessionConfig{Name: "Trace_Dev", RingMaxEvents: 128})
 	for _, want := range []string{

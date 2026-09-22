@@ -102,3 +102,58 @@ func TestLayoutFiltersDoesNotFireClicks(t *testing.T) {
 		t.Fatalf("目标库宽度 = %v, want 120dp", v.TargetDB.Width)
 	}
 }
+
+// TestPlanFiltersCachesMeasurement 钉住测量缓存。流式跟踪页每秒重排三十帧，
+// 输入没变就不许再把 11 个控件按无限宽度量一遍——那正是本轮加给页面的每帧开销。
+// 另一半同样重要：任何会改变自然宽度或可用额度的输入都必须让缓存失效，否则
+// 窗口拉窄、chip 改名后仍按旧分行排版，又回到下拉被复选框压住的老问题。
+func TestPlanFiltersCachesMeasurement(t *testing.T) {
+	v := NewView()
+	th := theme.New()
+	gtx := offscreenGtx(image.Pt(1235, 900))
+
+	plan := v.planFilters(gtx, th)
+	if v.wrapMeasures != 1 {
+		t.Fatalf("首次排布重量了 %d 次，应为 1 次", v.wrapMeasures)
+	}
+	for i := 0; i < 5; i++ {
+		v.layoutFilters(gtx, th)
+	}
+	if v.wrapMeasures != 1 {
+		t.Fatalf("输入未变却重量了 %d 次", v.wrapMeasures-1)
+	}
+	if again := v.planFilters(gtx, th); len(again.rows) != len(plan.rows) || again.height != plan.height {
+		t.Fatalf("缓存命中却换了方案：%v/%v → %v/%v", plan.rows, plan.height, again.rows, again.height)
+	}
+
+	steps := []struct {
+		name   string
+		mutate func()
+	}{
+		{"筛选项改名", func() { v.OnlyErrors.Label = "仅看报错（含死锁）" }},
+		{"目标库文本变长", func() {
+			v.TargetDB.Options = append(v.TargetDB.Options, "核心-账务库只读副本")
+			v.TargetDB.Selected = len(v.TargetDB.Options) - 1
+		}},
+	}
+	for _, step := range steps {
+		before := v.wrapMeasures
+		step.mutate()
+		v.planFilters(gtx, th)
+		if v.wrapMeasures != before+1 {
+			t.Fatalf("%s: 重量次数 %d → %d，缓存没失效", step.name, before, v.wrapMeasures)
+		}
+	}
+
+	// 窗口宽度走的是同一套输入：换了就必须重量，且窄窗口要多折行。
+	before := v.wrapMeasures
+	v.planFilters(offscreenGtx(image.Pt(900, 900)), th)
+	if v.wrapMeasures != before+1 {
+		t.Fatal("窗口变窄后没有重量")
+	}
+	narrow := v.planFilters(offscreenGtx(image.Pt(900, 900)), th)
+	wide := v.planFilters(offscreenGtx(image.Pt(2400, 900)), th)
+	if len(narrow.rows) < len(wide.rows) {
+		t.Fatalf("窄窗口 %d 行 < 宽窗口 %d 行，缓存串了", len(narrow.rows), len(wide.rows))
+	}
+}

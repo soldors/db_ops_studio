@@ -355,6 +355,18 @@ func (g *DataGrid) autoSignature() uint64 {
 	return h
 }
 
+// TextBytes 汇总网格当前持有的单元格文本字节数，只给内存取证日志用。
+// 它分不清哪些字符串与别处共享（结果集和网格就共用同一批），所以跨模块相加会重复计入。
+func (g *DataGrid) TextBytes() int64 {
+	var n int64
+	for _, row := range g.Rows {
+		for _, cell := range row.Cells {
+			n += int64(len(cell))
+		}
+	}
+	return n
+}
+
 // autoFitSample 给出本轮每列最多采样的行数。测量与指纹必须共用它，否则指纹
 // 覆盖不到的行改动会被漏掉。
 func (g *DataGrid) autoFitSample() int {

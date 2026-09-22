@@ -95,6 +95,15 @@ type View struct {
 	logSelectedSeq int64
 	logGridKey     string
 	rowsDirty      bool
+
+	// chipOrder 是筛选行 chip 的稳定顺序表，宽度指纹与闭包列表共用它。定长数组
+	// 让「新增 chip 忘了改 filterChipCount」在编译期就报错，而不是运行时折错行。
+	chipOrder [filterChipCount]*components.Chip
+	wrapKey   filterWrapKey
+	wrapPlan  filterPlan
+	wrapFresh bool
+	// wrapMeasures 记录实际重新量宽度的次数，回归闸门用它确认同输入不重量。
+	wrapMeasures int
 }
 
 // StatusText 底部状态栏实时状态（捕获/暂停/停止与绑定资产）。
@@ -106,6 +115,35 @@ func (v *View) StatusText() string {
 		return "SQL跟踪 | 就绪 | 绑定资产: " + v.profileName
 	}
 	return "SQL跟踪 | 就绪 | XEvents 会话未启动"
+}
+
+// MemoryReport 供 Shell 的运行期内存取证采样调用，只在 UI 线程跑。
+// 可能同时存在三份持有：环形队列槽位、UI 事件表、网格单元格。后两者大体共用字符串
+// （`eventText` 在没有 message 时直接返回 `ev.Statement`），所以两列接近相等说明只有
+// 一份内容、两份切片头；差出去的那部分才是网格自己另外格式化出来的文本。
+func (v *View) MemoryReport() string {
+	v.mu.Lock()
+	events, pending := len(v.Events), len(v.pending)
+	var eventBytes int64
+	for i := range v.Events {
+		eventBytes += v.Events[i].textBytes()
+	}
+	engine := v.engine
+	v.mu.Unlock()
+	var gridBytes int64
+	if v.Grid != nil {
+		gridBytes = v.Grid.TextBytes()
+	}
+	dedup, dedupBytes, ringLen, ringBytes, emitted := 0, int64(0), 0, int64(0), int64(0)
+	if engine != nil {
+		dedup, dedupBytes = engine.MemStat()
+		ringLen, ringBytes = engine.Ring.Len(), engine.Ring.RetainedBytes()
+		emitted = engine.sequence.Load()
+	}
+	return fmt.Sprintf("事件%d 待发%d 事件文本%s 网格文本%s 去重键%d 去重文本%s 环形%d/%d 环形驻留%s 已发出%d",
+		events, pending, diagnostics.HumanBytes(eventBytes), diagnostics.HumanBytes(gridBytes),
+		dedup, diagnostics.HumanBytes(dedupBytes),
+		ringLen, RingCapacity, diagnostics.HumanBytes(ringBytes), emitted)
 }
 
 // NewView creates the tracker view with a small local sample so the layout is
@@ -151,6 +189,10 @@ func NewView() *View {
 	v.RPC = newToggleChip("RPC 过程", "", func() {})
 	v.Transaction = newToggleChip("事务流", "", func() {})
 	v.DDL = newToggleChip("DDL 变更", "", func() {})
+	v.chipOrder = [filterChipCount]*components.Chip{
+		v.OnlyErrors, v.Deadlocks, v.Hardcoded, v.Slow, v.HighReads,
+		v.CursorLoop, v.Writes, v.RPC, v.Transaction, v.DDL,
+	}
 	v.OnlyErrors.OnClick = func() { v.OnlyErrors.Selected = !v.OnlyErrors.Selected }
 	v.Deadlocks.OnClick = func() { v.Deadlocks.Selected = !v.Deadlocks.Selected }
 	v.Hardcoded.OnClick = func() { v.Hardcoded.Selected = !v.Hardcoded.Selected }
@@ -510,6 +552,25 @@ const (
 	filterRowGap = theme.Pad4
 )
 
+// filterChipCount 是筛选行左侧 chip 的个数，宽度指纹按它定长。
+const filterChipCount = 10
+
+// filterWrapKey 是排布方案的输入：只有它变了才重新量自然宽度。
+// NaturalWidths 要为每个控件跑一遍无限约束下的文本排版，跟踪页流式刷新时每秒
+// 三十帧，11 个控件量两遍纯属白烧 CPU。字号/密度走 PxPerSp、PxPerDp 进来，
+// 主题指针进来是为了换肤后重建捕获了旧 th 的闭包。
+type filterWrapKey struct {
+	theme   *theme.Theme
+	minX    int
+	maxX    int
+	pxPerDp float32
+	pxPerSp float32
+	labels  [filterChipCount]string
+	marks   [filterChipCount]bool
+	target  string
+	auto    bool
+}
+
 // filterPlan 是筛选行的排布方案：每行放几个控件、色带多高，外加量到的自然宽度。
 type filterPlan struct {
 	rows   []int
@@ -528,6 +589,11 @@ type filterPlan struct {
 // Flexed(1)，所以复选框的自然宽度也要量一次才知道左块真正的额度，filterColGap 是
 // 额外预留的缝，保证一行放满时下拉也不会贴上复选框。
 func (v *View) planFilters(gtx gio.Context, th *theme.Theme) filterPlan {
+	key := v.filterWrapKey(gtx, th)
+	if v.wrapFresh && v.wrapKey == key {
+		return v.wrapPlan
+	}
+	v.wrapMeasures++
 	kids := v.filterWidgets(th)
 	check := func(gtx gio.Context) gio.Dimensions {
 		cb := material.CheckBox(th.Theme, &v.AutoScroll, "滚屏")
@@ -543,7 +609,27 @@ func (v *View) planFilters(gtx gio.Context, th *theme.Theme) filterPlan {
 	if extra := len(rows) - 1; extra > 0 {
 		height += (theme.InputHeight + filterRowGap) * unit.Dp(extra)
 	}
-	return filterPlan{rows: rows, height: height, kids: kids, check: check, widths: widths, avail: avail}
+	plan := filterPlan{rows: rows, height: height, kids: kids, check: check, widths: widths, avail: avail}
+	v.wrapKey, v.wrapPlan, v.wrapFresh = key, plan, true
+	return plan
+}
+
+// filterWrapKey 取出排布方案的全部输入。构造它只是十次字符串赋值加一次 Current()，
+// 比量一遍 11 个控件的文本排版便宜几个数量级，所以每帧都算不可惜。
+func (v *View) filterWrapKey(gtx gio.Context, th *theme.Theme) filterWrapKey {
+	key := filterWrapKey{
+		theme:   th,
+		minX:    gtx.Constraints.Min.X,
+		maxX:    gtx.Constraints.Max.X,
+		pxPerDp: gtx.Metric.PxPerDp,
+		pxPerSp: gtx.Metric.PxPerSp,
+		target:  v.TargetDB.Current(),
+		auto:    v.AutoScroll.Value,
+	}
+	for i, chip := range v.chipOrder {
+		key.labels[i], key.marks[i] = chip.Label, chip.Selected
+	}
+	return key
 }
 
 func (v *View) layoutFilters(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -561,13 +647,9 @@ func (v *View) layoutFilters(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 // filterWidgets 给出筛选行的全部左侧控件（筛选项 + 目标库下拉），顺序即排布顺序。
 // 同一个闭包会被走两遍：先以禁用事件源量自然宽度，再在真实布局里排版一次。
 func (v *View) filterWidgets(th *theme.Theme) []gio.Widget {
-	chips := []*components.Chip{
-		v.OnlyErrors, v.Deadlocks, v.Hardcoded, v.Slow, v.HighReads,
-		v.CursorLoop, v.Writes, v.RPC, v.Transaction, v.DDL,
-	}
-	kids := make([]gio.Widget, 0, len(chips)+1)
-	for _, c := range chips {
-		chip := c
+	kids := make([]gio.Widget, 0, len(v.chipOrder)+1)
+	for _, chip := range v.chipOrder {
+		chip := chip
 		kids = append(kids, func(gtx gio.Context) gio.Dimensions {
 			return gio.Inset{Right: filterInset}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 				return chip.Layout(gtx, th)

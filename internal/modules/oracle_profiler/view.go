@@ -140,6 +140,25 @@ func (v *View) StatusText() string {
 	return "Oracle | 就绪 | 代理未启动"
 }
 
+// MemoryReport 供 Shell 的运行期内存取证采样调用，只在 UI 线程跑。
+func (v *View) MemoryReport() string {
+	v.mu.Lock()
+	events, pending := len(v.Events), len(v.pending)
+	var eventBytes int64
+	for i := range v.Events {
+		ev := &v.Events[i]
+		eventBytes += int64(len(ev.SQLText) + len(ev.Parameters) + len(ev.Message) +
+			len(ev.SQLID) + len(ev.Program) + len(ev.Module) + len(ev.Machine) + len(ev.Username))
+	}
+	v.mu.Unlock()
+	var gridBytes int64
+	if v.Grid != nil {
+		gridBytes = v.Grid.TextBytes()
+	}
+	return fmt.Sprintf("事件%d 待发%d 事件文本%s 网格文本%s",
+		events, pending, diagnostics.HumanBytes(eventBytes), diagnostics.HumanBytes(gridBytes))
+}
+
 func NewView() *View {
 	v := &View{
 		Instance: components.NewSelectBox(nil, icons.IconDatabase),

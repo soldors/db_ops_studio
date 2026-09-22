@@ -79,11 +79,13 @@ type activeScope struct {
 }
 
 type QueryPage struct {
-	ID            string
-	Title         string
-	Connection    string
-	Editor        gvEditor.Editor
-	Result        ResultSet
+	ID         string
+	Title      string
+	Connection string
+	Editor     gvEditor.Editor
+	Result     ResultSet
+	// ResultBytes 是 Result.Rows 全部单元格文本的字节数，由 applyResult 顺带累加，供取证采样 O(1) 读取。
+	ResultBytes   int64
 	Status        string
 	Duration      time.Duration
 	Database      string
@@ -785,11 +787,16 @@ func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 		cols = append(cols, components.Column{Title: c.Name, Sortable: true})
 	}
 	rows := make([]components.Row, 0, len(rs.Rows))
+	var textBytes int64
 	for i, line := range rs.Rows {
+		for _, cell := range line {
+			textBytes += int64(len(cell))
+		}
 		cells := append([]string{strconv.Itoa(i + 1)}, line...)
 		rows = append(rows, components.Row{Cells: cells})
 	}
 	page.Result = rs
+	page.ResultBytes = textBytes
 	page.Grid.Columns = cols
 	page.Grid.Rows = rows
 	// 换结果是另一份数据：沿用旧排序会把新表按一个语义无关的列排好，
@@ -800,6 +807,34 @@ func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", len(rs.Rows))
 	v.MessageTab.Selected = false
 	v.ResultTab.Selected = true
+}
+
+// MemoryReport 供 Shell 的运行期内存取证采样调用，只在 UI 线程跑。
+// 行数与文本字节分开报，才能分清「单元格内容大」还是「条目多」：一百万行哪怕每行
+// 空串，光是 24B 的 []string 行头就是 24MB。网格文本与结果文本相等是预期内的，
+// applyResult 里两者共用同一批字符串，只多付一份行切片头和一个行号串。
+func (v *View) MemoryReport() string {
+	var rows, cols int
+	var resultBytes, gridBytes int64
+	for _, p := range v.pages {
+		rows += len(p.Result.Rows)
+		if n := len(p.Result.Columns); n > cols {
+			cols = n
+		}
+		resultBytes += p.ResultBytes
+		if p.Grid != nil {
+			gridBytes += p.Grid.TextBytes()
+		}
+	}
+	var entities, fields int
+	for _, catalog := range v.completionCatalogs {
+		entities += len(catalog.entities)
+		fields += len(catalog.fields)
+	}
+	return fmt.Sprintf("页签%d 结果行%d 列%d 结果文本%s 网格文本%s 补全实体%d 补全字段%d 树行%d 着色token%d",
+		len(v.pages), rows, cols,
+		diagnostics.HumanBytes(resultBytes), diagnostics.HumanBytes(gridBytes),
+		entities, fields, len(v.schemaRows), len(v.hlTokens))
 }
 
 // formatSQL 美化当前页签 SQL：关键字大写、主子句换行、WHERE/SELECT 列表缩进。
