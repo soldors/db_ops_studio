@@ -4,7 +4,7 @@
 > 更新日期：2026-09-21
 > 关联文档：`/doc/AGENT.md`（唯一权威开发规范）、`/doc/db_ops_studio_complete_suite.html`（UI 一比一复刻原型）、`/doc/index.html`（早期 MD3 原型，仅作参考不再对齐）
 
-> 本文对应副本阶段版本 `20260903a-ui`。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
+> 本文对应副本版本 **`1.1.0+ui`**（语义化版本，规则见 8.4；2026-09-23 起弃用 `20260903a-ui` 这类日期标记）。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
 
 ---
 
@@ -14,8 +14,8 @@
 
 | 目录 | 定位 | 允许改动 | 交付物 |
 |---|---|---|---|
-| `d:\Codes\DevTools\db_ops_studio` | **发布基线（冻结）** | ❌ 不做换肤；仅 2026-09-21 经授权回补了四个交互缺陷（见第十一节 **【基线】** 行），改动尚未提交 | `bin/DbOpsStudio.exe`、`bin/DbOpsStudio-x86.exe`，构建标记 `20260903a` |
-| `d:\Codes\DevTools\db_ops_studio_ui` | **UI 重构副本（本文档所属）** | ✅ 仅界面层，按原型 1:1 复刻 | `bin/DbOpsStudio.exe`、`bin/DbOpsStudio-x86.exe`，构建标记 `20260903a-ui` |
+| `d:\Codes\DevTools\db_ops_studio` | **发布基线（冻结）** | ❌ 不做换肤；仅 2026-09-21 经授权回补了四个交互缺陷（见第十一节 **【基线】** 行），改动尚未提交 | `bin/DbOpsStudio.exe`、`bin/DbOpsStudio-x86.exe`，构建标记 `20260903a`（追认为 `1.0.0`，基线产物与源码里的字符串都不改） |
+| `d:\Codes\DevTools\db_ops_studio_ui` | **UI 重构副本（本文档所属）** | ✅ 仅界面层，按原型 1:1 复刻 | `bin/DbOpsStudio.exe`、`bin/DbOpsStudio-x86.exe`，版本 `1.1.0+ui` |
 
 副本由基线目录整体复制而来（含 `.git`，HEAD 与 `origin` 均与基线同源），复制时间 2026-09-21，随后在副本内完成 Dark Ops / Slate Pro 换肤。
 
@@ -46,7 +46,7 @@
 - 副本里这 5 个改动**不是** Phase 6 产生的，是从基线脏工作区一起复制过来的：`third_party/gioui/app/internal/windows/windows.go`、`third_party/gioui/app/os_windows.go`、`cmd/studio/window_transitions_windows_test.go`、`third_party/gioui/app/window_mode_windows.go`、`third_party/gioui/app/window_mode_windows_test.go`（窗口生命周期/原生最大化那批），另有从基线继承、现已在副本提交的两份高保真原型 `doc/fluent2.html`、`doc/vscode.html`（基线侧已改为 `.gitignore` 忽略，视觉稿不进发布线）。区分归属时以本节列表为准，勿把它们当作换肤改动回并。
 - 基线侧自 09-21 起已回补四个交互缺陷，并在 09-22 修掉了 `cmd/themecheck` 长期误报的亮色 FAIL；这些提交都在基线的独立分支 `fix/ui-interaction-backport` 上且**未推送**，`main` 仍等于 `origin/main`，即与已发布产物一致。归属与根因见基线文档第十一节 09-21 / 09-22 各行。
 
-**回并（promote）流程**：副本验收（Win7 SP1 x86/x64 真机 + D3D11 帧率 + `cmd/themecheck` 37 项像素 + `go test ./internal/...`）通过后，把 `internal/ui/**`（含新增 `theme/size.go`、`components/heat_cell.go`、`components/datagrid_sort.go`）、`internal/modules/**/view.go`、`internal/modules/settings/global_settings.go`、`internal/config/appsettings.go`、`internal/version/version.go` 同步回基线（等价于只挑 Phase 6 那批文件做 `git diff` 补丁），**落在基线的新分支上而不是 `main`**（`fix/ui-interaction-backport` 那样的专用分支，与 09-21/09-22 那批回补同处），在基线内重新构建并替换 `bin/`，同时把基线文档的第九节产物表更新；真机验收与发布决策通过后才由该分支合入 `main` 并推送。验收不通过则副本继续迭代，基线产物与代码不动。窗口标题末尾的构建标记（`20260903a` / `20260903a-ui`）用于区分两者。
+**回并（promote）流程**：副本验收（Win7 SP1 x86/x64 真机 + D3D11 帧率 + `cmd/themecheck` 37 项像素 + `go test ./internal/...`）通过后，把 `internal/ui/**`（含新增 `theme/size.go`、`components/heat_cell.go`、`components/datagrid_sort.go`）、`internal/modules/**/view.go`、`internal/modules/settings/global_settings.go`、`internal/config/appsettings.go`、`internal/version/version.go` 同步回基线（等价于只挑 Phase 6 那批文件做 `git diff` 补丁），**落在基线的新分支上而不是 `main`**（`fix/ui-interaction-backport` 那样的专用分支，与 09-21/09-22 那批回补同处），在基线内重新构建并替换 `bin/`，同时把基线文档的第九节产物表更新；真机验收与发布决策通过后才由该分支合入 `main` 并推送。验收不通过则副本继续迭代，基线产物与代码不动。窗口标题末尾的版本号（基线 `20260903a`，副本 `1.1.0+ui`）用于区分两者；回并时必须把副本的号一并带过去并去掉 `+ui` 后缀（见 8.4）。
 
 ---
 
@@ -882,7 +882,7 @@ db_ops_studio_ui/
 │       ├── layout/            # 主窗口壳、导航路由、模块视图接口
 │       └── theme/             # palette.go 双主题色板、colors.go 当前主题别名、
 │                              # size.go 密度令牌、accent.go/preferences.go/theme.go
-├── internal/version/version.go # 交付构建标记（副本为 `20260903a-ui`）
+├── internal/version/version.go # 交付版本号（SemVer，副本为 `1.1.0+ui`，见 8.4）
 ├── cmd/themecheck/            # 深/浅主题离屏像素校验 + 8 模块截图工具（UI 回归闸门）
 ├── doc/
 │   ├── DEVELOPMENT.md         # 本文档
@@ -1463,19 +1463,47 @@ Oracle 用登录用户自己的 schema，都能被 `DBOPS_LIVE_DATABASE` 覆盖�
 焦点/文本接收、文件/目录选择、下载目录自动创建/目标冲突改名、SSH 设置目录选择和原生选择器
 非阻塞、设置详情滚动溢出回归测试。
 
+### 8.4 版本号与交付构建（SemVer）
+
+- **号只存在一处**：`internal/version/version.go` 的 `Current`。三个消费点全部读它——窗口标题
+  （`cmd/studio/main.go` 的 `app.Title`）、状态栏「版本 …」运行信息（`layout.Shell.runtimeInfoText`）、
+  诊断日志的 build tag（`diagnostics.SetBuildTag`）。所以改号不需要动任何第二处。
+  `cmd/studio/app_{amd64,386}.syso` 里只有图标，没有 VERSIONINFO 资源，所以 exe 属性页的「文件版本」
+  本来就不显示东西，不必跟着维护（查过：整个 `.rsrc` 里没有版本字符串）。
+- **格式是 SemVer 2.0.0**，判档口径按本项目实际写死：新增功能（新弹窗、新设置项、新模块能力）→ **MINOR**
+  并清零 PATCH；只修 bug、只调样式/尺寸/配色、只改文档 → **PATCH**；改配置或存储格式、删掉已发布的
+  行为、产物不再能被旧数据读回 → **MAJOR**。
+- **递增时机：每次出交付构建都要递增**（用户 2026-09-23 定的规矩）。也就是 `bash build.sh` 刷新
+  `bin/DbOpsStudio*.exe` 的那一次，号必须先改；一次会话里改了多处但不出产物，号不动。
+  顺序固定为：改 `Current` → 跑 8.3 全部闸门 → `bash build.sh` → 把新版本号与两份哈希写进第九节。
+- **`+ui` 是 build metadata，不是 prerelease**：按 SemVer，`+` 后的内容不参与版本优先级比较，
+  正好用来标「UI 重构副本」这条并行的产物线；写成 `1.1.0-ui` 语义就变了（预发布候选），
+  而副本不是一次候选而是一条线。**回并基线时把 `+ui` 去掉**，基线拿到的就是干净的 `1.x.y`。
+- **历史对照**：基线的日期标记 `20260903a` 追认为 **`1.0.0`**（基线源码与产物都不回头改），副本自
+  2026-09-23 起用 **`1.1.0+ui`**——09-21 至今累计的是换肤加若干向后兼容的新功能，够 MINOR。
+  第十一节里 09-03/09-21 那两行的 `20260903a*` 是历史记录，不跟着改。
+- **闸门**：`internal/version/version_test.go` 三条——① `Current` 必须过 semver.org 的官方正则（用整条
+  而不是「像不像 x.y.z」，因为 `1.01.0` 这类前导零写法肉眼看不出、却会被任何按 SemVer 比较的工具判非法）；
+  ② 必须带 `+ui`，否则副本产物与基线在窗口标题上同形；③ `doc/DEVELOPMENT.md` 里必须出现当前号，
+  防「号改了文档没跟上」——第九节的产物表是辨认交付物的地方。
+
 ---
 
 ## 九、最新构建产物（副本）
 
-| 文件 | 架构 | 大小 | SHA256 |
-|---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 31,405,056 字节 | `D3FD28583A7B6012B8EFB8FEB16253B64B68BFDCAE8A7D0034221B9991286C99` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,838,208 字节 | `47257221BFA86C17283453BC389E0EB5662D95E01DD415152C64496A5D8D1DED` |
+| 版本 | 文件 | 架构 | 大小 | SHA256 |
+|---|---|---|---|---|
+| `1.1.0+ui` | `bin/DbOpsStudio.exe` | x64 | 31,405,056 字节 | `1C86351B9B863AAE0B7F4626DA728AAD7B34EFB124338D439AE9CFC17B461CC3` |
+| `1.1.0+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 23,838,208 字节 | `F214D81F0F2134E82AC6A776A11038326BF71C107D5FC68EF23C83D4DC9C3E1E` |
+
+> 2026-09-23 随「版本号切到 SemVer」重建（见 8.4 与第十一节同日行）。本表的号必须与
+> `version.Current` 一致——`internal/version` 的第三条闸门就是查这件事。
 
 > 2026-09-23 随「弹窗动作区按钮配对」重建（见 3.10.3 与第十一节同日行）；上一份是同日随
 > 「执行存储过程」弹窗的两处实机缺陷修复构建的（见 6.3.5）。
 
-> 窗口标题末尾带构建标记（副本为 `20260903a-ui`，冻结基线为 `20260903a`），用于确认运行的是哪一份产物。
+> 窗口标题末尾带版本号（副本 `1.1.0+ui`，冻结基线 `20260903a` ≙ 追认的 `1.0.0`），用于确认运行的是哪一份产物；
+> 副本每次出交付构建都要按 8.4 递增号并更新本表。
 > 哈希只用于辨认「同一次构建」：PE 头里有链接时间戳，源码不变重新构建哈希也会变，因此比对哈希前要先看字节数是否一致。
 > 程序文件名统一为 `DbOpsStudio`，构建产物使用 Windows GUI 子系统，不会额外弹出 CMD 窗口。
 > 基线的两份产物哈希以 `d:\Codes\DevTools\db_ops_studio\doc\DEVELOPMENT.md` 为准，副本不覆盖、不重签基线产物。
@@ -1787,6 +1815,7 @@ Oracle 用登录用户自己的 schema，都能被 `DBOPS_LIVE_DATABASE` 覆盖�
 | 09-23 | **【副本】** 按用户「跑一下 10.3 列的三种方言测试用例」把执行存储过程弹窗的 OUT 回读**真的连库跑了一遍**：新增 `internal/modules/sql_query/exec_procedure_live_test.go`（`DBOPS_LIVE` 既当开关也当方言白名单，MSSQL 探针固定建在 `tempdb`，机制见 8.3），走 `runProcedureCall`/`readProcedureParameters` 这两条弹窗自己用的路径，建四个探针过程（安静、体内先 `SELECT` 两次、`OUTPUT` 带初值、空值与数值字面量）→ 执行 → 核对 → 删除。**MSSQL 全绿，同时暴露两处 40 多条单测一条没拦住的静默缺陷**：① `sys.parameters.is_output` 是 `bit`，go-mssqldb 交回来的是 Go `bool`，扫进 `int64` 直接报 `converting driver.Value type bool ("false") to a int64` → 目录读取**每次都失败**，界面上永远退化成手工填参数而用户不知道本该能自动列出（同仓库 `schema_actions.go` 读 `is_nullable` 用的就是 `bool`，是一处不一致）；② T-SQL 的 `OUTPUT` 是双向的，但 `mssqlScript` 只给 `IN OUT` 那档赋初值，而目录里根本没有 IN OUT 一档，于是用户在 OUT 行填的值被丢掉（实测 `SET @io = @io * 2` 拿到 NULL 而不是 42）→ 改为**填了值就 `DECLARE @p T = <字面量>`、留空仍保持裸 DECLARE**，逐字节断言里既有的 `DECLARE @count int;` 不受影响，另补 `TestMSSQLOutParamSeedsDeclareOnlyWhenFilled`。MySQL/Oracle **不跟改**：这两家的 OUT 形参进过程时本就取不到实参值，赋初值只会让脚本看起来做得到而实际做不到。**MySQL 与 Oracle 两档本次没跑成**：本机 MySQL 端口开着但配置里没有连接、Oracle 无 1521 监听，闸门会直接 Fail 并说明怎么补（见 10.1/10.3）。顺带修掉闸门自己的两处坑：`t.Cleanup` 里复用已 `defer cancel()` 的 context 会让 DROP 撞上 `context canceled` 而把探针留在库里（现在建之前先容忍失败地 DROP，残渣自愈）；「按状态选分支」式的空值断言写错了对象（IN 形参不开变量，`@n = NULL` 内联在 EXEC 上）。gofmt、全量 test、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建（字节数不变、哈希变，见第九节） |
 | 09-22 | **【副本】** DataGrid 表头横线改用 `ColorBorderLight`（原 `ColorOutlineVariant`），改 `internal/ui/components/datagrid.go` 一行：表头那条是网格与外框相接的边界，与五成强度的行分隔线同色时表头看着像又一行数据（两档分工写进 3.7）。连带 `cmd/themecheck` 的 `af-edge`——它采的就是这条线的右端点，断言里的色名跟着换成 `gp.BorderLight`，几何含义一字未动。同批**查清 `themecheck` 三条长期误报的根因，产品配色代码零改动**：`sel-bar` 与深浅两板 `row-sel` 在本次动手之前就是红的（把 `datagrid.go` 临时还原回 HEAD 复跑做了对照定性），症状是采到 `#A78BFA`/`#241A45`/`#EDE9FE`——这三个值正是强调色 **purple** 的 dark / darkContainer / lightContainer 三档，不是色板漂移也不是选中色不跟主题：`applayout.NewShell()` 会构建设置视图，其 `NewView` 里就按 `%APPDATA%\DBOpsStudio2026\app_settings.json` 的持久化偏好调 `ApplyPreferences`，本机「设置 → 强调色」选中的紫于是把整套断言染了色。修法是在 `NewShell()` 之后补 `theme.SetAccent(config.AccentBlue)` 把闸门钉回色板基线（机制与理由写进 3.12），闸门从此与个人偏好解耦；用户选紫时界面本就该是紫，这与「选中色要和主题色一致」那条要求并不冲突。gofmt、全量 test、vet(amd64+386) 全绿，`themecheck` 由 3 红转 37 项全绿 |
 | 09-23 | **【副本】** 按用户「弹窗里面的确认取消按钮调整下，确认关闭改成确认，取消加上图标，其他相同的弹窗也要这么改」统一**全部 6 个弹窗**的动作区（约定与闸门见新增的 3.10.3）：取消 / 关闭一侧补 `icons.IconX`，确认一侧补新手抄的 `icons.IconCheck`，并把「确认关闭」「确认删除」「退出程序」三枚主按钮的标签统一缩成**「确认」**——动词已经在弹窗标题里（「确认关闭查询页」「确认删除」「确认退出」），按钮重复一遍只是把主按钮拉宽，窄弹窗里先顶到折行的总是它。落点：`sql_query`（关闭页签确认、重命名对象的「保存」补 `IconSave`、执行存储过程弹窗的「关闭」）、`settings`（删除确认，原 `IconTrash` 让位给 `IconCheck`——删除的动作性由标题与红色 `ButtonFilled` 承担）、`layout.Shell`（退出确认）、`mssql_profiler`（高级筛选「应用」补 `IconCheck`）、`ssh_terminal`（SFTP 弹窗，主按钮标签仍按动作走 创建/删除/重命名，图标固定对勾）。**新增闸门 `internal/ui/components/dialog_button_gate_test.go`：扫源码而不是逐弹窗断字段**——新弹窗不会登记进任何清单，只有全量扫描拦得住；`matched < 10` 的兜底防的是正则或目录结构变了之后闸门静默扫不到东西（哑掉的闸门比没有闸门更糟）。取证用一次性 headless 探针（跑完即删）：深/浅两主题的「确认关闭查询页」与深色的「重命名对象」，`✕ 取消` / `✓ 确认` / `💾 保存` 三枚图标全部画对位置。纯界面改动，业务逻辑与 SQL 路径零接触；`IconWindowClose` 仍在标题栏关闭按钮上，未变成死符号。gofmt、全量 test（13 包）、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建为 x64 `31,405,056` / x86 `23,838,208` 字节（见第九节） |
+| 09-23 | **【副本】** 按用户「增加版本后，以后每次升级更新之后都要更新版本号，使用SemVer格式」把交付版本从日期标记切到**语义化版本**，规则、判档口径与递增时机全部写进新增的 8.4。`version.Current` 由 `20260903a-ui` 改为 **`1.1.0+ui`**：基线的 `20260903a` 追认为 `1.0.0`（**基线源码与产物都不回头改**），副本 09-21 至今累计的是换肤加向后兼容的新功能，够 MINOR。`+ui` 走 SemVer 的 **build metadata** 而不是 `-ui` 的 prerelease 语义——`+` 后不参与优先级比较，正好标「UI 重构副本」这条并行产物线，回并基线时去掉即可；写成 `1.1.0-ui` 会被读成「1.1.0 的预发布候选」，与事实不符。号仍然只有一处（`internal/version/version.go`），窗口标题、状态栏「版本 …」、诊断日志 build tag 三个消费点全部读它，所以这次切换没碰任何排版代码。**新增闸门 `internal/version/version_test.go` 三条**：① 过 semver.org 官方正则（用整条而非「像不像 x.y.z」，`1.01.0` 这类前导零肉眼看不出却会被按 SemVer 比较的工具判非法）；② 必须带 `+ui`，否则副本与基线的产物在窗口标题上同形；③ `doc/DEVELOPMENT.md` 里必须出现当前号——把「号改了文档没跟上」变成一次失败而不是一条没人看的提醒。递增时机定为**每次 `bash build.sh` 刷新 `bin/` 就要递增其中一档**（一次会话改多处但不出产物则不动），顺序固定为改号 → 8.3 全量闸门 → 构建 → 回填第九节。第十一节 09-03/09-21 两行里的 `20260903a*` 是历史记录，不跟着改写。gofmt、全量 test（14 包，新增 `internal/version` 一条）、vet(amd64+386)、`themecheck` 37 项全绿，两份产物重建（哈希见第九节） |
 
 ---
 
