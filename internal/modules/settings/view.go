@@ -158,8 +158,8 @@ func NewView() *View {
 		Test:    components.NewButton("测试连接", icons.IconZap, components.ButtonTonal),
 		Save:    components.NewButton("保存配置", icons.IconSave, components.ButtonFilled),
 
-		confirmCancel: components.NewButton("取消", "", components.ButtonTonal),
-		confirmOK:     components.NewButton("确认删除", icons.IconTrash, components.ButtonFilled),
+		confirmCancel: components.NewButton("取消", icons.IconX, components.ButtonTonal),
+		confirmOK:     components.NewButton("确认", icons.IconCheck, components.ButtonFilled),
 
 		Engine: components.NewSelectBox([]string{
 			"Microsoft SQL Server (TDS / go-mssqldb)",

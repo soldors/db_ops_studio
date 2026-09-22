@@ -364,9 +364,9 @@ func NewView() *View {
 	v.sftpCancelBtn.OnClick = func() { v.cancelTransfer() }
 	v.sftpActionName = components.TextField{Placeholder: "请输入名称"}
 	v.sftpActionName.Editor.SingleLine = true
-	v.sftpActionCancel = components.NewButton("取消", "", components.ButtonTonal)
+	v.sftpActionCancel = components.NewButton("取消", icons.IconX, components.ButtonTonal)
 	v.sftpActionCancel.OnClick = v.closeSFTPActionDialog
-	v.sftpActionConfirm = components.NewButton("确认", "", components.ButtonFilled)
+	v.sftpActionConfirm = components.NewButton("确认", icons.IconCheck, components.ButtonFilled)
 	v.sftpActionConfirm.OnClick = v.confirmSFTPAction
 
 	return v

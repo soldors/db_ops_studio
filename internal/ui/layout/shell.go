@@ -128,8 +128,8 @@ func NewShell() *Shell {
 	s := &Shell{
 		Active:            ModuleHome,
 		queryView:         queryView,
-		confirmExitCancel: components.NewButton("取消", "", components.ButtonTonal),
-		confirmExitOK:     components.NewButton("退出程序", icons.IconWindowClose, components.ButtonFilled),
+		confirmExitCancel: components.NewButton("取消", icons.IconX, components.ButtonTonal),
+		confirmExitOK:     components.NewButton("确认", icons.IconCheck, components.ButtonFilled),
 		views: [8]ModuleView{
 			homeView,
 			mssql_profiler.NewView(),

@@ -459,6 +459,25 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
 - 接入点是 `sql_query.layoutCompletionPopup` 的候选行：浮层 8 行同字体同字号，`capH` 在行循环外量一次。
   SelectBox 下拉行目前仍是「盒子居中」，要统一直接换 `components.InkCentered`。
 
+### 3.10.3 弹窗动作区的按钮配对
+
+- **约定**：取消在左、主操作在右，中间 12dp。取消 / 关闭一侧一律 `icons.IconX` + `ButtonTonal`；
+  确认一侧一律 `icons.IconCheck` + `ButtonFilled`。**动词只写在弹窗标题里**——标题已经是
+  「确认关闭查询页」「确认删除」「确认退出」，按钮再重复一遍「确认关闭」只是把主按钮拉宽，
+  窄弹窗里先顶到折行的总是它；标签短下来之后，那枚对勾才真正承担了「这是主动作」的表达。
+- **带自己动词的按钮保留标签，只补图标**：重命名弹窗的「保存」用 `IconSave`，跟踪高级筛选的
+  「应用」用 `IconCheck`；SFTP 弹窗的主按钮标签按动作变（创建 / 删除 / 重命名，
+  `sftpActionConfirmLabel`），图标固定 `IconCheck`——它表达的是「确认这一步」，不是具体动作。
+- **闸门是扫源码的**：`internal/ui/components/dialog_button_gate_test.go` 用正则
+  `NewButton("标签", 图标)` 遍历 `internal/**/*.go`（跳过 `_test.go`），只认白名单标签
+  取消 / 关闭 / 确认 / 应用 / 保存，两条规则：图标不能是空串、`确认*` 必须恰好是「确认」。
+  之所以不逐弹窗断言字段：新弹窗不会登记进任何清单，只有全量扫描拦得住；而 `matched < 10`
+  的兜底是防这条闸门哪天因为正则或目录结构变了而静默扫不到东西——哑掉的闸门比没有闸门更糟。
+- `IconCheck` 是手抄进 `lucidePaths` 的又一个符号（Lucide `check` = `M 20 6 L 9 17 L 4 12`），
+  见 3.11 那条「DO NOT EDIT MANUAL 名存实亡」。
+- **实机取证**：headless 离屏渲染深色 / 浅色的「确认关闭查询页」与深色的「重命名对象」，
+  `✕ 取消` / `✓ 确认` / `💾 保存` 三枚图标在两套主题下都画出来了（探针是一次性的，未入库）。
+
 ### 3.11 图标系统
 
 - 图标集从原型 `db_ops_studio_complete_suite.html` 使用的 Lucide 符号库提取，24×24 视口、线框、禁彩色 Emoji。
@@ -907,6 +926,7 @@ db_ops_studio_ui/
 | Phase 6 | 自适应列宽内容指纹改逐字节混合（补等长替换漏测，见 3.7） | ✅ 已完成 |
 | Phase 6 | 查询结果集默认行数上限（设置中心「数据库与查询」，读取阶段熔断，见 3.19） | ✅ 已完成。**按用户当日要求新增的产品能力**，不在 1:1 原型里，且改动了结果集读取路径（不是纯换肤） |
 | Phase 6 | 「执行存储过程」图形弹窗（元数据形参表 + 三方言 OUT 回读 + 脚本预览，见 6.3.5） | ✅ 已完成，MSSQL 一档已于 09-23 用 `DBOPS_LIVE` 实机闸门跑绿并修掉两处静默缺陷；MySQL/Oracle 两档闸门已就位、缺凭据与监听未跑（见 10.1/10.3）。**按用户当日要求新增的产品能力**，不在 1:1 原型里，且新增了一条对数据库的 SQL 执行路径（不是纯换肤），回补基线需另行授权 |
+| Phase 6 | 弹窗动作区按钮配对（取消/关闭 `IconX` ＋ 确认 `IconCheck`，动词只留标题，见 3.10.3） | ✅ 全部 6 个弹窗已统一，源码闸门 `dialog_button_gate_test.go`；业务逻辑零改动 |
 | Phase 6 | 原型独有功能（格式化输出面板、执行计划图、锁等待时间线） | ⏸ 按约定搁置，待产品确认 |
 | Phase 6 | Win7 SP1 裸机视觉验收与回并基线 | ⏳ 未开始 |
 
@@ -1095,7 +1115,7 @@ db_ops_studio_ui/
 - **「×」必须与整行互斥判定**，否则点一次关闭会连带切页签（父子命中区不互相屏蔽，见 3.9）。
   判定放在行那一层：先 `closeClicked` 再 `rowClicked`，`layoutTabOverflowClose` 只画不判。
 - **关掉一个之后浮层留着**，便于连续清理；两种情况例外：`confirmClose` 被置真（确认框要独占屏幕，
-  浮层是延迟绘制的真命中区，压在弹窗上会跟「确认关闭」抢按下）、`len(v.pages) == 0`
+  浮层是延迟绘制的真命中区，压在弹窗上会跟弹窗的「确认」按钮抢按下）、`len(v.pages) == 0`
   （否则 `tabOverflowOpen` 悬在 true，而 `layoutTabOverflow` 的早退分支只清几何不清标志位，
   下次新建页签时浮层会自己冒出来）。
 - **行内布局靠 `Flexed(1)` 把「×」顶到右端**，标题那一项必须如实回报拿到的整宽（`gtx.Constraints.Min.X =
@@ -1449,11 +1469,11 @@ Oracle 用登录用户自己的 schema，都能被 `DBOPS_LIVE_DATABASE` 覆盖�
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 31,404,544 字节 | `6576E409D70E27AE494363BFA8FD357F1192D792D83CCEB8AB08BF5FA27E4399` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,838,208 字节 | `DEB37139C7ECA60BDF7962FE49D8C5223CFA54CC7779FE0BE95F1C9071F8654E` |
+| `bin/DbOpsStudio.exe` | x64 | 31,405,056 字节 | `D3FD28583A7B6012B8EFB8FEB16253B64B68BFDCAE8A7D0034221B9991286C99` |
+| `bin/DbOpsStudio-x86.exe` | x86 | 23,838,208 字节 | `47257221BFA86C17283453BC389E0EB5662D95E01DD415152C64496A5D8D1DED` |
 
-> 2026-09-23 随「执行存储过程」弹窗的两处实机缺陷修复重建（见 6.3.5 与第十一节同日行）；
-> 上一份是 2026-09-22 随弹窗功能一并构建的。
+> 2026-09-23 随「弹窗动作区按钮配对」重建（见 3.10.3 与第十一节同日行）；上一份是同日随
+> 「执行存储过程」弹窗的两处实机缺陷修复构建的（见 6.3.5）。
 
 > 窗口标题末尾带构建标记（副本为 `20260903a-ui`，冻结基线为 `20260903a`），用于确认运行的是哪一份产物。
 > 哈希只用于辨认「同一次构建」：PE 头里有链接时间戳，源码不变重新构建哈希也会变，因此比对哈希前要先看字节数是否一致。
@@ -1766,6 +1786,7 @@ Oracle 用登录用户自己的 schema，都能被 `DBOPS_LIVE_DATABASE` 覆盖�
 | 09-22 | **【副本】** 按用户要求「存储过程右键执行存储过程功能，增加图形化功能，现在只是一个代码……是弹窗方便还是单独一个标签页方便」实现「执行存储过程」图形弹窗（形态定为**弹窗**，理由与全部细节见新增的 6.3.5；视觉稿 `doc/prototype_exec_procedure.html` 先行）。新增 `internal/modules/sql_query/exec_procedure.go`（不含任何 Gio import：形参目录读取、三方言脚本生成、执行与 OUT 回读）+ `exec_procedure_view.go`（排版）。① **脚本与执行同源**：预览框、复制、「在查询页签中打开」和真正发出去的语句都出自 `execProcedureCall.script()`／`oracleBlock()`，不是两份近似实现。② **OUT 回读三家没有共同子集**：MSSQL 把 `SELECT … AS [参数], … AS [值]` 钉成批处理的最后一条语句，由 `readProcedureBatch` 按「最后一个结果集」分拣；MySQL 的 go-sql-driver 根本不支持 OUT，改走会话变量 `@P_SP_OUT_n` 并在**同一条 `*sql.Conn`** 上补发第二条 SELECT（换连接读到的是 NULL），再由 `narrowMySQLOutParams` 收成与前两家同形的两列；Oracle 执行用 `sql.Named(槽位, sql.Out{…})` 绑定变量，**复制出去的脚本不回显 OUT**（PL/SQL 的 OUT 只能靠宿主变量带出），这一条按原样写进注释与文档而不是假装做得到。③ 值全部按类型落成字面量（空=`NULL`、MSSQL 宽文本 `N'…'`、Oracle `DATE '…'`/`TO_DATE(…)`、`BOOLEAN` 用 `TRUE`/`FALSE` 而不是 `1`，否则 PLS-00382），手工行的参数名与类型分别过 `procParamNamePattern`/`procTypePattern`——不过这道门，「类型」那一栏就是注入向量。④ 目录读不到就退化成手工填参、并把数据库的原话留在提示条里；元数据行锁死、手工行可编且带「×」。⑤ 右键动作语义变更：`schemaMenuSQL("execute_procedure", …)` 改为返回空串（弹窗独占这条 SQL），`mysql_test.go` 里「菜单生成裸 CALL」的旧断言随之改写。⑥ 踩到 3.9 那条 Flex 规矩的**反向**分支（该段本次一并补齐）：卡片右缘三个控件原本用「回报整宽的 `Rigid`」当弹簧，结果按钮在 `Max.X=0` 的约束里排版、再按自然宽度被摆到容器外彻底画不出来；改 `gio.Flexed(1, execProcSpring)`，并由 `TestExecProcedureEdgeControlsStayInsideCard` 锁住。闸门 `exec_procedure_test.go`：三家方言各一份逐字节脚本断言 + 按类型字面量 + 校验首个问题 + 对象名引号 + MySQL 宽表收形，另加 4 条走真实 `input.Router` 的 UI 用例（行内「×」只删自己那一行、元数据行的「×」点不到、执行中 Esc 不关窗、右缘控件不出框），可点坐标全部由命中区扫出。gofmt、全量 test（13 包）、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建为 x64 `31,404,544` / x86 `23,838,208` 字节（见第九节）。**这是新增的一条对数据库的 SQL 执行路径，不属换肤；基线没有此功能，回补需另行授权** |
 | 09-23 | **【副本】** 按用户「跑一下 10.3 列的三种方言测试用例」把执行存储过程弹窗的 OUT 回读**真的连库跑了一遍**：新增 `internal/modules/sql_query/exec_procedure_live_test.go`（`DBOPS_LIVE` 既当开关也当方言白名单，MSSQL 探针固定建在 `tempdb`，机制见 8.3），走 `runProcedureCall`/`readProcedureParameters` 这两条弹窗自己用的路径，建四个探针过程（安静、体内先 `SELECT` 两次、`OUTPUT` 带初值、空值与数值字面量）→ 执行 → 核对 → 删除。**MSSQL 全绿，同时暴露两处 40 多条单测一条没拦住的静默缺陷**：① `sys.parameters.is_output` 是 `bit`，go-mssqldb 交回来的是 Go `bool`，扫进 `int64` 直接报 `converting driver.Value type bool ("false") to a int64` → 目录读取**每次都失败**，界面上永远退化成手工填参数而用户不知道本该能自动列出（同仓库 `schema_actions.go` 读 `is_nullable` 用的就是 `bool`，是一处不一致）；② T-SQL 的 `OUTPUT` 是双向的，但 `mssqlScript` 只给 `IN OUT` 那档赋初值，而目录里根本没有 IN OUT 一档，于是用户在 OUT 行填的值被丢掉（实测 `SET @io = @io * 2` 拿到 NULL 而不是 42）→ 改为**填了值就 `DECLARE @p T = <字面量>`、留空仍保持裸 DECLARE**，逐字节断言里既有的 `DECLARE @count int;` 不受影响，另补 `TestMSSQLOutParamSeedsDeclareOnlyWhenFilled`。MySQL/Oracle **不跟改**：这两家的 OUT 形参进过程时本就取不到实参值，赋初值只会让脚本看起来做得到而实际做不到。**MySQL 与 Oracle 两档本次没跑成**：本机 MySQL 端口开着但配置里没有连接、Oracle 无 1521 监听，闸门会直接 Fail 并说明怎么补（见 10.1/10.3）。顺带修掉闸门自己的两处坑：`t.Cleanup` 里复用已 `defer cancel()` 的 context 会让 DROP 撞上 `context canceled` 而把探针留在库里（现在建之前先容忍失败地 DROP，残渣自愈）；「按状态选分支」式的空值断言写错了对象（IN 形参不开变量，`@n = NULL` 内联在 EXEC 上）。gofmt、全量 test、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建（字节数不变、哈希变，见第九节） |
 | 09-22 | **【副本】** DataGrid 表头横线改用 `ColorBorderLight`（原 `ColorOutlineVariant`），改 `internal/ui/components/datagrid.go` 一行：表头那条是网格与外框相接的边界，与五成强度的行分隔线同色时表头看着像又一行数据（两档分工写进 3.7）。连带 `cmd/themecheck` 的 `af-edge`——它采的就是这条线的右端点，断言里的色名跟着换成 `gp.BorderLight`，几何含义一字未动。同批**查清 `themecheck` 三条长期误报的根因，产品配色代码零改动**：`sel-bar` 与深浅两板 `row-sel` 在本次动手之前就是红的（把 `datagrid.go` 临时还原回 HEAD 复跑做了对照定性），症状是采到 `#A78BFA`/`#241A45`/`#EDE9FE`——这三个值正是强调色 **purple** 的 dark / darkContainer / lightContainer 三档，不是色板漂移也不是选中色不跟主题：`applayout.NewShell()` 会构建设置视图，其 `NewView` 里就按 `%APPDATA%\DBOpsStudio2026\app_settings.json` 的持久化偏好调 `ApplyPreferences`，本机「设置 → 强调色」选中的紫于是把整套断言染了色。修法是在 `NewShell()` 之后补 `theme.SetAccent(config.AccentBlue)` 把闸门钉回色板基线（机制与理由写进 3.12），闸门从此与个人偏好解耦；用户选紫时界面本就该是紫，这与「选中色要和主题色一致」那条要求并不冲突。gofmt、全量 test、vet(amd64+386) 全绿，`themecheck` 由 3 红转 37 项全绿 |
+| 09-23 | **【副本】** 按用户「弹窗里面的确认取消按钮调整下，确认关闭改成确认，取消加上图标，其他相同的弹窗也要这么改」统一**全部 6 个弹窗**的动作区（约定与闸门见新增的 3.10.3）：取消 / 关闭一侧补 `icons.IconX`，确认一侧补新手抄的 `icons.IconCheck`，并把「确认关闭」「确认删除」「退出程序」三枚主按钮的标签统一缩成**「确认」**——动词已经在弹窗标题里（「确认关闭查询页」「确认删除」「确认退出」），按钮重复一遍只是把主按钮拉宽，窄弹窗里先顶到折行的总是它。落点：`sql_query`（关闭页签确认、重命名对象的「保存」补 `IconSave`、执行存储过程弹窗的「关闭」）、`settings`（删除确认，原 `IconTrash` 让位给 `IconCheck`——删除的动作性由标题与红色 `ButtonFilled` 承担）、`layout.Shell`（退出确认）、`mssql_profiler`（高级筛选「应用」补 `IconCheck`）、`ssh_terminal`（SFTP 弹窗，主按钮标签仍按动作走 创建/删除/重命名，图标固定对勾）。**新增闸门 `internal/ui/components/dialog_button_gate_test.go`：扫源码而不是逐弹窗断字段**——新弹窗不会登记进任何清单，只有全量扫描拦得住；`matched < 10` 的兜底防的是正则或目录结构变了之后闸门静默扫不到东西（哑掉的闸门比没有闸门更糟）。取证用一次性 headless 探针（跑完即删）：深/浅两主题的「确认关闭查询页」与深色的「重命名对象」，`✕ 取消` / `✓ 确认` / `💾 保存` 三枚图标全部画对位置。纯界面改动，业务逻辑与 SQL 路径零接触；`IconWindowClose` 仍在标题栏关闭按钮上，未变成死符号。gofmt、全量 test（13 包）、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建为 x64 `31,405,056` / x86 `23,838,208` 字节（见第九节） |
 
 ---
 

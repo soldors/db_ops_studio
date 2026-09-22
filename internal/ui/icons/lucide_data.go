@@ -14,6 +14,10 @@ var lucidePaths = map[string][]string{
 	IconChevronRight: {
 		"M 9 6 L 15 12 L 9 18",
 	},
+	IconCheck: {
+		// Lucide "check"：弹窗里「确认」一侧的对勾，与「取消」一侧的 IconX 成对。
+		"M 20 6 L 9 17 L 4 12",
+	},
 	IconCode: {
 		// Lucide "code"：< / > 斜括号对。
 		"M 16 18 L 22 12 L 16 6",
@@ -205,6 +209,7 @@ const (
 	IconChevronDown    = "chevron-down"
 	IconChevronRight   = "chevron-right"
 	IconChevronUp      = "chevron-up"
+	IconCheck          = "check"
 	IconCode           = "code"
 	IconCollapse       = "collapse"
 	IconCopy           = "copy"

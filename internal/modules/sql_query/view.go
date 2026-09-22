@@ -311,8 +311,8 @@ func NewView() *View {
 		QueryTab: components.NewChip("Query_ERP.sql", icons.IconNavQuery),
 		NewTab:   components.NewChip("", icons.IconPlus),
 
-		closeCancel: components.NewButton("取消", "", components.ButtonTonal),
-		closeOK:     components.NewButton("确认关闭", icons.IconX, components.ButtonFilled),
+		closeCancel: components.NewButton("取消", icons.IconX, components.ButtonTonal),
+		closeOK:     components.NewButton("确认", icons.IconCheck, components.ButtonFilled),
 		Execute:     components.NewIconButton(icons.IconPlay, "执行 (F5)"),
 		CancelQuery: components.NewIconButton(icons.IconStop, "停止"),
 		Format:      components.NewIconButton(icons.IconSparkles, "美化 SQL"),
@@ -409,8 +409,8 @@ func NewView() *View {
 	v.closeCancel.OnClick = func() { v.confirmClose = false }
 	v.closeOK.OnClick = func() { v.confirmClosePage() }
 	v.schemaRenameName = components.TextField{Placeholder: "请输入新的对象名称", Width: unit.Dp(320)}
-	v.schemaRenameCancel = components.NewButton("取消", "", components.ButtonTonal)
-	v.schemaRenameSave = components.NewButton("保存", "", components.ButtonFilled)
+	v.schemaRenameCancel = components.NewButton("取消", icons.IconX, components.ButtonTonal)
+	v.schemaRenameSave = components.NewButton("保存", icons.IconSave, components.ButtonFilled)
 	v.schemaRenameCancel.OnClick = v.closeSchemaRename
 	v.schemaRenameSave.OnClick = v.saveSchemaRename
 
@@ -419,7 +419,7 @@ func NewView() *View {
 	v.execProcRun = components.NewButton("执行", icons.IconPlay, components.ButtonFilled)
 	v.execProcStop = components.NewButton("取消执行", icons.IconStop, components.ButtonTonal)
 	v.execProcTabBtn = components.NewButton("在查询页签中打开", icons.IconCode, components.ButtonTonal)
-	v.execProcCloseBtn = components.NewButton("关闭", "", components.ButtonTonal)
+	v.execProcCloseBtn = components.NewButton("关闭", icons.IconX, components.ButtonTonal)
 	v.execProcCopy = components.NewIconButton(icons.IconCopy, "复制脚本")
 	v.execProcCopy.Ghost = true
 	v.execProcHeaderClose = components.NewIconButton(icons.IconX, "关闭 (Esc)")
