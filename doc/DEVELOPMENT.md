@@ -906,7 +906,7 @@ db_ops_studio_ui/
 | Phase 6 | 动作控件点击后键盘焦点归还原持有者（focus home，见 3.13） | ✅ 已完成，业务逻辑零改动 |
 | Phase 6 | 自适应列宽内容指纹改逐字节混合（补等长替换漏测，见 3.7） | ✅ 已完成 |
 | Phase 6 | 查询结果集默认行数上限（设置中心「数据库与查询」，读取阶段熔断，见 3.19） | ✅ 已完成。**按用户当日要求新增的产品能力**，不在 1:1 原型里，且改动了结果集读取路径（不是纯换肤） |
-| Phase 6 | 「执行存储过程」图形弹窗（元数据形参表 + 三方言 OUT 回读 + 脚本预览，见 6.3.5） | ✅ 已完成。**按用户当日要求新增的产品能力**，不在 1:1 原型里，且新增了一条对数据库的 SQL 执行路径（不是纯换肤），回补基线需另行授权 |
+| Phase 6 | 「执行存储过程」图形弹窗（元数据形参表 + 三方言 OUT 回读 + 脚本预览，见 6.3.5） | ✅ 已完成，MSSQL 一档已于 09-23 用 `DBOPS_LIVE` 实机闸门跑绿并修掉两处静默缺陷；MySQL/Oracle 两档闸门已就位、缺凭据与监听未跑（见 10.1/10.3）。**按用户当日要求新增的产品能力**，不在 1:1 原型里，且新增了一条对数据库的 SQL 执行路径（不是纯换肤），回补基线需另行授权 |
 | Phase 6 | 原型独有功能（格式化输出面板、执行计划图、锁等待时间线） | ⏸ 按约定搁置，待产品确认 |
 | Phase 6 | Win7 SP1 裸机视觉验收与回并基线 | ⏳ 未开始 |
 
@@ -1146,6 +1146,18 @@ db_ops_studio_ui/
   问题 + 对象名引号 + MySQL 宽表收形），后半是四张走真实 `input.Router` 的 UI 图（行内「×」只删自己那一行、
   元数据行的「×」点不到、执行中 Esc 不关窗、卡片右缘控件不出框）。坐标全部由命中区扫出来（`revealKick`/
   `revealFromRight`），没有写死像素。
+- **实机跑出来的两处缺陷（2026-09-23，只在真连上 SQL Server 后才显形，40 多条单测一条没拦住）**：
+  ① `readMSSQLProcedureParameters` 把 `sys.parameters.is_output` 扫进 `int64`，而 go-mssqldb 对 `bit`
+  列交回来的是 Go `bool` → 目录读取必报 `converting driver.Value type bool ("false") to a int64`，
+  后果不是报错而是**每次都静默退化成手工填参数**（名称/类型/方向全得用户重敲一遍）。同仓库的
+  `schema_actions.go` 读 `is_nullable`/`is_identity` 用的就是 `bool`，这里是一处不一致。
+  ② `mssqlScript` 只给 `IN OUT` 那档的 `DECLARE` 赋初值，而 T-SQL 目录里根本没有 IN OUT（`OUTPUT`
+  一律映射成 OUT），于是用户在 OUT 行填的值被丢掉：`SET @io = @io * 2` 拿到的是 NULL。改成
+  OUT 只要填了值就 `DECLARE @p T = <字面量>`，**留空仍保持裸 DECLARE**（不把「没填」变成一次显式 NULL 赋值，
+  也不动逐字节断言里既有的 `DECLARE @count int;`）。MySQL/Oracle 不跟改：这两家的 OUT 形参进过程时
+  本来就拿不到实参值，赋初值只会让脚本看起来能做实际做不到的事。
+  两处都由 `exec_procedure_live_test.go` 补了闸门（见 8.3），并且验证了「过程体内先 SELECT 若干次」时
+  主结果与 OUT 表仍分得对、`回写''中文` 的转义在真实服务端往返一致。
 
 ### 6.4 API 调试器核心实现
 
@@ -1349,6 +1361,9 @@ go test ./internal/... -count=1
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./internal/... ./cmd/...
 GOOS=windows GOARCH=386  CGO_ENABLED=0 go vet ./internal/... ./cmd/...
 go run ./cmd/themecheck                      # UI 像素回归闸门，见 6.7
+
+# 实机闸门（默认全 SKIP，需要有能连上的库；见 8.3 说明与 10.3）
+DBOPS_LIVE=mssql go test ./internal/modules/sql_query -run TestLive -count=1 -v
 ```
 
 当前结果（2026-09-22，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发
@@ -1413,6 +1428,11 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 OUT `SELECT` 必须排在批处理最后、MySQL 的会话变量别名与 `INOUT` 的 `SET` 前置、Oracle 的绑定槽位与方向），
 UI 层 4 条走真实 `input.Router` 的跨帧点击（行内「×」只删自己那一行、元数据行的「×」点不到、执行中 Esc 不关窗、
 卡片右缘控件不出框），可点坐标一律由命中区扫出。
+**实机闸门**在 `sql_query/exec_procedure_live_test.go`（见 10.3）：真连数据库、建探针过程、走弹窗同一条
+`runProcedureCall` 路径执行、核对 OUT 回读与目录形参方向，再删掉过程。默认三条全 SKIP，`DBOPS_LIVE` 既当开关
+也当白名单（`mssql,mysql` 只放行点到的方言；`all` 全放行）。探针落点：MSSQL 固定 `tempdb`，MySQL 用配置里的库，
+Oracle 用登录用户自己的 schema，都能被 `DBOPS_LIVE_DATABASE` 覆盖；建之前先容忍失败地 `DROP`，所以中途被打断
+留下的残渣下次会自己收掉。**这条闸门是单元测试抓不到的两处缺陷唯一的网**（见 6.3.5 末尾）。
 列表行三态的闸门分两层：`select_box_popup_test.go` 的 `TestOptionVisualRowsDistinguishable` 与
 `TestOptionVisualSelectedIsThemePrimary` 纯函数断言（三档两两 ≥16 通道、选中档必须取自主色且不得等于
 `SecondaryContainer`），`cmd/themecheck` 的 `dropdownLadderShots` 则合成真实指针事件，把展开后的下拉渲染成像素，
@@ -1429,10 +1449,11 @@ UI 层 4 条走真实 `input.Router` 的跨帧点击（行内「×」只删自�
 
 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|
-| `bin/DbOpsStudio.exe` | x64 | 31,404,544 字节 | `BAB40CA4DB08523AE4BB96EBB5087C92A26FA85A7BA9EFB10D25D8F10B1D640E` |
-| `bin/DbOpsStudio-x86.exe` | x86 | 23,838,208 字节 | `5435748EBDD8D68105F9EA8E78BE3AAC4A99FCB0017FD13F6414445858AE2BF7` |
+| `bin/DbOpsStudio.exe` | x64 | 31,404,544 字节 | `6576E409D70E27AE494363BFA8FD357F1192D792D83CCEB8AB08BF5FA27E4399` |
+| `bin/DbOpsStudio-x86.exe` | x86 | 23,838,208 字节 | `DEB37139C7ECA60BDF7962FE49D8C5223CFA54CC7779FE0BE95F1C9071F8654E` |
 
-> 2026-09-22 随「执行存储过程」图形弹窗一并重建（见 6.3.5 与第十一节同日行）。
+> 2026-09-23 随「执行存储过程」弹窗的两处实机缺陷修复重建（见 6.3.5 与第十一节同日行）；
+> 上一份是 2026-09-22 随弹窗功能一并构建的。
 
 > 窗口标题末尾带构建标记（副本为 `20260903a-ui`，冻结基线为 `20260903a`），用于确认运行的是哪一份产物。
 > 哈希只用于辨认「同一次构建」：PE 头里有链接时间戳，源码不变重新构建哈希也会变，因此比对哈希前要先看字节数是否一致。
@@ -1448,8 +1469,12 @@ UI 层 4 条走真实 `input.Router` 的跨帧点击（行内「×」只删自�
 - MSSQL XEvent 临时会话的真实创建 / 销毁。
 - Oracle V$SESSION 轮询与 10046 Trace 的真实数据库验证。
 - SQL 查询模块真实执行、Schema 树真实加载已实现；仍需在 MSSQL/Oracle/MySQL/MariaDB 真实库验证权限、超大结果集、中文对象名、特殊字符标识符和不同字符集。
-- 「执行存储过程」弹窗（6.3.5）的三方言 OUT 回读目前只有单测覆盖脚本与结果集分类，真实库仍需逐条确认：
-  MSSQL 依赖「OUT 的 `SELECT` 是批量里最后一条语句」这个前提，过程体内自带 `SELECT` 或触发器回显时排序要复验；
+- 「执行存储过程」弹窗（6.3.5）的三方言 OUT 回读：脚本与结果集分类有单测，**实机那一条已落成 `DBOPS_LIVE` 闸门**
+  （`exec_procedure_live_test.go`，见 8.3）。2026-09-23 已在真实 SQL Server 2019 上跑绿，并当场揪出两处静默缺陷
+  （`is_output` 的 `bit`→`bool` 扫描、OUTPUT 形参初值被丢掉，详见 6.3.5 末尾）。
+  **MySQL 与 Oracle 两路仍未跑过**：本机没有对应连接（MySQL 端口开着但无凭据，Oracle 无监听），
+  闸门会直接 Fail 并说明原因。逐条待确认的内容见 10.3 与下面的三家分工：MSSQL 靠「OUT 的 `SELECT` 是批量里
+  最后一条语句」这个前提（过程体内自带 `SELECT` 已实测切分正确，触发器/嵌套过程回显仍待验）；
   MySQL 走会话变量，必须确认两次查询落在同一条连接上（换连接读到的是 NULL）且 `IN OUT` 的 `SET` 前置生效；
   Oracle 的绑定变量对 `REF CURSOR`、对象类型与超长 `VARCHAR2` 的组合未实测。
 - API 模块真实业务接口联调；核心 HTTP 请求链路已完成，仍需使用实际环境验证鉴权、代理、自签名证书和大响应接口。
@@ -1599,12 +1624,19 @@ UI 层 4 条走真实 `input.Router` 的跨帧点击（行内「×」只删自�
   削峰还剩两刀**未授权**：`applyResult` 的双写（3.17 实测 78MB）与流式导出（3.19 已说明它同时是导出口径的变更），
   以及一行 `debug.SetGCPercent`。
 - 「执行存储过程」图形弹窗（2026-09-22 新增，见 6.3.5）：① 三种方言各挑一个真带 OUT 参数的手工过程跑一遍，
-  看 OUT 表里的**值**是否回得来（MySQL 那条最可疑：会话变量必须在同一条连接上读，闸门只测了脚本与收形）；
+  看 OUT 表里的**值**是否回得来——**MSSQL 一档已于 2026-09-23 用实机闸门跑过**（临时库里建四个探针过程：
+  安静过程、体内先 `SELECT` 两次、`OUTPUT` 带初值、空值/数值字面量），OUT 值、转义、主结果与 OUT 表的切分、
+  目录形参方向全部正确，并因此修掉两处静默缺陷（见 6.3.5 末尾）；**MySQL 与 Oracle 两档缺凭据/缺监听，
+  闸门已就位但一次没跑过**（MySQL 那条最可疑：会话变量必须在同一条连接上读，脚本与收形之外全靠实机）；
   ② 参数表 6 行以上时列表内滚动手感、行高 28dp 在 125%/150% DPI 下输入框是否仍可点可编辑（进程内闸门按 1px/dp 量）；
   ③ 脚本预览框在长语句（十几个参数）下的换行与横向溢出；④ 「在查询页签中打开」后连接/数据库上下文是否跟着过去；
-  ⑤ 中文参数名、带 `%`/括号/空格的类型文本是否被校验拦在弹窗里而不是拼进脚本；⑥ 执行中点「取消」是否真的
+  ⑤ 中文参数名、带 `%`/括号/空格的类型文本是否被校验拦在弹窗里而不是拼进脚本（带引号的中文值在真实服务端
+  往返一致这一条 MSSQL 已实测）；⑥ 执行中点「取消」是否真的
   立刻回到可编辑状态（`context.Cancel` 到驱动层的生效延迟只有实机量得出来）。
-  **Oracle 用户需知**：复制出去或在页签里跑的那份 `DECLARE … BEGIN … END;` 不回显 OUT 值，要看 OUT 只能点「执行」。
+  跑法：`DBOPS_LIVE=mssql,mysql,oracle go test ./internal/modules/sql_query -run TestLive -count=1 -v`，
+  用例会在探针落点 `CREATE`/`DROP` 名为 `zz_qds_probe_*` 的过程，所以 `DBOPS_LIVE` 也当白名单用
+  （不点名就不跑；落点见 8.3）。**Oracle 用户需知**：复制出去或在页签里跑的那份 `DECLARE … BEGIN … END;`
+  不回显 OUT 值，要看 OUT 只能点「执行」。
 
 ---
 
@@ -1732,6 +1764,7 @@ UI 层 4 条走真实 `input.Router` 的跨帧点击（行内「×」只删自�
 | 09-22 | **【副本】** 按用户要求「查看全部标签页功能，展开后，右侧增加关闭按钮」，给「显示所有标签」浮层每行右端加「×」（新增 6.3.4 记录全部要点）。三处不是想当然就能写对的地方：① **动作走 `askClosePage` 而不是 `closePage`**——前者才带「编辑器有内容先弹确认」+ `delete(v.pageChips, id)` + `syncPageSelection()`，直接关会悄悄丢掉用户写的 SQL 并留下脏 chip；② **父子命中区不互相屏蔽**：第一版按「子区更晚登记、吃掉按下」的直觉写，实测点「×」同时触发了整行的 `switchPage`（`activePage` 先被指到 2、`closePage` 再夹回 1，症状是「关一个标签，选中跳一格」）。翻 vendored 源码定性：`io/pointer/doc.go` 那句「events go to h2」讲的是**兄弟**，父子走 `io/input/pointer.go` 的 `hitTest`（沿命中树向上收，只要 `pass` 为真）+ `deliverEvent`（对整串 handler 逐个投递，只给最前的那个标 `pointer.Foremost`，而 `gesture.Click` 不看它），于是父子同帧都报 `Clicked()`；正确写法是在行那一层先判「×」再判行（`components.Chip` 靠 `OnClose` 后直接 `return` 达到同一互斥）。这条不变量记进 3.9；③ 行内用 `Flexed(1)` 把「×」顶到右端时，标题项必须如实回报整宽（`Constraints.Min.X = Max.X`），否则撞上 3.9 那条「Flex 按回报尺寸累加」——「×」会贴回文字后面，且**不报错、只有渲染出来才看得见**。浮层关掉一个后保持打开便于连续清理，两个例外当帧撤：弹了确认框（浮层是延迟绘制的真命中区，压在弹窗上会抢按下）、列表空了（否则 `tabOverflowOpen` 悬真，下次新建页签自己冒出来）。行末右内缩 4dp→6dp 让「×」离开卡片边框。新增闸门 2 条（`TestTabOverflowCloseRemovesThatTabOnly` 断 `activePage` 纹丝不动 + `pageChips` 不残留 + 浮层仍开；`TestTabOverflowCloseWithUnsavedSQLAsksConfirm` 断有内容先弹确认、页签不掉、浮层当帧撤），夹具 `revealClose` 从右边缘往左扫且**断命中点落在右端 40px 内**（②③两条缺陷都会让它失败）。gofmt、全量 test（13 包）、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建为 x64 `31,235,584` / x86 `23,680,000` 字节（见第九节）。基线同源，**回补需另行授权** |
 
 | 09-22 | **【副本】** 按用户要求「存储过程右键执行存储过程功能，增加图形化功能，现在只是一个代码……是弹窗方便还是单独一个标签页方便」实现「执行存储过程」图形弹窗（形态定为**弹窗**，理由与全部细节见新增的 6.3.5；视觉稿 `doc/prototype_exec_procedure.html` 先行）。新增 `internal/modules/sql_query/exec_procedure.go`（不含任何 Gio import：形参目录读取、三方言脚本生成、执行与 OUT 回读）+ `exec_procedure_view.go`（排版）。① **脚本与执行同源**：预览框、复制、「在查询页签中打开」和真正发出去的语句都出自 `execProcedureCall.script()`／`oracleBlock()`，不是两份近似实现。② **OUT 回读三家没有共同子集**：MSSQL 把 `SELECT … AS [参数], … AS [值]` 钉成批处理的最后一条语句，由 `readProcedureBatch` 按「最后一个结果集」分拣；MySQL 的 go-sql-driver 根本不支持 OUT，改走会话变量 `@P_SP_OUT_n` 并在**同一条 `*sql.Conn`** 上补发第二条 SELECT（换连接读到的是 NULL），再由 `narrowMySQLOutParams` 收成与前两家同形的两列；Oracle 执行用 `sql.Named(槽位, sql.Out{…})` 绑定变量，**复制出去的脚本不回显 OUT**（PL/SQL 的 OUT 只能靠宿主变量带出），这一条按原样写进注释与文档而不是假装做得到。③ 值全部按类型落成字面量（空=`NULL`、MSSQL 宽文本 `N'…'`、Oracle `DATE '…'`/`TO_DATE(…)`、`BOOLEAN` 用 `TRUE`/`FALSE` 而不是 `1`，否则 PLS-00382），手工行的参数名与类型分别过 `procParamNamePattern`/`procTypePattern`——不过这道门，「类型」那一栏就是注入向量。④ 目录读不到就退化成手工填参、并把数据库的原话留在提示条里；元数据行锁死、手工行可编且带「×」。⑤ 右键动作语义变更：`schemaMenuSQL("execute_procedure", …)` 改为返回空串（弹窗独占这条 SQL），`mysql_test.go` 里「菜单生成裸 CALL」的旧断言随之改写。⑥ 踩到 3.9 那条 Flex 规矩的**反向**分支（该段本次一并补齐）：卡片右缘三个控件原本用「回报整宽的 `Rigid`」当弹簧，结果按钮在 `Max.X=0` 的约束里排版、再按自然宽度被摆到容器外彻底画不出来；改 `gio.Flexed(1, execProcSpring)`，并由 `TestExecProcedureEdgeControlsStayInsideCard` 锁住。闸门 `exec_procedure_test.go`：三家方言各一份逐字节脚本断言 + 按类型字面量 + 校验首个问题 + 对象名引号 + MySQL 宽表收形，另加 4 条走真实 `input.Router` 的 UI 用例（行内「×」只删自己那一行、元数据行的「×」点不到、执行中 Esc 不关窗、右缘控件不出框），可点坐标全部由命中区扫出。gofmt、全量 test（13 包）、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建为 x64 `31,404,544` / x86 `23,838,208` 字节（见第九节）。**这是新增的一条对数据库的 SQL 执行路径，不属换肤；基线没有此功能，回补需另行授权** |
+| 09-23 | **【副本】** 按用户「跑一下 10.3 列的三种方言测试用例」把执行存储过程弹窗的 OUT 回读**真的连库跑了一遍**：新增 `internal/modules/sql_query/exec_procedure_live_test.go`（`DBOPS_LIVE` 既当开关也当方言白名单，MSSQL 探针固定建在 `tempdb`，机制见 8.3），走 `runProcedureCall`/`readProcedureParameters` 这两条弹窗自己用的路径，建四个探针过程（安静、体内先 `SELECT` 两次、`OUTPUT` 带初值、空值与数值字面量）→ 执行 → 核对 → 删除。**MSSQL 全绿，同时暴露两处 40 多条单测一条没拦住的静默缺陷**：① `sys.parameters.is_output` 是 `bit`，go-mssqldb 交回来的是 Go `bool`，扫进 `int64` 直接报 `converting driver.Value type bool ("false") to a int64` → 目录读取**每次都失败**，界面上永远退化成手工填参数而用户不知道本该能自动列出（同仓库 `schema_actions.go` 读 `is_nullable` 用的就是 `bool`，是一处不一致）；② T-SQL 的 `OUTPUT` 是双向的，但 `mssqlScript` 只给 `IN OUT` 那档赋初值，而目录里根本没有 IN OUT 一档，于是用户在 OUT 行填的值被丢掉（实测 `SET @io = @io * 2` 拿到 NULL 而不是 42）→ 改为**填了值就 `DECLARE @p T = <字面量>`、留空仍保持裸 DECLARE**，逐字节断言里既有的 `DECLARE @count int;` 不受影响，另补 `TestMSSQLOutParamSeedsDeclareOnlyWhenFilled`。MySQL/Oracle **不跟改**：这两家的 OUT 形参进过程时本就取不到实参值，赋初值只会让脚本看起来做得到而实际做不到。**MySQL 与 Oracle 两档本次没跑成**：本机 MySQL 端口开着但配置里没有连接、Oracle 无 1521 监听，闸门会直接 Fail 并说明怎么补（见 10.1/10.3）。顺带修掉闸门自己的两处坑：`t.Cleanup` 里复用已 `defer cancel()` 的 context 会让 DROP 撞上 `context canceled` 而把探针留在库里（现在建之前先容忍失败地 DROP，残渣自愈）；「按状态选分支」式的空值断言写错了对象（IN 形参不开变量，`@n = NULL` 内联在 EXEC 上）。gofmt、全量 test、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建（字节数不变、哈希变，见第九节） |
 | 09-22 | **【副本】** DataGrid 表头横线改用 `ColorBorderLight`（原 `ColorOutlineVariant`），改 `internal/ui/components/datagrid.go` 一行：表头那条是网格与外框相接的边界，与五成强度的行分隔线同色时表头看着像又一行数据（两档分工写进 3.7）。连带 `cmd/themecheck` 的 `af-edge`——它采的就是这条线的右端点，断言里的色名跟着换成 `gp.BorderLight`，几何含义一字未动。同批**查清 `themecheck` 三条长期误报的根因，产品配色代码零改动**：`sel-bar` 与深浅两板 `row-sel` 在本次动手之前就是红的（把 `datagrid.go` 临时还原回 HEAD 复跑做了对照定性），症状是采到 `#A78BFA`/`#241A45`/`#EDE9FE`——这三个值正是强调色 **purple** 的 dark / darkContainer / lightContainer 三档，不是色板漂移也不是选中色不跟主题：`applayout.NewShell()` 会构建设置视图，其 `NewView` 里就按 `%APPDATA%\DBOpsStudio2026\app_settings.json` 的持久化偏好调 `ApplyPreferences`，本机「设置 → 强调色」选中的紫于是把整套断言染了色。修法是在 `NewShell()` 之后补 `theme.SetAccent(config.AccentBlue)` 把闸门钉回色板基线（机制与理由写进 3.12），闸门从此与个人偏好解耦；用户选紫时界面本就该是紫，这与「选中色要和主题色一致」那条要求并不冲突。gofmt、全量 test、vet(amd64+386) 全绿，`themecheck` 由 3 红转 37 项全绿 |
 
 ---

@@ -280,7 +280,10 @@ func (call execProcedureCall) mssqlScript() (string, error) {
 			continue
 		}
 		declares = append(declares, "DECLARE "+name+" "+strings.TrimSpace(param.Type))
-		if param.Direction == procParamInOut {
+		// T-SQL 的 OUTPUT 是双向的：变量里的初值会进过程。目录只能告诉我们「是 OUT」，
+		// 用户在 OUT 行填了值就必须带进去，否则界面看到的和执行出去的不是一份数据。
+		// 没填值时保持裸 DECLARE，别把留空变成一次显式 NULL 赋值。
+		if param.Direction == procParamInOut || strings.TrimSpace(param.Value) != "" {
 			declares[len(declares)-1] += " = " + literal
 		}
 		arguments = append(arguments, name+" = "+name+" OUTPUT")
@@ -476,6 +479,8 @@ func readMSSQLProcedureParameters(ctx context.Context, conn *sql.Conn, node *Sch
 	if schema != "" {
 		qualified = schema + "." + object
 	}
+	// is_output 是 bit 列，驱动交回来的是 Go bool；扫进 int64 会让整个目录读取报
+	// "converting driver.Value type bool" 而失败，界面只能退化成手工填参数。
 	rows, err := conn.QueryContext(ctx, `SELECT p.name, t.name, p.max_length, p.precision, p.scale, p.is_output
 FROM sys.parameters p JOIN sys.types t ON t.user_type_id = p.user_type_id
 WHERE p.object_id = OBJECT_ID(@p1) ORDER BY p.parameter_id`, qualified)
@@ -491,7 +496,7 @@ WHERE p.object_id = OBJECT_ID(@p1) ORDER BY p.parameter_id`, qualified)
 			maxLength int64
 			precision int64
 			scale     int64
-			isOutput  int64
+			isOutput  bool
 		)
 		if err := rows.Scan(&name, &typeName, &maxLength, &precision, &scale, &isOutput); err != nil {
 			return nil, err
@@ -509,7 +514,7 @@ WHERE p.object_id = OBJECT_ID(@p1) ORDER BY p.parameter_id`, qualified)
 			}
 		}
 		direction := procParamIn
-		if isOutput != 0 {
+		if isOutput {
 			// T-SQL 的目录里没有 IN OUT 标记：OUTPUT 形参既能回读也带着调用方的初值，
 			// 按 OUT 处理最保守——它至少不会把用户填的值丢掉。
 			direction = procParamOut

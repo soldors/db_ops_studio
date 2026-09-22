@@ -50,6 +50,35 @@ func TestMSSQLProcedureScriptKeepsDeclareExecSelectInOneBatch(t *testing.T) {
 	}
 }
 
+// T-SQL 的 OUTPUT 形参是双向的：目录只能告诉我们是 OUT，用户在 OUT 行填了初值
+// 就必须带进过程（实机上是拿不到的，症状是「填了值过程里读到 NULL」）。留空时保持
+// 裸 DECLARE，别把「没填」变成一次显式 NULL 赋值。
+func TestMSSQLOutParamSeedsDeclareOnlyWhenFilled(t *testing.T) {
+	call := execProcedureCall{
+		Profile: &config.ConnectionProfile{Type: config.ProfileMSSQL},
+		Object:  "[dbo].[p_orders]",
+		Params: []*execProcParam{
+			{Name: "seeded", Type: "int", BaseType: "int", Direction: procParamOut, Value: "21"},
+			{Name: "blank", Type: "nvarchar(20)", BaseType: "nvarchar", CharLen: 20, Direction: procParamOut},
+		},
+	}
+	want := strings.Join([]string{
+		"DECLARE @seeded int = 21;",
+		"DECLARE @blank nvarchar(20);",
+		"EXEC [dbo].[p_orders] @seeded = @seeded OUTPUT, @blank = @blank OUTPUT;",
+		"SELECT N'seeded' AS [参数], CONVERT(nvarchar(max), @seeded) AS [值]",
+		"UNION ALL",
+		"SELECT N'blank' AS [参数], CONVERT(nvarchar(max), @blank) AS [值];",
+	}, "\n")
+	script, err := call.script()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if script != want {
+		t.Fatalf("script =\n%q\nwant\n%q", script, want)
+	}
+}
+
 func TestMySQLProcedureScriptRoutesOutParamsThroughSessionVars(t *testing.T) {
 	call := execProcedureCall{
 		Profile: &config.ConnectionProfile{Type: config.ProfileMySQL},
