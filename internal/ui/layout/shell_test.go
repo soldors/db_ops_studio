@@ -15,8 +15,9 @@ import (
 	"db_ops_studio/internal/version"
 )
 
-// TestShellLayoutSmoke 使用离屏 layout.Context 渲染 6 个模块视图，
-// 用于捕获布局阶段 panic 与空尺寸回归。
+// TestShellLayoutSmoke 使用离屏 layout.Context 渲染 7 个模块视图，
+// 用于捕获布局阶段 panic 与空尺寸回归。工作台是程序启动时的默认页，
+// 它排在第一位：这一屏炸了就没有「界面起不来」以外的后果了。
 func TestShellLayoutSmoke(t *testing.T) {
 	th := theme.New()
 	shell := NewShell()
@@ -28,7 +29,7 @@ func TestShellLayoutSmoke(t *testing.T) {
 	}
 
 	for _, id := range []ModuleID{
-		ModuleMSSQL, ModuleOracle, ModuleQuery, ModuleAPI, ModuleSSH, ModuleSettings,
+		ModuleHome, ModuleMSSQL, ModuleOracle, ModuleQuery, ModuleAPI, ModuleSSH, ModuleSettings,
 	} {
 		shell.Active = id
 		func() {

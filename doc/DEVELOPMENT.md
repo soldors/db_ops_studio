@@ -4,7 +4,7 @@
 > 更新日期：2026-09-23
 > 关联文档：`/doc/AGENT.md`（唯一权威开发规范）、`/doc/db_ops_studio_complete_suite.html`（UI 一比一复刻原型）、`/doc/index.html`（早期 MD3 原型，仅作参考不再对齐）
 
-> 本文对应副本版本 **`1.5.0+ui`**（语义化版本，规则见 8.4；2026-09-23 起弃用 `20260903a-ui` 这类日期标记）。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
+> 本文对应副本版本 **`1.6.0+ui`**（语义化版本，规则见 8.4；2026-09-23 起弃用 `20260903a-ui` 这类日期标记）。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
 
 ---
 
@@ -80,7 +80,7 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
 | 目标体积 | 20~35 MB |
 | 数据目录 | `%APPDATA%\DBOpsStudio2026\` |
 | 凭据加密 | AES-256-GCM，写入 `app_config.enc` |
-| 历史存储 | 纯 Go SQLite `modernc.org/sqlite`，写入 `history.db` |
+| 历史存储 | 纯 Go SQLite `modernc.org/sqlite`，`internal/db/history.go` 的 `HistoryStore`（**有库无接线**：`OpenHistoryStore`/`Insert`/`Query` 全仓库零生产调用点，`history.db` 目前不会被任何执行路径写入，见 6.8 第 3 节第 3 条） |
 | 图标 | Lucide 风格，24×24 视口，线框图标，禁用彩色 Emoji |
 | 设计语言 | Dark Ops（工业曜黑）/ Slate Pro（冷灰浅色）双主题高信息密度桌面体系，1:1 对齐 `doc/db_ops_studio_complete_suite.html` |
 | 界面密度 | Desktop Compact：按钮 26~30dp、表格行 24~28dp、正文 12sp、表格 11.5sp |
@@ -1569,18 +1569,21 @@ API 调试器当前定位为 DB & Ops Studio 内置的轻量 REST 调试器，�
 |---|---|---|
 | `view-config` | `internal/modules/settings`（凭据配置页） | 44dp 工具栏 `Band`；左侧 Profile 列表 36dp 小标题 + 右边框细线；右侧表单 `Inset{Pad16}` + `Card` |
 | `view-settings` | `internal/modules/settings/global_settings.go` | `ColorSurface` 铺底；顶部 36dp 标题带；左树 `ColorSurfaceContainerLow`（`Min.X=settingsSectionWidthMin`）+ `FillRect` 右边线；右详情 `ColorSurface`；底部 24dp 状态带 |
-| （原型无此分区） | `internal/modules/home` | 副本独有的首页总览，原型只有 9 个 `view-*`（无 home）。仅同步视觉语言：44dp 标题带 → `Inset{Pad16}` 内 KPI 行（`metricCard`：`ColorSurfaceContainer` + `RadiusLg` + `FontMetric 20` 等宽大数字）→ 面板（`Band(PaneTabHeight)` 标题带 + `Inset{Pad12}` 主体） |
+| （Phase 6 时无此分区） | `internal/modules/home` | 副本独有的首页总览，原型只有 9 个 `view-*`（无 home）。仅同步视觉语言：44dp 标题带 → `Inset{Pad16}` 内 KPI 行（`metricCard`：`ColorSurfaceContainer` + `RadiusLg` + `FontMetric 20` 等宽大数字）→ 面板（`Band(PaneTabHeight)` 标题带 + `Inset{Pad12}` 主体）。**2026-09-23 起本行只描述换肤那一轮**：该视图已按 `view-bench` 整块重构，见下表与 6.8 |
 | `view-sql` | `internal/modules/mssql_profiler` | 44dp 工具栏 `Band`、筛选条 `Band(ButtonHeightMini+Pad12)`、32dp 详情页签带 `Band`；事件表平面化；「耗时(ms)」列 `DurationHeat` |
 | `view-ora` | `internal/modules/oracle_profiler` | 44dp 工具栏 `Band` + 32dp 详情页签带 `Band`；会话表平面化；「耗时(ms)」列 `DurationHeat`（1500ms 满格、>800ms 琥珀档） |
 | `view-query` | `internal/modules/sql_query` | 36dp 页签栏 `Band(TabBarHeight)`（溢出菜单弹出点 `Offset(x=宽, y=36dp)`；无页签时只留「+」，执行条以下换成整块 `ColorSurface` 背景，见 6.3.3）；40dp SQL 执行条 `Band(ExecBarHeight, ColorSurfaceContainer)`；左侧对象树 `ColorSurfaceContainerLow` + 搜索行 + `border-r`；编辑器 `ColorEditorSurface`；结果区 32dp 页签带 + 平面 Grid + 24dp 状态带 |
 | `view-api` | `internal/modules/api_client` | 44dp 工具栏 `Band` + 3 处分区小标题 `Band`；请求/响应分栏平面化；状态码走徽章语义色 |
 | `view-ssh` | `internal/modules/ssh_terminal` | 44dp 主机/连接工具栏 `Band`；终端表面 `ColorTerminalSurface`；底部快捷命令条用 `Min.Y=QuickBarHeight` + `FillRect` **顶**边细线（原型是 `border-t`，不能套自带 `border-b` 的 `Band`）；SFTP 列表平面化 |
 | `view-format` | `internal/modules/format` | 44dp 工具栏 `Band` → 32dp 面板小标题带（右端"N 字符"或状态文字，错误态 `ColorError`）→ `ColorEditorSurface` + `Inset{Pad12}` 编辑器，占位符 `ColorOutline` |
-| `view-bench` | ❌ 无对应模块 | 原型独有，按约定搁置（见下） |
+| `view-bench` | `internal/modules/home`（2026-09-23 落地） | Phase 6 那轮按「无对应模块」搁置，后经 6.8 四条口径批准重构：KPI 四卡（`Band` 标题带 + `metricCard`）→ 纳管资产卡网格（★ 收藏 / 快捷入口按类型路由）→ 阻塞链面板（只读 + 跳转，无 KILL）→ 本次会话事件流（`MergeFeed`，「另有 N 条」收口） |
 
 **刻意未做（遵循"设计图中没有的功能先放置"）**：
 
-- `view-bench` 的集群态势大盘（环境切换器、健康度脉冲、QPS/等待趋势线）——代码侧无数据源，不造假数据；首页因此只沿用原型的卡片语言，不加趋势线。
+- `view-bench` 的集群态势大盘里三样东西**至今仍未做**，口径见 6.8 第 5 小节拍定结果：环境切换器（无「环境」实体，
+  Profile 只有实例级连接信息）、健康度脉冲与 QPS/等待趋势线（无时序采样，不造假数据）、⌘K 命令面板。
+  2026-09-23 之后已落地的是四带本身（数字只画真拿得到的，无源处显示「未采集 · 原因」）。
+  首页因此只沿用原型的卡片语言，不加趋势线。
 - 原型格式化页的"输入 / 输出"双只读编辑器——新增第二个 editor 需要新的状态与数据流，属功能改动而非换肤。
 - 图形化执行计划、阻塞关系图——保留既有文本/树形实现，只同步配色与密度。
 
@@ -1601,6 +1604,200 @@ API 调试器当前定位为 DB & Ops Studio 内置的轻量 REST 调试器，�
 ```bash
 go run ./cmd/themecheck      # 输出 40/40 PASS + 14 张截图
 ```
+
+---
+
+### 6.8 工作台按原型重构：设计方案与落地结果（2026-09-23，**已落地**）
+
+用户指令「开始按照原型图重构工作台界面」。原型 `doc/db_ops_studio_complete_suite.html` 的
+`id="view-bench"` 段（**行 242-784**）与重构前的 `internal/modules/home/view.go`（303 行）**不是同一张界面**：
+原型是「全局多集群运维主控台」，重构前是「三张 KPI 卡 + 快捷入口 + 一句空态」。
+按本项目的评审节奏（方案先落文档、认可后才改代码，见 `AGENT.md` 与本节末尾），本节先给现状取证与建议落法，
+第 5 小节是当时的待拍板清单（**四条口径已逐条拍定，结果写在每条末尾**），
+**第 6 小节是落地后的实际形态与闸门**。
+
+#### 1. 原型分了四带（逐带走原型行号）
+
+| # | 原型 | 行 | 内容 |
+|---|---|---|---|
+| ① | 全局态势栏 | 245-358 | 上行：环境下拉（带健康圆点）+ 资产健康 Pill 组（正常/警告/离线）+ 实时毫秒时钟 + 「全量巡检体检」按钮；下行：4 张指标卡（QPS / IOPS / P99 / 活跃阻塞），前三张带 SVG sparkline 走势，第四张整卡红色告警态 |
+| ② | 活跃死锁 / 阻塞拓扑链 | 364-472 | 红框面板；标题条 = ping 圆点 + 「复制排障简报」+「转至 SQL 跟踪」；正文按事件列出 ROOT BLOCKER（SPID/用户/主机/锁类型 + 语句）与级联挂起会话，每事件配「终止阻塞源 (KILL 54)」+「深入诊断」 |
+| ③ | 常用纳管实例矩阵 | 475-661 | 「(4 / 16 实例在线监控)」+「管理全部资产」；4 列卡片：状态点、名称、引擎徽章、地址、**两条水位条（CPU/内存）**、底行指标（连接池 / 等待事件 / 复制延迟 / SSH 在线）+ 2 个动作按钮 |
+| ④ | 发射台 + 审计事件流 | 664-781 | `grid-cols-12`：左 5 列「运维快捷发射台」（2×2 四张带图标底色的卡 + 「⌘K 快速唤醒」+ 底部「DDL 防误触」护栏条）；右 7 列「最近运维排查与审计事件」（时间戳 + 引擎徽章 + 语句 + 结果，`max-h-48` 内滚 + 「导出审计」） |
+
+#### 2. 现状逐带对照（`home/view.go`）
+
+- ① **缺**：现在只有一条 36dp 标题带（`layoutTitle` 行 117-138，三个图标按钮）与三张 KPI 卡
+  （`layoutMetrics` 行 140-177）。KPI 里「已连接会话」是**写死的 "0"**（行 147），`StatusText` 同样写死
+  「已连接会话 0 个」（行 89-95）。
+- ② **完全没有**。
+- ③ 只有资产总数，没有逐资产卡片，也没有水位条。
+- ④ 「快速开始」三行（`quickStart` 行 214-224）+「常用操作」四按钮（`commonActions` 行 271-280）
+  ≈ 发射台的四个动作，但**没有 2×2 卡形、没有 ⌘K、没有护栏条**；「历史查询」（`layoutHistory` 行 294-303）
+  是硬编码字符串「暂无近期慢 SQL / 异常记录」，**没有数据源**。
+
+#### 3. 挡路事实（以下每条都在 2026-09-23 用 grep/Read 亲眼核对过行号）
+
+1. **指标没有来源，不是「没接线」**。仓库里不存在任何 CPU / IOPS / QPS / P99 采集：MSSQL 抓到的
+   `TraceEvent` 只有 `DurationMS/CPU/Reads/Writes/ErrorNo/Severity`
+   （`internal/modules/mssql_profiler/engine.go:30-51`，**无等待/阻塞列**），Oracle 侧的
+   `seconds_in_wait/wait_class/blocking_session` 只在轮询 SQL 里（`oracle_profiler/engine.go:273-274,362-364,460-461`），
+   且**只有 TNS 嗅探跑起来才有的数据**。所以 ①下行 4 张卡与 ③ 的水位条按原型逐格画，只能画成**假数字**。
+2. **阻塞拓扑链：Oracle 半边是现成的，MSSQL 半边要新写直连查询**。
+   `oracle_profiler/blocker.go:4/11/36`（`BlockerNode`/`BuildBlockerTree`/`Flatten`）已经在按
+   `blocking_session` 构链；MSSQL 只有死锁 XML 解析（`mssql_profiler/deadlock.go:32,65-121`），
+   **没有** `sys.dm_exec_requests` 的阻塞链查询。要做 ② 的 MSSQL 那一半＝新增一条直连 SQL 能力，
+   并且要按驱动类型映射闸门实机验（见记忆「数据库驱动类型映射与实机闸门」）。
+3. **审计事件流有库无接线**。`internal/db/history.go` 是完整的：`OpenHistoryStore`（行 38）、
+   schema（行 57-73）、`Insert`（行 76）、`Query(kind,limit)`（行 89）、三种 kind（行 14-18）——
+   但**全仓库零个生产调用点**（`grep OpenHistoryStore|HistoryStore` 只命中定义与本文件），
+   API 历史只在内存（`api_client/view.go:74,101,1173`），SQL 查询侧连内存历史都没有。
+   本文第 34 与 83 行却写着「写入 `history.db`」——**文档比代码乐观，这一处要么补接线要么改文档**，
+   认可清单里单列。另注意第〇节红线：两份产物共用 `%APPDATA%\DBOpsStudio2026\`，
+   真接 `history.db` 之前得先确认不会两边同时写。
+4. **③ 的「常用/置顶」有数据模型、零消费**。`AppSettings.Favorites` 的注释直接写着「工作台置顶展示」
+   （`internal/config/appsettings.go:30-31`），`IsFavorite`（行 52-60）/`ToggleFavorite`（行 62-78）都在，
+   但 `grep IsFavorite|ToggleFavorite` 显示**除自身测试外无人调用**。也就是说这一带是「等的就是工作台」的既有半成品。
+5. **⌘K 没有落点**。`internal/ui/layout/shell.go` 里没有任何键事件（`grep "key\."` 零命中），
+   切页只有 `s.Active = ModuleX`（行 164-176 的工作台回调装配、行 355-360 的导航点击），
+   带参跳转只有一条既有通路：`OnOpenQueryProfile → queryView.OpenWithProfile`（行 168-171）。
+   做「快速唤醒」＝新建全局键分发 + 命令面板浮层，比工作台本身还大一截。
+6. **UI 基座缺两件**：`components` 里没有折线/Sparkline（`grep Sparkline` 只在 `ssh_terminal/palette.go:52`
+   注释里作为规划出现），水位条只有 `HeatCell`（`components/heat_cell.go:71`）与传输用的
+   `material.ProgressBar`（`ssh_terminal/view.go:3036`）。徽章 `Badge`（`badge.go:14-61` 四态）与
+   胶囊 `NewChip`（`chip.go:28`）可直接复用；色板 token 齐（`theme/palette.go:17-79`，含 Success/Warning/Error/Info
+   三件套与只准可视化用的 Cyan/Purple）。
+
+#### 4. 建议落法（按带；口径＝**布局 1:1 照原型，数字只画真拿得到的**）
+
+- **① 态势栏**：形状照原型（上行 pill 组 + 时钟 + 一个动作按钮，下行四卡）。取真值的部分：
+  资产总数与「按引擎分的正常/未知」由 `config.LoadProfiles()`（`profile.go:37-60`）现算；
+  已连接会话数改为**真值**——给 `ssh_terminal.Workspace` 加一个只读计数方法（它内部已在数
+  `phase == phaseConnected`，见 `workspace.go:316-335`，只是没导出），Shell 每帧把三个模块的运行态
+  汇成一个快照注进 home（同一条 2s 节流的采样通道，见 `shell.go:149-162`，不新起 goroutine）。
+  QPS/IOPS/P99 三卡在无采集时显示**「未采集」+ 一句为什么**，不写假数字；sparkline 一并留空态。
+  第四卡（活跃阻塞）等 ② 落地后接真值。时钟是真时钟（`time.Now`），但**不为此每秒重绘整窗**——
+  时钟文本只在 home 那一格被 `invalidate` 驱动，或干脆 1s 粒度并说明代价。
+- **② 阻塞链**：一期做**只读展示 + 两个跳转**（「转至 SQL 跟踪」→ `ModuleMSSQL`/`ModuleOracle`，
+  「深入诊断」同理），数据来自两个跟踪引擎的既有会话表与 `BuildBlockerTree`。**「KILL 阻塞源」按钮一期不做**：
+  它是对生产库的破坏性远端动作，放首页且没有确认/审计/权限门槛，风险与这一屏的价值不成比例；
+  真要做，方向是「走既有确认弹窗 + 写进审计流」，另立一条待拍板。
+- **③ 实例矩阵**：这一带是全案里**唯一「数据完全真实」**的——卡片来自 `LoadProfiles()`，
+  「常用」置顶来自 `Favorites`，引擎徽章来自 `ProfileType`，地址行来自 `Host/Port/Database/Service`。
+  水位条一期换成真东西：该资产的跟踪是否在跑（MSSQL `Engine.Running()` `engine.go:222`、
+  Oracle `TNSProxy.Captured()` `tnsproxy.go:132`）、SSH 是否有活动会话、最近一次查询耗时（若 ④ 落地）。
+  ★ 收藏切换是一颗新按钮（`ToggleFavorite` 已在，等消费点）。
+- **④ 左半（发射台）**：纯样式重构，四个动作与 `OnNewQuery/OnGoTrace/OnGoFormat/OnGoSSH` 现有回调一一对得上
+  （`shell.go:164-176`），照原型画 2×2 卡。**「⌘K 快速唤醒」一期不做**（见第 3 节第 5 条：那是新基座能力）。
+  护栏条只画**真实状态**（如「DDL 确认已开启」当且仅当设置里真开了；现在只有 `ConfirmOnExit` 这类），
+  「校验凭据」那颗按钮指向主密钥/加密存储状态——`config/secretstore.go:12,34` 能给出「加密存储可用」这一条真话。
+- **④ 右半（审计流）**：先接**内存版**（各模块已有的运行态事件，跨模块只读聚合，重启即清、界面上写明「本次会话」），
+  落 `history.db` 的那一步是**单独一件有代价的事**（要动 SQL 执行与 API 发送两条业务路径 + 双产物共写问题），
+  放认可清单里让用户拍。
+- **随附**：`home` 目前只 import `config/components/icons/theme`（`view.go:12-15`）。要读三个模块的运行态，
+  **方向定为「Shell 每帧把只读快照喂给 home」**（`home` 不 import 业务模块），
+  避免 `home → mssql_profiler/oracle_profiler/ssh_terminal` 的反向依赖把基座搅成一团。
+  内存按 <500M 红线：新增的是常数级快照结构 + 一屏卡片，不引入按事件增长的切片。
+
+#### 5. 待拍板清单（2026-09-23 已逐条拍定，结果写在每条末尾）
+
+1. **口径**：布局 1:1 照原型，**数字只画真拿得到的**，无源处显示「未采集」而不是原型的演示值。
+   → **认可**。所以 ① 的三张走势卡与 ③ 的水位条一期都是空态，验收时不要把它判成「没做完」。
+2. **① 的四张指标卡**：a) 一期「未采集」空态（推荐）；b) 现在就去写 MSSQL/Oracle 的采集 SQL（新的直连能力 +
+   实机闸门，工期明显变长）；c) 撤掉下行这四卡，只留上行。 → **选 a**。采集能力另立项。
+3. **② 阻塞链**：a) 一期只读 + 跳转，不给 KILL（推荐）；b) 连 KILL/断开一起做（必须配确认弹窗与审计写入）。
+   → **选 a**。破坏性远端动作一期不上首页。
+4. **④ 审计流的数据落点**：a) 内存版「本次会话」（推荐，先让这一带有真东西）；b) 直接接 `history.db`
+   （真审计、跨重启，代价＝改两条业务执行路径 + 双产物共写问题 + 本文第 34/83 行那句描述从此成真）。
+   → **选 a**。`history.db` 仍是「有库无接线」，第 83 行已按现状改成真话。
+5. **一期范围里不做**：⌘K 全局命令面板、环境/集群这一层实体（仓库里只有平铺的 `ConnectionProfile`，
+   没有 Environment 概念，新建它等于改配置存储格式＝按 8.4 判 **MAJOR**）。 → **确认都不做**。
+   原型的「环境」下拉与「⌘K 快速唤醒」文字在一期界面里**不出现**，不画成 disabled 占位。
+6. **版本档位**：这一整包是新增用户可见能力 → **MINOR**（`1.5.0+ui` → `1.6.0+ui`）。
+   若第 4 条选了 b（改了存储行为），仍不必升 MAJOR：`history.db` 不是既有读回格式。 → **按 MINOR 走**。
+
+#### 6. 落地结果（2026-09-23，代码已改）
+
+四条口径全部按第 5 小节的拍板执行。下面是实际落点，行号均为改动后核对过的位置。
+
+**文件与职责**
+
+| 文件 | 行数 | 职责 |
+|---|---|---|
+| `internal/modules/home/snapshot.go` | 199（新增） | 纯数据层：`FeedLimit`(16)、`AssetCard`(20)、`Chain`(42)、`FeedEvent`(53)、`Snapshot`(65)、`assetOrder`(79)、`ChainOrder`(95)、`healthCounts`(103)、`MergeFeed`(117)、`EngineBadge`(128)、`CardFromProfile`(149) |
+| `internal/modules/home/view.go` | 865（重写） | 四带渲染。`feedRows=6`(23)、`assetCols=4`(26)、`StatusText`(105)、`metricSpecs`(214)、`metricValue`(293)、`layoutChains`(312)、`assetHead`(528)、`assetWidgets`(633) |
+| `internal/ui/layout/workbench.go` | 359（新增） | 跨模块装配。限流与回调 `syncWorkbench`(31)/`toggleAssetFavorite`(50)，纯函数 `buildWorkbenchSnapshot`(102) 及其分料 `assetCards`(123)/`oracleChains`(154)/`mssqlDeadlockChains`(184)/`workbenchFeed`(275) |
+| 四个模块侧 `workbench.go` | 31-58（新增） | 只读访问器：MSSQL/Oracle 的 `Running/ProfileName/CapturedCount/RecentEvents`、Oracle 的 `SessionSnapshot`、SSH 的 `ConnectedTargets`、API 的 `RecentRequests`（`RequestRecord` 是 `sessionHistory` 的**别名**，不是第二个结构体） |
+| `internal/modules/oracle_profiler/blocker.go` | 132（重写） | 见下面「修掉的既有缺陷」 |
+| `internal/ui/layout/shell.go` | — | 接线：`homeView.OnGo*/OnReload/OnToggleFavorite`(183-197)、`syncWorkbench` 在 `Layout` 里于布局前调用 |
+
+依赖方向没有变松：`home` 仍然只 import `config/components/icons/theme`，**不 import 任何业务模块**；
+所有跨模块读取集中在 `ui/layout/workbench.go`，且以纯函数 `buildWorkbenchSnapshot(in, at)` 收口，
+闸门直接构造 `workbenchInputs` 就能验，不必先拉起五个模块。
+
+**四带各自的数据源（以及无源处现在显示什么）**
+
+| 带 | 真数据来自 | 无源处 |
+|---|---|---|
+| ① 态势栏 | Pill 组：`healthCounts` + `Snapshot.Sessions`；四张指标卡：`MSSQLEvents+OracleEvents`、SSH 在线数、资产数、链数 | 没有任何 CPU/IOPS/QPS/P99 采集器，所以「未采集」只写在**大数字位那一处**，副行只写原因（`metricSpecs:212`、`metricValue:291`）；四档共用同一行高，空态不会把卡撑错位 |
+| ② 阻塞链 | Oracle：`SessionSnapshot()` → `BuildBlockerTree`；MSSQL：`xml_deadlock_report` → `ParseDeadlockReport` | 两路跟踪都没跑 ⇒ 一句「未采集：…都没在运行」；**没有 KILL**，只给两个跳转图标按钮 |
+| ③ 资产矩阵 | `LoadProfiles()` + `AppSettings.Favorites` + 跟踪绑定名 + `ConnectedTargets()` | 原型的两条水位条换成「这一屏此刻有没有人在用它」三态；**没有「离线」档**，因为程序不主动探活 |
+| ④ 发射台 + 事件流 | 四个动作复用既有回调；事件流汇 MSSQL 死锁/`error_reported`、Oracle `Status=="BLOCKED"`、API 全部请求 | 普通 `sql_batch_completed` 与 `ACTIVE` 会话**刻意不入选**，否则六行会被刷成滚屏；只存在内存里，界面上写明「退出程序即清空，未写入 history.db」 |
+
+**修掉的既有缺陷：`BuildBlockerTree` 在真机上永远构不出链**
+
+读代码时发现的，不是测出来的：旧实现用 `SessionRow.Key()`（含 `Serial`）在索引里找父节点，
+而 `GV$SESSION` 的 `BLOCKING_SESSION` 只给 SID、不给 Serial ⇒ 真机轮询回来的每一行都查不到父，
+全部自成链头，② 带在 Oracle 侧恒为空。次生问题：两台互指的真死锁会形成 `A→B→A`，
+`Flatten` 顺着递归就栈溢出。现在按 `blockerID{inst,sid}`（`blocker.go:15`）建索引，
+父查不到 / 父是自己 / `createsCycle`(107) 判定会成环 ⇒ 该等待自成链头，孩子按 `SecondsInWait` 降序。
+回归在 `blocker_test.go`（6 条），其中 `TestBuildBlockerTreeLinksBySIDNotSerial` 在旧实现下必失败。
+
+**三处「代码早就写完、一直没有调用点」的东西拿到了调用点**：`BuildBlockerTree`、
+`ParseDeadlockReport`（连带 `SampleDeadlockReport` 从「只有自己的测试在用」变成闸门夹具）、
+以及 `AppSettings.Favorites`——`config/appsettings.go:30-31` 那句注释「工作台置顶展示」到这一版才有消费点。
+
+**几条落定时踩到的具体规则**
+
+- **限流**：`workbenchReloadGap = 2s`，且只在 `Active == ModuleHome` 时重算；切页签把 `benchAt` 清零、
+  「刷新」按钮与收藏写盘走 `force`。原因是 `config.LoadAppSettings()` 每次调用都读盘，逐帧折快照
+  等于把文件 IO 摊进每一帧。
+- **链的额度按来源分**：`workbenchChainLimit = 3` 是**每个来源**各三份（`workbench.go:23`），不是合并后统一截断——
+  死锁链没有等待秒数、排序恒在末位，统一截断会让 Oracle 链一多就把 MSSQL 死锁整个挤出看板。
+- **事件流不套第二层滚动**：内存里留到 `FeedLimit=50`，一屏只画 `feedRows=6`，多出来的报「另有 N 条更早的事件」。
+  外层已经是整页滚动，再叠一层就是两个滚动区抢同一个滚轮（见 3.12 同类记录）。
+- **收藏星从 14dp 扩到 22dp 见方并补悬停底色**（`assetHead:528`）：14dp 的星紧贴资产名，
+  指点落在两像素缝里就不算点它，收藏于是是整页最难点中的动作。
+- **态势栏的三枚胶囊与右侧摘要之间补一道 `Pad12` 缝**（`layoutPills`）：`Badge` 只带内衬、不带外边距，
+  而摘要那句走 `Flexed(1)` 紧贴其后，实渲染下粘成「0 终端会话资产 3 个 · 收藏 1 个」一句。
+  这一处同样是**只有真渲染才看得见**——像素断言全窗扫描都不覆盖它。
+- **「推到最右」的弹簧只能写 `gio.Flexed(1, gio.Spacer{}.Layout)`**：Gio 的 `Flex` 按子件**回报**的宽度推进，
+  `gio.Flexed(1, … return gio.Dimensions{})` 回报 0，后面的按钮于是静默贴回左边的文字——实渲染里
+  「管理全部资产」挤在「(3 个资产 · 0 个已接入监控)」后面（首个命中点 x=262 / 窗宽 1180），
+  阻塞链行右侧那截红色等待时长同理。`material.Label` 恰好会把宽度抬到 `Constraints.Min.X`，
+  所以「Flexed 里放一句字」能顶开、放空结构体顶不开，这个不对称正是它容易被漏掉的原因
+  （3.9 与本仓库的 Gio 不变量条目早就记过这条，本次仍在新代码里复发，说明**要靠闸门而不是记忆**）。
+  闸门：`TestEveryWorkbenchActionIsClickable` 补断「管理全部资产」的首个命中点 x ≥ 900——
+  **换回空占位该断言必失败**，已实测（回退后 x=262 FAIL）。
+- **动作控件按资产 ID 缓存、`OnClick` 建好时一次写定**（`assetWidgets:633`）：逐帧重新赋值正是 3.12 里
+  themeCard 点不动的成因；`TestAssetActionsAreCachedAndRoutedByType` 直接把这条不变量钉住。
+
+**闸门（27 条落在四个文件里：新增 25 条 + `view_test.go` 由 2 条重写为 5 条）**
+
+- `home/snapshot_test.go` 6 条：置顶序、无「离线」档、事件流排序与截断、链按等待降序、徽章覆盖四种 `ProfileType`、地址行取数。
+- `home/view_test.go` 5 条：状态栏跟快照走、指标卡不许编数（含「未采集」只出现在数字位一处）、
+  卡片动作缓存与按类型分派、**1180×900 全窗逐点合成点击要求 15 个动作全部可点**、五种快照组合的布局不炸。
+- `oracle_profiler/blocker_test.go` 6 条：见上。
+- `ui/layout/workbench_test.go` 10 条：空输入不凭空造内容、监控/收藏归属、Oracle 链上屏形态、
+  示例死锁 → `SID 54 · OrderSyncService · APP-01` 挡住 `SID 89 · ReportWorkerJob · APP-02`、
+  两来源额度、事件流混排且普通 batch 不入选、限流四分支、`NewShell` 交出第一份快照、文本工具。
+- `TestShellLayoutSmoke` 的模块表补上 `ModuleHome`：工作台是程序启动时的默认页，之前反而不在离屏冒烟里。
+- 一次合成点击走**两帧**：路由器在 `r.Frame` 里才把队列事件派发进本帧注册的输入区，只走一帧会把每一击
+  记到上一个坐标上（`view_test.go` 的 `click`）。扫描步长 20×16，小于窗内最小目标，保证连续命中区里至少落进一个采样点。
+
+**按边界没做**：KILL/断开会话、⌘K 全局命令面板、环境/集群实体、`history.db` 接线、SVG sparkline、
+CPU/内存水位条、实时毫秒时钟（不为一行文本每秒重绘整窗）。原型里这些元素在界面上**不出现**，
+也没有画成 disabled 占位。
 
 ---
 
@@ -1673,7 +1870,8 @@ DBOPS_LIVE=mssql go test ./internal/modules/sql_query -run TestLive -count=1 -v
 当前结果（2026-09-23，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发
 + DataGrid 列排序 + SelectBox 下拉键盘导航 + 列表行三态统一 + 查询默认行数上限 + 撤掉结果集分页条
 + 结果框收起按钮图标化 + 标签浮层行内关闭 + 执行存储过程图形弹窗 + 排序箭头预留 + 结果集选中格并入主题选中档
-+ SSH 终端多会话标签页 + SSH 终端 ANSI 配色分档 + SFTP 面板重排与批量传输）：
++ SSH 终端多会话标签页 + SSH 终端 ANSI 配色分档 + SFTP 面板重排与批量传输 + 终端本地着色
++ 工作台按原型 `view-bench` 重构）：
 `go1.20` 下 `gofmt -l` 无输出；
 `go test ./internal/... -count=1`
 全部 `ok`（config / api_client / home / mssql_profiler / oracle_profiler / settings / sql_query /
@@ -1787,6 +1985,33 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
 网格侧的标志位**默认关闭**，所以 `terminal_test.go` 里那些按 run 断言历史行的既有用例一个字都不用改。
 `scheme.bold()` 在纯函数层只换槽位不叠 attr，因此着色结果与「远端发了 `SGR 1;34`」同形而不共享状态。
 
+工作台的闸门分三层，共 27 条，机制见 6.8 第 6 小节。**纯数据层**在 `home/snapshot_test.go`（6 条）：
+置顶序且不改入参、`healthCounts` 只有「监控中/未监控」两档（程序不主动探活，画不出「离线」）、事件流按时间倒序
+且超额截断、链按等待时长降序、引擎徽章覆盖四种 `ProfileType`、`CardFromProfile` 的地址行按类型取数
+（API 取 `BaseURL`、Oracle 取 `Service` 而不是 `Database`、无端口只留主机）。
+**装配层**在 `ui/layout/workbench_test.go`（10 条）：全部走纯函数 `buildWorkbenchSnapshot(in, at)`，
+不为了造一个 Shell 先拉起五个模块——空输入不许凭空长出内容、监控归属只认「跟踪绑定名 == 资产名」与
+「终端名在 `ConnectedTargets()` 里」、Oracle 链上屏形态、`SampleDeadlockReport()` 必须解出
+「`SID 54 · OrderSyncService · APP-01` 挡住 `SID 89 · ReportWorkerJob · APP-02`」、两来源各自的额度
+（合并后统一截断会让 0 秒的死锁恒被挤出）、事件流混排且普通 `sql_batch_completed` 与 `ACTIVE` 会话不入选、
+限流四分支（不在首页不算、窗口内不算、过窗算、`force` 绕窗）。
+**交互层**在 `home/view_test.go`（5 条）：`TestEveryWorkbenchActionIsClickable` 在 1180×900 离屏窗口里
+从上到下逐点合成真按下/抬起，要求 15 个动作（四个发射台格、两个跳转、刷新、管理全部资产、四张卡的
+「查询」与收藏星）**全部**能被点着，可点坐标一律由扫描得出；一次试击走**两帧**，因为路由器要到
+`r.Frame` 才把队列事件派发进本帧注册的输入区，只走一帧会把每一击记到上一个坐标上（步长 20×16 小于
+窗内最小的目标）。`TestAssetActionsAreCachedAndRoutedByType` 直接钉住「同一资产 ID 每帧拿到的是同一批控件」
+与「每张卡的动作认得自己那张卡的类型」，正是 3.12 themeCard 那类事故的网。
+`oracle_profiler/blocker_test.go`（6 条）锁住本轮修掉的既有缺陷：按 SID 而不是 `Key()`（含 Serial）构链、
+互指死锁必须恰好断一条边且孩子不再往下、乱序 8 轮输入的孩子序恒定。
+`TestShellLayoutSmoke` 的模块表补上 `ModuleHome`——工作台是启动默认页，之前反而不在离屏冒烟里。
+另有一次不属闸门的眼镜活：`cmd/themecheck` 导出的 `module-home.png` 深/浅两张实拍图逐带走查时，抓到
+「未采集」在同一张指标卡里出现两次（大数字位一句、副行前缀又一句），已改 `metricSpecs`（`view.go:214`）
+让副行只写原因——`TestMetricCardsNeverInventNumbers` 事后补了断言，但**这一类只有真渲染才看得见**，
+像素断言与全窗扫描都报不出。同一轮走查还抓到三处：★ 收藏星的命中区太小（见 6.8 第 6 小节）、
+态势栏的胶囊与右侧摘要粘成一句（`layoutPills` 补 `Pad12`），以及「管理全部资产」没被推到最右
+（`gio.Flexed(1, … return gio.Dimensions{})` 回报 0 宽，Gio 按回报值推进）——三处都已写成规则，
+最后那一处另补了坐标闸门。
+
 基线遗留结果（2026-09-02，属于 `db_ops_studio` 发布线，仅作历史保留）：`go1.20.14` 下
 `go test ./... -count=1` 全部通过；`go vet ./...` 通过；x64/x86 构建通过。新增 SFTP 本地路径
 焦点/文本接收、文件/目录选择、下载目录自动创建/目标冲突改名、SSH 设置目录选择和原生选择器
@@ -1824,18 +2049,21 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
 
 | 版本 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|---|
-| `1.5.0+ui` | `bin/DbOpsStudio.exe` | x64 | 31,519,232 字节 | `15625A0077773BE26CABA63D39FDEDCDAFCAFCEBEA1A611F29A57EB7D949B68` |
-| `1.5.0+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 23,945,216 字节 | `CB9855519102B0BD6C107B70268E2FF9084686C58A458AC75C42E3000FE64080` |
+| `1.6.0+ui` | `bin/DbOpsStudio.exe` | x64 | 31,660,032 字节 | `A2C0BC75C531996F64258AF1171CE698DA9D826C9153066CFF9EC4A2A772E4C2` |
+| `1.6.0+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 24,068,096 字节 | `E7F62EC9EFA5C9C0F5B44F807CB985149A029A06F8D288F4F2D619490D1B545D` |
 
-> 2026-09-23 随「SSH 终端本地着色：提示符 + 关键字」重建（设计与取舍见 6.5.5、实机核对见 10.3 末条）。
-> 是新增的用户可见能力并且多了一个设置项，按 8.4 走 **MINOR 一档**（`1.4.1+ui` → `1.5.0+ui`）。
-> 改动全部编进字节码（四条正则与 `highlightRuns` 的切分、设置树新增那片叶子与它的详情段），所以两份产物都
-> 变大了：x64 +11,776 字节、x86 +13,312 字节——量级与 `1.3.0+ui` 那档（+5,632/+3,584，一整张 16 色表）相称，
-> 比面板级的 `1.4.0+ui`（+77,824/+74,240）小一个量级。**不是新依赖**：`regexp` 早就被 `mssql_profiler`、
-> `api_client`、`oracle_profiler` 链接进产物了。两份增量一多一少这点没有解释，只记成事实——本节末尾
-> 「哈希只用于辨认同一次构建」那条说了，字节数本身不是验收对象。上一份 `1.4.1+ui` 的哈希记在这里备查：
-> x64 `6D1DD390…AD7C05F` / x86 `4230BEAD…D4656D3D`。本表的号必须与 `version.Current` 一致——
-> `internal/version` 的第三条闸门就是查这件事。
+> 2026-09-23 随「工作台按原型 `view-bench` 重构」重建（四条口径与落点见 6.8、实机核对见 10.3 末条）。
+> 是新增的用户可见能力（四带真数据看板 + 跨模块快照装配 + 收藏置顶），按 8.4 走 **MINOR 一档**
+> （`1.5.0+ui` → `1.6.0+ui`）。改动全部编进字节码（`home/snapshot.go` 与 `view.go` 的四带、
+> `ui/layout/workbench.go` 的装配、四个模块侧只读访问器、`blocker.go` 的按 SID 构链），两份都变大：
+> x64 +140,800 字节、x86 +122,880 字节——比面板级的 `1.4.0+ui`（+77,824/+74,240）大一档，
+> 与「整块重写一个视图 + 四个模块侧新增只读访问器 + Shell 侧装配」的范围相称。
+> **不是新依赖**：本轮 `go.mod` 一个字没动。
+> 上一份的哈希照例记在这里备查：`1.5.0+ui` x64 `15625A00…D949B68` / x86 `CB985551…FE64080`，
+> 再上一份 `1.4.1+ui` x64 `6D1DD390…AD7C05F` / x86 `4230BEAD…D4656D3D`。
+> **其中 `1.5.0+ui` 那串 x64 在文档里只写了 63 位十六进制**（抄录时掉了一位，SHA-256 应为 64 位），
+> 而该二进制已被本次构建覆盖、无从复核，所以它只能当「一次构建的近似指纹」用，不要拿去做校验比对。
+> 本表的号必须与 `version.Current` 一致——`internal/version` 的第三条闸门就是查这件事。
 
 > 上一份 `1.4.1+ui`：2026-09-23 随「SFTP 上传行退回列表上方」重建（用户退回上一条的一处越界，口径见 6.5.4 末的**当日更正**、
 > 实机核对见 10.3 第 ⑩ 条）。纯布局回退、没有新增能力，按 8.4 走 **PATCH 一档**（`1.4.0+ui` → `1.4.1+ui`）。
@@ -1917,7 +2145,8 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
 
 副本 Phase 6 换肤后的 UI 欠账：
 
-- 原型 `view-bench` 集群态势大盘（环境切换器、健康度脉冲、QPS/等待趋势线）无对应模块与数据源，按约定整块搁置。
+- 原型 `view-bench` 的**静态壳已按 6.8 落地**（2026-09-23），这里剩下的欠账只有当时拍定的边界：环境切换器、
+  健康度脉冲与 QPS/等待趋势线、⌘K 命令面板（无数据源或无实体，见 6.8 第 5 小节口径 ①④）。
 - 原型格式化页是"输入 / 输出"双只读面板，副本仍为单编辑器：加第二个 editor 需要新增状态与数据流，属功能改动而非换肤。
 - 热力条目前只有 `DurationHeat` 一个预设，且只挂在 MSSQL / Oracle 跟踪的「耗时(ms)」列；API 响应耗时、
   Oracle 等待事件、结果集行数等数值列仍需按各自量级补量程/告警常量（同一把尺子量所有指标会失真）。
@@ -2129,6 +2358,34 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
   另需实机确认的是**该不该染**这类判断：`inactive`、`token`、`passive` 不得上色（闸门按词边界锁住了），
   但真机上 `--passive` 这种命令行参数、日志里的 `error_count=0` 会不会仍然被染而判为噪声——
   若判为噪声，收口方式是**缩关键字表**而不是放松词边界或加例外词。
+- 工作台按原型 `view-bench` 重构（2026-09-23 新增，见 6.8 第 6 小节）：进程内闸门覆盖的是「纯函数怎么拼、
+  动作点得到点不到」，以下七条只有真机给得出答案。
+  ① **真数据下的链行长相**：拿一台真有阻塞的 Oracle 与一次真有死锁的 MSSQL 各看一遍——`Root`/`Victims`
+  三段文本是「`SID 54 · OrderSyncService · APP-01`」这种拼法，程序名与机器名一长，右侧 `WaitText`（红色那截）
+  与 `Flexed` 空占位谁先被挤、会不会整行换行把卡片撑高（闸门只按 1180×900 与 820×620 两档跑，且 820 档只断「不 panic」）。
+  Oracle 那条还依赖 `GV$SESSION` 可见（见第十一节 08-26 行的授权缺失），账号权限不全时这里应当是**空态而不是错态**。
+  ② **三张「未采集」卡凑在一屏**：没开任何跟踪时，QPS/等待/阻塞计数会同时落到「未采集」，读起来像「界面没做完」
+  还是像「实话」需要眼睛判（口径 ① 定的是宁可空着）。若判为前者，改的是**文案与卡片排布**，不是去造一个演示数字。
+  ③ **★ 收藏**：点一下是否**当帧**换色并置顶（`assetOrder` 按收藏排序）、重启后是否还在（写进 `app_settings.json`
+  的收藏列表，与设置中心同一份）、在设置中心删掉该资产后工作台卡片是否跟着消失而不是留一颗孤儿星；
+  悬停底色（`ColorHoverControl` 压在 `ColorSurfaceContainer` 上）能不能看出来——闸门只断「底色非空」；
+  **22dp 见方的星在 125%/150% DPI 下是否好点中**（进程内按 1px/dp 扫，扫不出真实缩放下的指感）。
+  ④ **2 秒限流的「不自动」**：站在工作台不动时，切去别的模块开始跟踪再回来，快照要等下一次 2 秒采样或点一次
+  「刷新」才变（`syncWorkbench` 只在 `Active == ModuleHome` 且过窗口后重算，因为 `config.LoadAppSettings()` 每次读盘）。
+  需确认这个「不跟着实时跳」能被接受；不可接受时方向是**把快照时间常态显示出来**（现在只有点过刷新才留一句
+  「快照已刷新 15:04:05」），而不是把读盘摊进每一帧。
+  ⑤ **跳转是否把上下文带过去**：「转至 SQL 跟踪」「进入 TNS 跟踪」「管理全部资产」与卡上的「在查询页打开」
+  四条出口，落到目标模块后实例/数据库下拉与对象树选中态是否还对（与前面存储过程那条④同源）。
+  ⑥ **事件流的口径 ③ 与顺序**：「本次会话排查事件」退出即清空、不写 `history.db`，这条要确认被接受；
+  内存到 `FeedLimit=50`、一屏只画 `feedRows=6` 后补「另有 N 条更早的事件」，需看多到要往下滚时那句还在不在视野里。
+  排序按**本机收到的时刻**倒序，服务器时间与本机不一致时（跟踪事件的 `At` 取的是本地）会不会与 API 请求混排成看得出乱序。
+  ⑦ **工作台自己的内存没人报**：`MemoryReport()` 只收已实现 `MemoryView` 的模块，闸门
+  （`TestSnapshotMemoryAttribution`）还专门断言「没实现的模块不许写进取证串」，所以长时间停在工作台时
+  每 2 秒重建一次 `Snapshot`（资产上百个时含整份 Profile 列表重扫）这件事在日志里是**隐身**的。
+  实机看一次：开着工作台静置十分钟，任务管理器增量是否仍远在 500M 线以下；若不对，先给工作台补 `MemoryReport()`
+  再说要不要降采样频率。
+  另需两件事：窄窗口下资产网格固定 4 列（`assetCols=4`），列被压窄时**名字先省略**还是卡先重叠；
+  深/浅两板各看一遍四带的 `SurfaceContainerLow` 面板底与卡底（`SurfaceContainer`）是否分得开层。
 
 ---
 
@@ -2269,6 +2526,8 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
 | 09-23 | **【副本】** 按用户「SFTP 树中的选中的操作行，移动到最下面。并且完善下 SFTP 功能，参考下主流方案，你自己抉择最优方案不需要问我」（方案由本次自行选定、不再回问）把 SFTP 面板**先挪位置、再补能力**：动作栏移到列表下方，并补齐主流客户端已成默认的七项（设计与取舍见新增的 6.5.4，验收项见 10.3）。**盘点出的缺口**：动作行原本画在列表**上方**且只作用于最后点的那一项；没有多选/全选（下载 10 个文件要来回 10 次）；列表只有名字一列、排序固定且点不动；没有按名过滤；面包屑是纯文字；上传明确拒绝本地目录而「选择目录」那颗按钮早就挂着；删除要求「文件夹必须为空」。**布局**：`layoutSFTPDrawer` 改为「导航头 → 过滤行 → 状态条 → 表头 → 列表（`Flexed(1)`）→ 传输条 → 本地路径行 → 动作栏」，把传输动作和它的落点（本地路径）并到面板同一头；**没有钉最小高度**，动作栏在底部是 Flex 的自然结果，用 `Min.Y` 钉死会在矮窗口把列表挤没。**模型**：新增 `sftpView`（排序 + 过滤后真正渲染的行，首行恒 `..`）与 `sftpSelected`（**按远端路径存而不是按下标存**——异步列目录落地时下标整体错位，路径不会）；可见行做成一份真数据是因为 Shift 连选要按可见顺序取区间，而 `widget.List` 只给可见行排版。**多选走 `pointer.Event.Modifiers` 而不是键盘**：Windows 驱动在按下/松开时一并上报 Ctrl/Shift，于是这套多选**不必把键盘焦点从终端抢过来**（抢了就把用户发往远端的 `Ctrl+A` 打坏了），也因此刻意没做 `Ctrl+A` 全选；`index<=0`（`..` 行）一律清空选择。**两处修的是「行号还合法但含义已经变了」**：`rebuildSFTPView` 把被过滤掉的行同时剔出选择集（批量删除绝不能碰到用户看不见的行），并把 Shift 锚点**按路径重定位**（过滤到只剩两行时旧锚点 1 仍在范围内，却指着另一个文件）。**排序**：点列头换列、再点翻转，目录恒在前，箭头与 DataGrid 共用同一对 `↑`/`↓`；`applySFTPSort` 是本地动作，闸门断 `listSeq` 不变——点一次列头等一次 RTT 是不能接受的；行内补大小与**真实 `ModTime`**（`FileEntry` 存 `time.Time` 而非格式化串，`01-02 15:04` 这种无年份串会把 12 月的旧文件排到 1 月的新文件前面）。**面包屑**分段落可点、`fitTrailingCrumbs` 从右往左装箱（藏前缀不藏当前目录），测量走 `NaturalWidths(gtx.Disabled())` 所以不消费点击。**批量传输**按界面顺序排队、一次只开一条 SFTP 流、任一项失败即停、起步一秒内不报速率、换项时 `done/total/startedAt` 一起归零（否则速度带着上一项的用时）、`drainXferTicks` 按 `id` 丢弃迟到消息（被取消那次会把新传输的进度条拽回去）。**目录递归上传**保留所选那一层、总字节先由 `localTreeSize` 量（只算常规文件）；`remoteUploadTarget` 给上传套用下载侧的 ` (1)`/` (2)` 避让（覆盖远端文件比覆盖本地更危险），而 `Stat` 是一次网络往返，**避让必须在后台 goroutine 做**，放点击回调里就是「点了上传窗口卡死」；目录不避让，目录是合并进去。**递归删除**：SFTP 协议没有递归删除，`RemoveTree` 用 `Walk` 收条目后交给 `deleteOrder` 按「深度降序、同深度路径降序」排，**不能靠 Walk 的字典序**（`a` 与 `a/b/c.log` 之间会插进 `a2`，父目录就先于孩子被删、服务端回 Failure）；`isDir` 决定 `RemoveDirectory` 还是 `Remove`，Walk 那一趟顺手拿到；删除批量做、单项失败不挡剩下的、汇总「x/y 项失败」，确认文案随之改掉旧的「文件夹必须为空」。**闸门**：`sftp_browse_test.go` 19 条（14 纯函数 + 5 条跨帧点击）与 `sftp_engine_test.go` 新增 3 条，「动作栏在列表下方」做成双向断言（下沿之下打得开、上沿之上处处打不开），可点坐标一律由扫描得到；夹具三条前置不做对就整片扫不到命中点（1px/dp 的 `Metric`、合成事件必须带 `Time` 否则从第二次起永远算双击、每格探测前 `resetChrome` 复位异步副作用与那颗会被点到的面板开关），细节见 6.5.4 末。**内存**：新增状态每页一份 map + 一列条目，规模等于当前目录条目数，不随时间累积，`Cell` 仍 16 字节。**基线同源**：`view.go`/`sftp_engine.go` 是基线自带的应用代码，这七项能力基线同样缺，回补需另行授权。**按 8.4 递增 MINOR 到 `1.4.0+ui`**（新增用户可见能力，不在 1:1 原型里）。gofmt、全量 test（14 包）、vet(amd64+386) 全绿，`themecheck` 59 项 / 16 张不变（缺的是行为不是颜色，面板三态底色已由 3.5.1/3.12 覆盖），两份产物重建见第九节 |
 | 09-23 | **【副本】** 用户退回上一条的一处越界：「搞错了，SFTP树的上传地址、选择本地文件，选择本地目录，上传按钮那一行，不需要移动到下面。这一块是上传文件功能，放下面不太合适。」——「把选中的操作行挪到最下面」的字面范围就是**那一行**，上一条把它邻着的本地路径行（上传的来处）一起带走了，属自作主张。`layoutSFTPDrawer` 顺序改回 导航头 → **本地路径行** → 过滤行 → 状态条 → 表头 → 列表 → 传输条 → 动作栏，即上传行回到它在重构前的老位置（紧贴导航头），底部只留作用于选中行的那一排；两处注释与 6.5/6.5.4 的**布局**段跟着改（`sftpActionBar` 原先写着「上传/下载的目标路径就在它上面一行」，改完就是假的）。闸门 `TestSFTPLocalPathClickFocusesEditor` 改名 `TestSFTPLocalPathStaysAboveList`：扫描区间从「列表下沿之下」换成「列表上沿之上」，**区间本身即反向断言**（行要是又被挪到底部就扫不到聚焦编辑器的坐标），因此不补第二次全窗口扫描；焦点判据不往下半区做负对照，点在空白处不会移走焦点、那样写会假失败。跨帧点击仍是 5 条、总数仍是 19 条。实机核对多出一条 ⑩：320dp 抽屉顶部现在要五行才开始列文件，窄窗口下可见行数够不够。**纯布局回退、无新增能力，按 8.4 走 PATCH 到 `1.4.1+ui`** |
 | 09-23 | **【副本】** 按用户「SSH终端里的文本增加颜色」（截图：WSL Debian 登录，横幅与 `root@DESKTOP-7D8BTBD:~#` 一整屏纯黑白）给 SSH 终端加了一层**本地着色：行首提示符取蓝 + 报错/告警/成功关键字取红黄绿**（口径由 AskUserQuestion 选定「关键字 + 提示符」；设计与落点见新增的 6.5.5，验收项见 10.3）。**先取证再动代码，结论是这不是渲染缺陷**：`applySGR` 的 ANSI 链路是完整的，同一份网格里 `ls --color=auto` 有色；Debian root 的默认 `PS1` 是 `\u@\h:\w\$ `、登录横幅也不带任何 SGR，**远端根本没发颜色**，所以「全是黑底白字」是忠实渲染的结果。要在本机补色，就得接受「这是本地猜测，不是远端意图」，因此整层设计成**永不与远端抢**：只有 `Run.Fg == defaultFg` 的格子参与，远端发过 SGR 的一律原样。反显（`top`/`htop` 状态行、`vim` 光标行）不需要例外规则就被排除——`makeRun` 已经把 fg/bg 换好，它天然不是默认前景。**着色做在读取期而不是烘焙进 `Cell`**，这是本节最要紧的一条：`SetDefaultColors` 换档时按**旧档 16 色的身份**重映射单元格（见 6.5.3），本机写进 `Cell.Fg` 的颜色会和远端 ANSI 颜色长得一模一样、被一起搬走，等于每次换主题都污染一次历史。改在 `VisibleRows` 里做 run 切分之后，网格始终是远端原样，开关关掉即恢复、无需重绘历史，`Cell` 也守住 16 字节。**取色只用 ANSI 0-15 的槽位**（提示符 4、报错 1、告警 3、成功 2），于是 6.5.3 那张深浅两档的表自动接上、不需要在这里再判一次明暗；提示符额外走 `scheme.bold()`，让它与远端自己发 `SGR 1;34` 的目录蓝同形。`StartCol` 是**列/游标索引而正则给字节偏移**，切分点必须过 `utf8.RuneCountInString`，选区是按列刷背景的，这一处错了就是「选中范围整体错位」。**`(?i)` 让 `\b` 成为成败关键**：没有词边界则 `token` 染绿、`inactive` 染黄、`passive` 染绿，整屏都是假警报；规则按「报错 > 告警 > 成功」排优先级并先到先得去重。提示符那条正则吃掉的字节区间单独记账（`used`），否则 `pass@host:~#` 的 `pass` 会被成功规则抢先染绿。**默认开启**，但走 `*bool` + `EffectiveSSHTerminalHighlight()`（与 `EditorAutoIndent` 同因：「没设置过」不等于「显式关掉」），基线来的 `app_settings.json` 缺字段即读成开；网格侧的标志位反过来**默认关**，由 `View.syncTerminalTheme` 每帧写入，于是既不需要迁移旧数据，也让 `terminal_test.go` 里那些按 run 断言历史行的既有用例一个字都不用改，新建的标签页也在首帧拿到偏好。设置树新增叶子 `nodeSSHTerminalHighlight` 放在 const 块**末尾**（`clicks [nodeX + 1]widget.Clickable` 那条不变量），详情走复用的 `layoutEditorToggle` 而不是新造控件。**闸门 10 条纯函数 + 3 条接线**（`term_highlight_test.go` 与 `TestGridLocalHighlightToggle` / `TestSSHTerminalHighlightPrefReachesGrid` / `TestWorkspaceTerminalPrefsReachNewTabs`），其中三条是「错了会静默」的守门人：未命中必须返回**原切片**（比较首元素地址，退化成拷贝就红，因为这条路径每帧每行都跑）、CJK 混排行按字节拼回必须逐字节等于原行且 `StartCol` 严格递增、浅档对比度对提示符**与**非提示符分别算（`bold` 只换槽位不叠 attr，只测一种会假过）。刻意没进 `cmd/themecheck`：与 6.5.3 同因，断连时终端区是空的，headless 采不到一行文字。**内存**：新增的是每帧一次的 `utf8.RuneCountInString` 与极少数行的额外 run，回滚区与网格不变。**基线同源同缺**（`applySGR`/`VisibleRows` 是基线自带的应用代码），回补需另行授权。**按 8.4 递增 MINOR 到 `1.5.0+ui`**（新增用户可见能力与一个新设置项，不在 1:1 原型里）。gofmt、全量 test（14 包）、vet(amd64+386) 全绿，`themecheck` 59 项 / 16 张不变，两份产物重建见第九节 |
+
+| 09-23 | **【副本】** 按用户「开始按照原型图重构工作台界面」把首页从「三张 KPI 卡 + 快捷入口 + 一句空态」重建为原型 `view-bench` 的**四带工作台**（方案与四条口径见 6.8 第 1-5 小节，落点与闸门见其第 6 小节，验收项见 10.3）。**四条口径逐条拍定**：数字只画真拿得到的，无源处显示「未采集 · 原因」；阻塞链只读 + 跳转，不给 KILL；审计流走内存版「本次会话」，`history.db` 不接线；⌘K 命令面板与环境/集群实体都不做。落点：`home/snapshot.go`（199 行纯数据层）、`home/view.go`（865 行四带）、`ui/layout/workbench.go`（359 行跨模块装配，收口为纯函数 `buildWorkbenchSnapshot(in, at)`）、四个模块侧 `workbench.go` 只读访问器、`shell.go` 接线；「`home` 不 import 任何业务模块」这条依赖方向没有松动。**顺带修掉一处既有缺陷**：`oracle_profiler/blocker.go` 的 `BuildBlockerTree` 曾按 `SessionRow.Key()`（含 `Serial`）配对父子，而 `GV$SESSION.BLOCKING_SESSION` 只给 SID 不给 Serial——父节点永远找不到，整棵阻塞树退化成一群没有孩子的根；该函数此前没有调用方，所以一直没人在界面上撞上，现改按 `blockerID{inst, sid}` 构链并补 6 条回归（含互指死锁恰好断一条边、乱序输入孩子序恒定）。**限流**：`workbenchReloadGap = 2s` 且只在 `Active == ModuleHome` 时重算（`config.LoadAppSettings()` 每次调用都读盘），切页签/「刷新」/收藏写盘走 `force`。**四处靠 `cmd/themecheck` 的 `module-home.png` 实拍才发现、闸门报不出来**：① 指标卡把「未采集」在大数字位和副行各写一遍，读起来像布局坏掉而不是没数据，现副行只留原因；② ★ 收藏星只有 14dp 且紧贴资产名，是整页最难点中的动作，扩成 22dp 见方并补悬停底色（同时也是交互扫描步长能落在它里面的前提）；③ 态势栏三枚胶囊与右侧摘要之间没留缝，实渲染粘成「0 终端会话资产 3 个 · 收藏 1 个」一句（`Badge` 只有内衬），补一道 `Pad12`；④ 「管理全部资产」和阻塞链右侧的红色等待时长都用 `gio.Flexed(1, … return gio.Dimensions{})` 当弹簧，而 Gio 的 `Flex` 按子件**回报**的宽度推进，回报 0 就白拿宽度，按钮于是静默贴回左边那句「(3 个资产 · 0 个已接入监控)」后面（实测首个命中点 x=262 / 窗宽 1180）；换成仓库既有惯用法 `gio.Flexed(1, gio.Spacer{}.Layout)`，并给该按钮补一条 x ≥ 900 的坐标闸门（换回空占位必失败，已实测）。这一条 3.9 与项目 Gio 不变量记忆里早就记过，本次仍在新代码里复发——所以它同时是「要靠闸门而不是记忆」的一条实证。闸门 27 条（`home/snapshot_test.go` 6、`home/view_test.go` 5（原 2 条重写）、`ui/layout/workbench_test.go` 10、`oracle_profiler/blocker_test.go` 6），含 1180×900 全窗逐点合成点击要求 15 个动作全部可点、一次试击走两帧；`TestShellLayoutSmoke` 的模块表补上 `ModuleHome`。§6.7 的分区映射表与「刻意未做」清单、§10.2 那条「`view-bench` 整块搁置」一起更正 |
 
 ---
 

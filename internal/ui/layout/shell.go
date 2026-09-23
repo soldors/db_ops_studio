@@ -74,6 +74,17 @@ type Shell struct {
 	views     [8]ModuleView
 	queryView *sql_query.View
 
+	// 工作台那一屏要跨模块读数，所以留这几份带类型的引用：装配快照的活儿归
+	// Shell（组合根），home 因此可以一直只认 home.Snapshot，不认识任何引擎。
+	homeView     *home.View
+	mssqlView    *mssql_profiler.View
+	oracleView   *oracle_profiler.View
+	apiView      *api_client.View
+	sshWorkspace *ssh_terminal.Workspace
+	// benchAt 是上一次折快照的时刻，用来限流：LoadAppSettings 每次调用都读文件，
+	// 逐帧折快照会把 IO 摊到每一帧上。
+	benchAt time.Time
+
 	// OnWindowAction 由 main 注入 app.Window.Perform 动作。
 	OnWindowAction func(kind string)
 	invalidate     func()
@@ -121,6 +132,9 @@ func NewShell() *Shell {
 	queryView := sql_query.NewView()
 	homeView := home.NewView()
 	sshView := ssh_terminal.NewWorkspace()
+	mssqlView := mssql_profiler.NewView()
+	oracleView := oracle_profiler.NewView()
+	apiView := api_client.NewView()
 	settingsView := settings.NewView()
 	settingsView.SetSSHDownloadPathChanged(sshView.SetDownloadPath)
 	settingsView.SetSSHTerminalSettingsChanged(sshView.SetSSHTerminalSettings)
@@ -128,14 +142,19 @@ func NewShell() *Shell {
 	s := &Shell{
 		Active:            ModuleHome,
 		queryView:         queryView,
+		homeView:          homeView,
+		mssqlView:         mssqlView,
+		oracleView:        oracleView,
+		apiView:           apiView,
+		sshWorkspace:      sshView,
 		confirmExitCancel: components.NewButton("取消", icons.IconX, components.ButtonTonal),
 		confirmExitOK:     components.NewButton("确认", icons.IconCheck, components.ButtonFilled),
 		views: [8]ModuleView{
 			homeView,
-			mssql_profiler.NewView(),
-			oracle_profiler.NewView(),
+			mssqlView,
+			oracleView,
 			queryView,
-			api_client.NewView(),
+			apiView,
 			sshView,
 			format.NewView(),
 			settingsView,
@@ -170,10 +189,14 @@ func NewShell() *Shell {
 		queryView.OpenWithProfile(profileName)
 	}
 	homeView.OnGoSSH = func() { s.Active = ModuleSSH }
-	homeView.OnGoAPI = func() { s.Active = ModuleAPI }
 	homeView.OnGoSettings = func() { s.Active = ModuleSettings }
 	homeView.OnGoTrace = func() { s.Active = ModuleMSSQL }
+	homeView.OnGoOracleTrace = func() { s.Active = ModuleOracle }
 	homeView.OnGoFormat = func() { s.Active = ModuleFormat }
+	homeView.OnToggleFavorite = s.toggleAssetFavorite
+	homeView.OnReload = func() { s.syncWorkbench(time.Now(), true) }
+	// 头一帧就把快照折好：home 只认 Snapshot，装配晚了状态栏第一句就是空的。
+	s.syncWorkbench(time.Now(), true)
 	s.confirmExitCancel.OnClick = func() {
 		s.confirmExit = false
 		if s.invalidate != nil {
@@ -356,9 +379,13 @@ func (s *Shell) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		for i := range s.navClicks {
 			if s.navClicks[i].Clicked(gtx) {
 				s.Active = ModuleID(i)
+				// 切页即作废限流时钟：在别的模块里度过的这几秒，不该让工作台
+				// 继续挂着上一趟的旧数据。
+				s.benchAt = time.Time{}
 			}
 		}
 	}
+	s.syncWorkbench(gtx.Now, false)
 
 	base := func(gtx gio.Context) gio.Dimensions {
 		return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
