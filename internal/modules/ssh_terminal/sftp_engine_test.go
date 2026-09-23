@@ -48,6 +48,119 @@ func TestRemoteRelativePath(t *testing.T) {
 	}
 }
 
+// TestJoinRemoteNeverDoublesSlash 根目录本身带尾斜杠，拼接时不能再插一个：
+// "//etc" 在 SFTP 里是一个空路径段，部分服务端直接回 Failure。
+func TestJoinRemoteNeverDoublesSlash(t *testing.T) {
+	cases := []struct{ dir, name, want string }{
+		{dir: "/home/demo", name: "media", want: "/home/demo/media"},
+		{dir: "/home/demo/", name: "media", want: "/home/demo/media"},
+		{dir: "/", name: "etc", want: "/etc"},
+		{dir: "", name: "etc", want: "/etc"},
+	}
+	for _, tc := range cases {
+		if got := joinRemote(tc.dir, tc.name); got != tc.want {
+			t.Fatalf("joinRemote(%q, %q)=%q, want %q", tc.dir, tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestDeleteOrderRemovesDeepestFirst SFTP 协议没有递归删除，只能自己排「最里面的先删」。
+// 依赖 Walk 的字典序不够：/home/demo/a 与 /home/demo/a/b/c.log 之间会插进 /home/demo/a2，
+// 于是 a 会在它的子目录之前被删掉，服务端回 Failure，删除半途而废。
+func TestDeleteOrderRemovesDeepestFirst(t *testing.T) {
+	targets := []deleteTarget{
+		{path: "/home/demo", isDir: true},
+		{path: "/home/demo/a", isDir: true},
+		{path: "/home/demo/a/b", isDir: true},
+		{path: "/home/demo/a/b/c.log", isDir: false},
+		{path: "/home/demo/a2", isDir: true},
+		{path: "/home/demo/app.log", isDir: false},
+	}
+	want := []string{
+		"/home/demo/a/b/c.log",
+		"/home/demo/a/b",
+		"/home/demo/app.log",
+		"/home/demo/a2",
+		"/home/demo/a",
+		"/home/demo",
+	}
+	got := deleteOrder(targets)
+	if len(got) != len(want) {
+		t.Fatalf("删除队列长度=%d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i].path != want[i] {
+			t.Fatalf("删除顺序第 %d 项=%q, want %q", i, got[i].path, want[i])
+		}
+	}
+	// 是父项排在自己的每一个子项之后，而不只是恰好等于上面这份期望。
+	pos := map[string]int{}
+	for i, tgt := range got {
+		pos[tgt.path] = i
+	}
+	for _, outer := range targets {
+		for _, inner := range targets {
+			if strings.HasPrefix(inner.path, outer.path+"/") && pos[outer.path] < pos[inner.path] {
+				t.Fatalf("%q 排在它的子项 %q 之前：父目录非空，删不掉", outer.path, inner.path)
+			}
+		}
+	}
+	// isDir 决定发 FXP_RMDIR 还是 FXP_REMOVE，排序不能被丢掉。
+	for _, tgt := range got {
+		if tgt.path == "/home/demo/a/b/c.log" || tgt.path == "/home/demo/app.log" {
+			if tgt.isDir {
+				t.Fatalf("%q 的 isDir 被改成了 true", tgt.path)
+			}
+			continue
+		}
+		if !tgt.isDir {
+			t.Fatalf("%q 的 isDir 丢了：会用删文件的请求去删目录", tgt.path)
+		}
+	}
+	// 原切片顺序不能被动过：调用方拿的是 Walk 的收集结果。
+	if targets[0].path != "/home/demo" {
+		t.Fatal("deleteOrder 改了传入的切片")
+	}
+}
+
+// TestLocalTreeSizeSumsRegularFiles 目录上传的总字节数是进度条的分母。
+// 只算常规文件：目录项的大小是目录表占的块，加进去会让进度一上来就走不完。
+func TestLocalTreeSizeSumsRegularFiles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "tree")
+	for _, tc := range []struct{ rel, content string }{
+		{"a.txt", "123"},
+		{"sub/b.log", "12345"},
+		{"sub/deep/c.bin", "1234567"},
+	} {
+		p := filepath.Join(root, filepath.FromSlash(tc.rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(tc.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "sub", "empty"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	total, err := localTreeSize(root)
+	if err != nil {
+		t.Fatalf("localTreeSize: %v", err)
+	}
+	if want := int64(3 + 5 + 7); total != want {
+		t.Fatalf("目录合计字节=%d, want %d", total, want)
+	}
+	// 单个文件走同一个入口（上传队列不区分目录与文件）。
+	if total, err := localTreeSize(filepath.Join(root, "a.txt")); err != nil || total != 3 {
+		t.Fatalf("单文件字节=%d, err=%v, want 3", total, err)
+	}
+	// 路径不存在必须报错：返回 0 会让进度条永远停在 0/0 而不报失败。
+	if _, err := localTreeSize(filepath.Join(root, "missing")); err == nil {
+		t.Fatal("不存在的目录未返回错误")
+	}
+}
+
 func TestLocalEntryNameRejectsPathTraversal(t *testing.T) {
 	for _, name := range []string{"", ".", "..", "../secret", `..\secret`, "/etc/passwd"} {
 		if got, err := localEntryName(name); err == nil || got != "" {
@@ -79,11 +192,12 @@ func TestRemoteChildPathRejectsNestedNames(t *testing.T) {
 func TestSFTPActionDialogPrefillsRenameName(t *testing.T) {
 	v := NewView()
 	v.sftpClient = &SFTPEngine{}
-	v.hasSFTPSelection = true
-	v.selectedSFTP = sftpEntryUI{
+	target := sftpEntryUI{
 		entry: FileEntry{Name: "old-name.txt"},
 		path:  "/home/tester/old-name.txt",
 	}
+	v.sftpView = []sftpEntryUI{parentEntry("/home/tester"), target}
+	v.sftpSelected[target.path] = true
 
 	v.openSFTPActionDialog(sftpActionRename)
 	if !v.sftpActionModal.Visible {
@@ -358,7 +472,7 @@ func TestSortSFTPEntriesDirectoriesFirst(t *testing.T) {
 		{Name: "Alpha", IsDir: true},
 		{Name: "a.txt"},
 	}
-	sortSFTPEntries(entries)
+	sortSFTPEntries(entries, sftpSortName, true)
 	want := []string{"Alpha", "beta", "a.txt", "z.txt"}
 	for i, name := range want {
 		if entries[i].Name != name {

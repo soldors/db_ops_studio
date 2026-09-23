@@ -124,30 +124,6 @@ func TestTerminalClickFocusesInput(t *testing.T) {
 	}
 }
 
-func TestSFTPLocalPathClickFocusesEditor(t *testing.T) {
-	v, r, frame := newTestView(t)
-	v.sftpOpen = true
-	v.sftpMax = true
-	v.localPath.Editor.SetText("")
-
-	frame()
-	for y := 45; y <= 180; y += 5 {
-		for x := 20; x <= 900; x += 10 {
-			clickAt(r, x, y)
-			frame()
-			if r.Source().Focused(&v.localPath.Editor) {
-				r.Queue(key.EditEvent{Text: "x"})
-				frame()
-				if v.localPath.Editor.Text() != "x" {
-					t.Fatalf("SFTP 本地路径输入框获得焦点后未接收文本，内容=%q", v.localPath.Editor.Text())
-				}
-				return
-			}
-		}
-	}
-	t.Fatal("点击 SFTP 本地路径输入框后未获得编辑器焦点")
-}
-
 func TestLocalFilePickerDoesNotBlockCaller(t *testing.T) {
 	v := NewView()
 	started := make(chan struct{})

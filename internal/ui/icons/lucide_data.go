@@ -41,6 +41,13 @@ var lucidePaths = map[string][]string{
 		"M 7 10 L 12 15 L 17 10",
 		"M 12 15 L 12 3",
 	},
+	IconUpload: {
+		// Lucide "upload"：IconExport 沿 y=12 的镜像（托盘 + 向上箭头）。
+		// 两者此前共用一个字形，于是「上传」按钮画的是一个下载箭头。
+		"M 21 15 L 21 19 C 21 20.1046 20.1046 21 19 21 L 5 21 C 3.8954 21 3 20.1046 3 19 L 3 15",
+		"M 7 8 L 12 3 L 17 8",
+		"M 12 3 L 12 15",
+	},
 	IconFile: {
 		"M 15 2 L 6 2 C 4.8954 2 4 2.8954 4 4 L 4 20 C 4 21.1046 4.8954 22 6 22 L 18 22 C 19.1046 22 20 21.1046 20 20 L 20 7 Z",
 		"M 14 2 L 14 6 C 14 7.1046 14.8954 8 16 8 L 20 8",
@@ -243,6 +250,7 @@ const (
 	IconStop           = "stop"
 	IconTable          = "table"
 	IconTrash          = "trash"
+	IconUpload         = "upload"
 	IconX              = "x"
 	IconZap            = "zap"
 	IconWindowMinimize = "window-minimize"

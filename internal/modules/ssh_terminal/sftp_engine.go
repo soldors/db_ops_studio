@@ -7,18 +7,22 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
 // FileEntry 是 SFTP 抽屉中的文件条目。
+// ModTime 保留原始时间而不是格式化串：按「修改时间」排序要跨年份比较，
+// "01-02 15:04" 这种无年份串会把 12 月的旧文件排到 1 月的新文件前面。
 type FileEntry struct {
-	Name  string
-	IsDir bool
-	Size  int64
-	MTime string
+	Name    string
+	IsDir   bool
+	Size    int64
+	ModTime time.Time
 }
 
 // ProgressFunc 传输进度回调：done/total 字节数。可能在后台 goroutine 触发。
@@ -72,13 +76,21 @@ func (e *SFTPEngine) List(ctx context.Context, dir string) ([]FileEntry, error) 
 	out := make([]FileEntry, 0, len(infos))
 	for _, info := range infos {
 		out = append(out, FileEntry{
-			Name:  info.Name(),
-			IsDir: info.IsDir(),
-			Size:  info.Size(),
-			MTime: info.ModTime().Format("01-02 15:04"),
+			Name:    info.Name(),
+			IsDir:   info.IsDir(),
+			Size:    info.Size(),
+			ModTime: info.ModTime(),
 		})
 	}
 	return out, nil
+}
+
+// Stat 取远端单个条目的信息；用于上传前判断同名目标是否已存在。
+func (e *SFTPEngine) Stat(remote string) (os.FileInfo, error) {
+	if e == nil || e.client == nil {
+		return nil, os.ErrInvalid
+	}
+	return e.client.Stat(remote)
 }
 
 // Download 将远端文件保存到本地（无进度回调）。
@@ -319,6 +331,161 @@ func (e *SFTPEngine) Remove(path string, isDir bool) error {
 		return e.client.RemoveDirectory(path)
 	}
 	return e.client.Remove(path)
+}
+
+// RemoveTree 递归删除远端文件或目录：目录连同其中的全部内容一起删掉。
+// 主流客户端（WinSCP / FileZilla）删除非空目录都是「确认后连内容一起删」，
+// 而 SFTP 协议本身没有递归删除，只能自己按「最深的先删」的顺序走一遍。
+func (e *SFTPEngine) RemoveTree(ctx context.Context, remote string) error {
+	if e == nil || e.client == nil {
+		return os.ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	info, err := e.client.Stat(remote)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return e.client.Remove(remote)
+	}
+	var targets []deleteTarget
+	walker := e.client.Walk(remote)
+	for walker.Step() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := walker.Err(); err != nil {
+			return fmt.Errorf("遍历远端目录 %q 失败: %w", walker.Path(), err)
+		}
+		info := walker.Stat()
+		if info == nil {
+			return fmt.Errorf("遍历远端目录 %q 返回空文件信息", walker.Path())
+		}
+		targets = append(targets, deleteTarget{path: path.Clean(walker.Path()), isDir: info.IsDir()})
+	}
+	if len(targets) == 0 {
+		// 空目录：Walk 至少给出根，走到这里说明远端目录刚被别人删掉。
+		return nil
+	}
+	for _, t := range deleteOrder(targets) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var err error
+		if t.isDir {
+			err = e.client.RemoveDirectory(t.path)
+		} else {
+			err = e.client.Remove(t.path)
+		}
+		if err != nil {
+			return fmt.Errorf("删除 %q 失败: %w", t.path, err)
+		}
+	}
+	return nil
+}
+
+// deleteTarget 是删除队列里的一项。带上 isDir 是因为 FXP_DELETE 与
+// FXP_REMOVE（rmdir）是两个请求：把子目录当成文件删，OpenSSH 之外不少实现会
+// 直接回 Failure，而标志位在 Walk 那一趟就顺手拿到了，不必回头再 Stat。
+type deleteTarget struct {
+	path  string
+	isDir bool
+}
+
+// deleteOrder 把 Walk 收集到的条目排成「先删最里面的」。
+// 按深度降序、同深度按路径降序即可保证任何父节点都排在它自己的子节点之后；
+// 排序而不是依赖遍历顺序，是因为 Walk 的字典序会在 a 与 a/b/c 之间插入 a2。
+func deleteOrder(targets []deleteTarget) []deleteTarget {
+	out := append([]deleteTarget(nil), targets...)
+	sort.SliceStable(out, func(i, j int) bool {
+		di, dj := strings.Count(out[i].path, "/"), strings.Count(out[j].path, "/")
+		if di != dj {
+			return di > dj
+		}
+		return out[i].path > out[j].path
+	})
+	return out
+}
+
+// UploadTreeWithProgress 上传本地文件或目录。目录会递归创建远端子目录，
+// 并保留所选目录这一层（与 DownloadTree 对称）。
+func (e *SFTPEngine) UploadTreeWithProgress(ctx context.Context, localRoot, remoteRoot string, onProgress ProgressFunc) error {
+	if e == nil || e.client == nil {
+		return os.ErrInvalid
+	}
+	info, err := os.Stat(localRoot)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return e.UploadWithProgress(ctx, localRoot, remoteRoot, onProgress)
+	}
+	total, err := localTreeSize(localRoot)
+	if err != nil {
+		return err
+	}
+	if err := e.client.MkdirAll(remoteRoot); err != nil {
+		return err
+	}
+	if onProgress != nil {
+		onProgress(0, total)
+	}
+	var done int64
+	walkErr := filepath.Walk(localRoot, func(p string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rel, rerr := filepath.Rel(localRoot, p)
+		if rerr != nil {
+			return rerr
+		}
+		if rel == "." {
+			return nil
+		}
+		remote := joinRemote(remoteRoot, filepath.ToSlash(rel))
+		if fi.IsDir() {
+			return e.client.MkdirAll(remote)
+		}
+		if !fi.Mode().IsRegular() {
+			return nil
+		}
+		baseDone := done
+		if uerr := e.UploadWithProgress(ctx, p, remote, func(fileDone, _ int64) {
+			if onProgress != nil {
+				onProgress(baseDone+fileDone, total)
+			}
+		}); uerr != nil {
+			return fmt.Errorf("上传本地文件 %q 失败: %w", p, uerr)
+		}
+		done += fi.Size()
+		return nil
+	})
+	if walkErr != nil {
+		return walkErr
+	}
+	if onProgress != nil {
+		onProgress(total, total)
+	}
+	return nil
+}
+
+func localTreeSize(root string) (int64, error) {
+	var total int64
+	err := filepath.Walk(root, func(_ string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if fi.Mode().IsRegular() {
+			total += fi.Size()
+		}
+		return nil
+	})
+	return total, err
 }
 
 // copyAware 在拷贝过程中响应 ctx 取消。

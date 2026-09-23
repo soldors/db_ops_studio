@@ -17,6 +17,7 @@ import (
 	"gioui.org/io/key"
 	gio "gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -53,15 +54,20 @@ type sftpEntryUI struct {
 	path  string
 }
 
-// sftpTransfer 描述一次进行中的上传/下载。
+// sftpTransfer 描述一次进行中的上传/下载。批量传输共用一条队列：
+// index/count 是队列里的第几项，startedAt 用来算实时速度与剩余时间。
 type sftpTransfer struct {
-	id     int
-	name   string
-	total  int64
-	done   int64
-	active bool
-	err    string
-	cancel context.CancelFunc
+	id        int
+	kind      sftpXferKind
+	name      string
+	total     int64
+	done      int64
+	active    bool
+	err       string
+	cancel    context.CancelFunc
+	startedAt time.Time
+	index     int
+	count     int
 }
 
 // connPhaseView 是视图层的连接阶段（与引擎状态解耦）。
@@ -102,6 +108,24 @@ const (
 	sftpActionRename
 )
 
+// sftpSortKey 是文件列表的排序列。
+type sftpSortKey uint8
+
+const (
+	sftpSortName sftpSortKey = iota
+	sftpSortSize
+	sftpSortDate
+)
+
+// sftpXferKind 区分传输条上的上传与下载。
+type sftpXferKind uint8
+
+const (
+	xferNone sftpXferKind = iota
+	xferDownload
+	xferUpload
+)
+
 type localPathResult struct {
 	path string
 	err  error
@@ -115,13 +139,19 @@ type sftpActionResult struct {
 	err  error
 }
 
+// xferTickMsg 是一次进度或收尾。批量传输用 index/count 说明排在第几项，
+// name 跟着换项而变，所以进度消息要能带着它们一起回帧循环。
 type xferTickMsg struct {
 	id        int
+	name      string
 	done      int64
 	total     int64
 	err       string
 	final     bool
 	cancelled bool
+	note      string
+	index     int
+	count     int
 }
 
 // image_Point 是可视区单元格坐标。
@@ -195,18 +225,35 @@ type View struct {
 	transientAt  time.Time
 
 	// ---- SFTP ----
-	sftpClient       *SFTPEngine
-	sftpDir          string
-	sftpEntries      []sftpEntryUI
-	sftpLoading      bool
-	sftpErr          string
-	listCh           chan sftpListResult
-	listQueueMu      sync.Mutex
-	listSeq          int
-	sftpList         widget.List
-	rowClicks        map[string]*widget.Clickable
-	selectedSFTP     sftpEntryUI
-	hasSFTPSelection bool
+	sftpClient  *SFTPEngine
+	sftpDir     string
+	sftpEntries []sftpEntryUI
+	sftpLoading bool
+	sftpErr     string
+	listCh      chan sftpListResult
+	listQueueMu sync.Mutex
+	listSeq     int
+	sftpList    widget.List
+	rowClicks   map[string]*widget.Clickable
+	// sftpView 是「排序 + 过滤」之后真正渲染的行，首行恒为 ".."。渲染按它走，
+	// Shift 连选也要按它取区间，所以不能等到排版时再算。
+	sftpView []sftpEntryUI
+	// sftpSelected 是选中集合（路径为键）；".." 不进集合。
+	sftpSelected map[string]bool
+	// sftpAnchor 是 Shift 连选的锚点，存的是 sftpView 下标，-1 表示没有。
+	sftpAnchor    int
+	sftpSort      sftpSortKey
+	sftpSortAsc   bool
+	sftpFilter    string
+	sftpFilterEd  components.TextField
+	sftpFilterClr *components.IconButton
+	sftpSelectAll *components.IconButton
+	// crumbClicks 服务顶部的面包屑：每一段的命中区按路径缓存，
+	// 段数会随目录变化，用 map 才不会来回重建。
+	crumbClicks map[string]*widget.Clickable
+	// sftpHeadClicks 是三列表头的命中区，下标即 sftpSortKey。
+	sftpHeadClicks []*widget.Clickable
+	sftpHomeDir    string
 
 	// sftpTogglePending records the next large-view transition for the
 	// dedicated SSH diagnostic log. It is intentionally one-shot so normal
@@ -216,6 +263,7 @@ type View struct {
 	sftpTogglePending bool
 
 	sftpUpBtn              *components.IconButton
+	sftpHomeBtn            *components.IconButton
 	sftpRefreshBtn         *components.IconButton
 	sftpExpandBtn          *components.IconButton
 	sftpBrowseFileBtn      *components.IconButton
@@ -239,6 +287,7 @@ type View struct {
 	sftpActionConfirm      *components.Button
 	sftpActionKind         sftpActionKind
 	sftpActionTarget       sftpEntryUI
+	sftpActionTargets      []sftpEntryUI
 	sftpActionError        string
 	sftpActionBusy         bool
 	sftpActionFocusWant    bool
@@ -289,6 +338,10 @@ func NewView() *View {
 		terminalFontSize:   unit.Sp(settings.EffectiveSSHTerminalFontSize()),
 		terminalBackground: settings.EffectiveSSHTerminalBackground(),
 		rowClicks:          make(map[string]*widget.Clickable),
+		sftpSelected:       make(map[string]bool),
+		crumbClicks:        make(map[string]*widget.Clickable),
+		sftpAnchor:         -1,
+		sftpSortAsc:        true,
 		nowFn:              time.Now,
 	}
 	v.Host.Width = unit.Dp(240)
@@ -342,6 +395,16 @@ func NewView() *View {
 	v.sftpUpBtn = components.NewIconButton(icons.IconCollapse, "上级目录")
 	v.sftpUpBtn.Ghost = true
 	v.sftpUpBtn.OnClick = func() { v.navigate(parentOf(v.sftpDir)) }
+	v.sftpHomeBtn = components.NewIconButton(icons.IconHome, "主目录")
+	v.sftpHomeBtn.Ghost = true
+	v.sftpHomeBtn.OnClick = func() {
+		if v.sftpHomeDir == "" {
+			v.setTransient("主目录未知，请先连接")
+			v.invalidateFrame()
+			return
+		}
+		v.navigate(v.sftpHomeDir)
+	}
 	v.sftpRefreshBtn = components.NewIconButton(icons.IconRefresh, "刷新")
 	v.sftpRefreshBtn.Ghost = true
 	v.sftpRefreshBtn.OnClick = func() { v.requestList(v.sftpDir) }
@@ -354,7 +417,7 @@ func NewView() *View {
 	v.sftpBrowseFolderBtn = components.NewIconButton(icons.IconFolder, "选择本地目录")
 	v.sftpBrowseFolderBtn.Ghost = true
 	v.sftpBrowseFolderBtn.OnClick = func() { v.openLocalPathPicker(localPickerFolder) }
-	v.sftpUploadBtn = components.NewButton("上传", icons.IconExport, components.ButtonTonal)
+	v.sftpUploadBtn = components.NewButton("上传", icons.IconUpload, components.ButtonTonal)
 	v.sftpUploadBtn.OnClick = func() { v.startUpload() }
 	v.sftpNewFileBtn = components.NewIconButton(icons.IconFile, "新建文件")
 	v.sftpNewFileBtn.Ghost = true
@@ -371,6 +434,18 @@ func NewView() *View {
 	v.sftpDownloadBtn = components.NewIconButton(icons.IconExport, "下载选中")
 	v.sftpDownloadBtn.Ghost = true
 	v.sftpDownloadBtn.OnClick = func() { v.startSelectedDownload() }
+	v.sftpFilterEd.Placeholder = "按名称过滤，如 .log"
+	v.sftpFilterEd.PrefixIcon = icons.IconSearch
+	v.sftpFilterEd.Editor.SingleLine = true
+	v.sftpFilterClr = components.NewIconButton(icons.IconX, "清空过滤")
+	v.sftpFilterClr.Ghost = true
+	v.sftpFilterClr.OnClick = func() {
+		v.sftpFilterEd.Editor.SetText("")
+		v.applySFTPFilter("")
+	}
+	v.sftpSelectAll = components.NewIconButton(icons.IconCheck, "全选 / 取消全选")
+	v.sftpSelectAll.Ghost = true
+	v.sftpSelectAll.OnClick = v.toggleSelectAll
 	v.sftpCancelBtn = components.NewIconButton(icons.IconX, "取消传输")
 	v.sftpCancelBtn.Ghost = true
 	v.sftpCancelBtn.OnClick = func() { v.cancelTransfer() }
@@ -703,8 +778,8 @@ func (v *View) teardownEngine() {
 	v.sftpEntries = nil
 	v.sftpErr = ""
 	v.sftpLoading = false
-	v.selectedSFTP = sftpEntryUI{}
-	v.hasSFTPSelection = false
+	v.sftpView = nil
+	v.clearSFTPSelection()
 	v.rowClicks = nil
 	v.sftpList.Position = gio.Position{}
 	v.sftpList.ScrollToEnd = false
@@ -1261,8 +1336,10 @@ func (v *View) setupSFTP() {
 	v.sftpClient = se
 	if rp, rerr := se.RealPath("."); rerr == nil && rp != "" {
 		v.sftpDir = rp
+		v.sftpHomeDir = rp
 	} else {
 		v.sftpDir = "/"
+		v.sftpHomeDir = "/"
 	}
 	v.requestList(v.sftpDir)
 }
@@ -1280,15 +1357,15 @@ func (v *View) requestList(dir string) {
 	}
 	v.sftpLoading = true
 	v.sftpErr = ""
-	v.selectedSFTP = sftpEntryUI{}
-	v.hasSFTPSelection = false
+	v.clearSFTPSelection()
 	v.invalidateFrame()
+	sortKey, sortAsc := v.sftpSort, v.sftpSortAsc
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), listTimeout)
 		defer cancel()
 		ents, err := se.List(ctx, dir)
 		if err == nil {
-			sortSFTPEntries(ents)
+			sortSFTPEntries(ents, sortKey, sortAsc)
 		}
 		res := sftpListResult{seq: seq, dir: dir, ents: ents}
 		if err != nil {
@@ -1336,6 +1413,7 @@ func (v *View) drainSFTPResults() {
 			if res.err != "" {
 				v.sftpErr = res.err
 				v.sftpEntries = nil
+				v.rebuildSFTPView()
 				continue
 			}
 			v.sftpDir = res.dir
@@ -1344,6 +1422,7 @@ func (v *View) drainSFTPResults() {
 				ents = append(ents, sftpEntryUI{entry: en, path: joinRemote(res.dir, en.Name)})
 			}
 			v.sftpEntries = ents
+			v.rebuildSFTPView()
 		default:
 			return
 		}
@@ -1353,14 +1432,245 @@ func (v *View) drainSFTPResults() {
 // sortSFTPEntries keeps directory sorting off the Gio frame loop. Large
 // remote directories should not make the first visible frame wait for
 // O(n log n) work.
-func sortSFTPEntries(ents []FileEntry) {
+func sortSFTPEntries(ents []FileEntry, key sftpSortKey, asc bool) {
 	sort.SliceStable(ents, func(i, j int) bool {
-		a, b := ents[i], ents[j]
-		if a.IsDir != b.IsDir {
-			return a.IsDir
-		}
-		return strings.ToLower(a.Name) < strings.ToLower(b.Name)
+		return sftpEntryLess(ents[i], ents[j], key, asc)
 	})
+}
+
+// sortSFTPEntryListView 是同一套判据作用在已包好路径的行上：点列头换排序时
+// 不再走网络，就地重排即可。
+func sortSFTPEntryListView(ents []sftpEntryUI, key sftpSortKey, asc bool) {
+	sort.SliceStable(ents, func(i, j int) bool {
+		return sftpEntryLess(ents[i].entry, ents[j].entry, key, asc)
+	})
+}
+
+// sftpEntryLess 是列表排序的唯一判据。目录恒排在前面：按大小倒排时若让空目录
+// （size 恒为 0 或 4096）混进文件堆里，「先进目录再找文件」这条动线就断了。
+// 所选列相同（目录之间）时回到名称。
+func sftpEntryLess(a, b FileEntry, key sftpSortKey, asc bool) bool {
+	if a.IsDir != b.IsDir {
+		return a.IsDir
+	}
+	c := 0
+	switch key {
+	case sftpSortSize:
+		c = cmpInt64(a.Size, b.Size)
+	case sftpSortDate:
+		c = cmpTime(a.ModTime, b.ModTime)
+	}
+	if c == 0 {
+		c = compareEntryNames(a.Name, b.Name)
+	}
+	if asc {
+		return c < 0
+	}
+	return c > 0
+}
+
+func compareEntryNames(a, b string) int {
+	la, lb := strings.ToLower(a), strings.ToLower(b)
+	if la != lb {
+		return strings.Compare(la, lb)
+	}
+	return strings.Compare(a, b)
+}
+
+func cmpInt64(a, b int64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}
+
+func cmpTime(a, b time.Time) int {
+	switch {
+	case a.Before(b):
+		return -1
+	case a.After(b):
+		return 1
+	}
+	return 0
+}
+
+// rebuildSFTPView 把「排序后的条目 + 过滤串」压成真正渲染的行，首行恒为 ".."。
+// 过滤与 Shift 连选都要有一份稳定的可见顺序，所以不能等到排版时再算。
+// 顺带把被过滤掉的选中项剔出选择集：批量删除/下载绝不能碰到用户看不见的行。
+func (v *View) rebuildSFTPView() {
+	// 锚点存的是行号，而过滤会换掉整个行序：先记下它指向哪条路径，重排后按路径
+	// 找回原位置。留着旧行号，下一次 Shift 连选就会打到用户从没看过的行上。
+	var anchorPath string
+	if v.sftpAnchor > 0 && v.sftpAnchor < len(v.sftpView) {
+		anchorPath = v.sftpView[v.sftpAnchor].path
+	}
+	view := make([]sftpEntryUI, 0, len(v.sftpEntries)+1)
+	view = append(view, sftpEntryUI{entry: FileEntry{Name: "..", IsDir: true}, path: parentOf(v.sftpDir)})
+	needle := strings.ToLower(strings.TrimSpace(v.sftpFilter))
+	for _, ui := range v.sftpEntries {
+		if needle != "" && !strings.Contains(strings.ToLower(ui.entry.Name), needle) {
+			continue
+		}
+		view = append(view, ui)
+	}
+	v.sftpView = view
+	if len(v.sftpSelected) > 0 {
+		keep := make(map[string]bool, len(v.sftpSelected))
+		for _, ui := range view {
+			if v.sftpSelected[ui.path] {
+				keep[ui.path] = true
+			}
+		}
+		v.sftpSelected = keep
+	}
+	v.sftpAnchor = -1
+	if anchorPath != "" {
+		for i, ui := range view {
+			if ui.path == anchorPath {
+				v.sftpAnchor = i
+				break
+			}
+		}
+	}
+}
+
+func (v *View) applySFTPFilter(text string) {
+	v.sftpFilter = text
+	v.sftpList.Position = gio.Position{}
+	v.rebuildSFTPView()
+	v.invalidateFrame()
+}
+
+// applySFTPSort 点同一列翻转方向，点别的列从升序开始（与资源管理器一致）。
+func (v *View) applySFTPSort(key sftpSortKey) {
+	if v.sftpSort == key {
+		v.sftpSortAsc = !v.sftpSortAsc
+	} else {
+		v.sftpSort = key
+		v.sftpSortAsc = true
+	}
+	sortSFTPEntryListView(v.sftpEntries, v.sftpSort, v.sftpSortAsc)
+	v.sftpList.Position = gio.Position{}
+	v.rebuildSFTPView()
+	v.invalidateFrame()
+}
+
+// selectSFTPRow 处理一次行点击：普通点击单选，Ctrl 加/减，Shift 以锚点连选。
+// 修饰键取自 pointer.Event.Modifiers —— Windows 驱动在按下/松开时一并上报，
+// 所以这套多选不需要键盘焦点，不会跟终端抢按键。
+func (v *View) selectSFTPRow(index int, ctrl, shift bool) {
+	if index <= 0 || index >= len(v.sftpView) {
+		v.clearSFTPSelection()
+		return
+	}
+	switch {
+	case shift && v.sftpAnchor >= 0:
+		lo, hi := v.sftpAnchor, index
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		for i := lo; i <= hi; i++ {
+			if i > 0 {
+				v.sftpSelected[v.sftpView[i].path] = true
+			}
+		}
+	case ctrl:
+		ui := v.sftpView[index]
+		if v.sftpSelected[ui.path] {
+			delete(v.sftpSelected, ui.path)
+		} else {
+			v.sftpSelected[ui.path] = true
+		}
+		v.sftpAnchor = index
+	default:
+		ui := v.sftpView[index]
+		v.sftpSelected = map[string]bool{ui.path: true}
+		v.sftpAnchor = index
+	}
+}
+
+func (v *View) clearSFTPSelection() {
+	v.sftpSelected = make(map[string]bool)
+	v.sftpAnchor = -1
+}
+
+// selectedEntries 按可见顺序返回选中行，批量操作的顺序因此与界面一致。
+func (v *View) selectedEntries() []sftpEntryUI {
+	if len(v.sftpSelected) == 0 {
+		return nil
+	}
+	out := make([]sftpEntryUI, 0, len(v.sftpSelected))
+	for _, ui := range v.sftpView {
+		if v.sftpSelected[ui.path] {
+			out = append(out, ui)
+		}
+	}
+	return out
+}
+
+// toggleSelectAll 在「全选可见项」与「清空」之间切换。没做 Ctrl+A：焦点在终端里，
+// 面板抢不到那个键，抢了就会把「往远端发 Ctrl+A（行首）」打坏。
+func (v *View) toggleSelectAll() {
+	if len(v.sftpSelected) > 0 {
+		v.clearSFTPSelection()
+		v.invalidateFrame()
+		return
+	}
+	for i, ui := range v.sftpView {
+		if i == 0 {
+			continue
+		}
+		v.sftpSelected[ui.path] = true
+	}
+	v.sftpAnchor = -1
+	v.invalidateFrame()
+}
+
+// sftpSelectionSummary 是底部操作栏左侧的一句话：单项时报名字，多项时给数量与合计。
+func sftpSelectionSummary(sel []sftpEntryUI) string {
+	switch len(sel) {
+	case 0:
+		return "单击选中 · Ctrl 加选 · Shift 连选"
+	case 1:
+		return "已选中: " + sel[0].entry.Name
+	default:
+		var total int64
+		for _, ui := range sel {
+			if !ui.entry.IsDir {
+				total += ui.entry.Size
+			}
+		}
+		return fmt.Sprintf("已选中 %d 项 · %s", len(sel), humanSize(total))
+	}
+}
+
+// sftpDeleteConfirmMessage 说清这一次会删掉什么。目录连内容一起删是刻意对齐
+// WinSCP / FileZilla 的（SFTP 协议没有递归删除，见 RemoveTree），所以措辞把「连同
+// 内容」讲在前面，而不是像旧版那样要求「文件夹必须为空」。
+func sftpDeleteConfirmMessage(targets []sftpEntryUI) string {
+	if len(targets) == 0 {
+		return "没有选中要删除的项目"
+	}
+	if len(targets) == 1 {
+		if targets[0].entry.IsDir {
+			return fmt.Sprintf("确定删除文件夹“%s”及其中的全部内容吗？", targets[0].entry.Name)
+		}
+		return fmt.Sprintf("确定删除文件“%s”吗？", targets[0].entry.Name)
+	}
+	dirs := 0
+	for _, t := range targets {
+		if t.entry.IsDir {
+			dirs++
+		}
+	}
+	msg := fmt.Sprintf("确定删除选中的 %d 个项目吗？", len(targets))
+	if dirs > 0 {
+		msg += fmt.Sprintf("其中 %d 个文件夹会连同内容一起删除。", dirs)
+	}
+	return msg
 }
 
 func (v *View) openSFTPActionDialog(kind sftpActionKind) {
@@ -1372,19 +1682,29 @@ func (v *View) openSFTPActionDialog(kind sftpActionKind) {
 		v.invalidateFrame()
 		return
 	}
-	if (kind == sftpActionDelete || kind == sftpActionRename) && !v.hasSFTPSelection {
+	sel := v.selectedEntries()
+	if (kind == sftpActionDelete || kind == sftpActionRename) && len(sel) == 0 {
 		v.setTransient("请先单击选中一个文件或文件夹")
+		v.invalidateFrame()
+		return
+	}
+	if kind == sftpActionRename && len(sel) > 1 {
+		v.setTransient("重命名一次只能选一个项目")
 		v.invalidateFrame()
 		return
 	}
 
 	v.sftpActionKind = kind
-	v.sftpActionTarget = v.selectedSFTP
+	v.sftpActionTargets = sel
+	v.sftpActionTarget = sftpEntryUI{}
+	if len(sel) > 0 {
+		v.sftpActionTarget = sel[0]
+	}
 	v.sftpActionError = ""
 	v.sftpActionName.Editor.ReadOnly = false
 	v.sftpActionName.Editor.SetText("")
 	if kind == sftpActionRename {
-		v.sftpActionName.Editor.SetText(v.selectedSFTP.entry.Name)
+		v.sftpActionName.Editor.SetText(v.sftpActionTarget.entry.Name)
 		nameLen := v.sftpActionName.Editor.Len()
 		v.sftpActionName.Editor.SetCaret(nameLen, nameLen)
 	}
@@ -1400,6 +1720,7 @@ func (v *View) closeSFTPActionDialog() {
 	v.sftpActionModal.Hide()
 	v.sftpActionKind = sftpActionNone
 	v.sftpActionTarget = sftpEntryUI{}
+	v.sftpActionTargets = nil
 	v.sftpActionError = ""
 	v.sftpActionFocusWant = false
 	v.invalidateFrame()
@@ -1440,7 +1761,7 @@ func (v *View) confirmSFTPAction() {
 		return
 	}
 	if kind == sftpActionDelete {
-		v.startSFTPAction(kind, v.sftpActionTarget.entry.Name, v.sftpActionTarget)
+		v.startSFTPAction(kind, sftpSelectionSummary(v.sftpActionTargets), v.sftpActionTargets)
 		return
 	}
 
@@ -1460,10 +1781,10 @@ func (v *View) confirmSFTPAction() {
 		v.invalidateFrame()
 		return
 	}
-	v.startSFTPAction(kind, name, v.sftpActionTarget)
+	v.startSFTPAction(kind, name, v.sftpActionTargets)
 }
 
-func (v *View) startSFTPAction(kind sftpActionKind, name string, target sftpEntryUI) {
+func (v *View) startSFTPAction(kind sftpActionKind, name string, targets []sftpEntryUI) {
 	if v.sftpClient == nil || v.sftpActionBusy {
 		return
 	}
@@ -1473,6 +1794,9 @@ func (v *View) startSFTPAction(kind sftpActionKind, name string, target sftpEntr
 	var err error
 	switch kind {
 	case sftpActionCreateFile, sftpActionCreateFolder, sftpActionRename:
+		if len(targets) == 0 {
+			targets = []sftpEntryUI{{}}
+		}
 		remote, err = remoteChildPath(dir, name)
 		if err != nil {
 			v.sftpActionError = err.Error()
@@ -1480,10 +1804,12 @@ func (v *View) startSFTPAction(kind sftpActionKind, name string, target sftpEntr
 			return
 		}
 	case sftpActionDelete:
-		if target.path == "" || target.entry.Name == ".." {
-			v.sftpActionError = "当前项目不可删除"
-			v.invalidateFrame()
-			return
+		for _, t := range targets {
+			if t.path == "" || t.entry.Name == ".." {
+				v.sftpActionError = "当前项目不可删除"
+				v.invalidateFrame()
+				return
+			}
 		}
 	default:
 		return
@@ -1498,6 +1824,8 @@ func (v *View) startSFTPAction(kind sftpActionKind, name string, target sftpEntr
 	v.setTransient("正在" + sftpActionVerb(kind) + " " + name)
 	v.invalidateFrame()
 
+	// 删除是批量动作：目录连同内容一起删（SFTP 没有递归删除，见 RemoveTree），
+	// 中途某一项失败不挡住剩下的，最后汇总成一条消息。
 	go func() {
 		var actionErr error
 		switch kind {
@@ -1506,9 +1834,25 @@ func (v *View) startSFTPAction(kind sftpActionKind, name string, target sftpEntr
 		case sftpActionCreateFolder:
 			actionErr = se.CreateDirectory(remote)
 		case sftpActionRename:
-			actionErr = se.Rename(target.path, remote)
+			actionErr = se.Rename(targets[0].path, remote)
 		case sftpActionDelete:
-			actionErr = se.Remove(target.path, target.entry.IsDir)
+			var firstErr error
+			failed := 0
+			for _, t := range targets {
+				if rerr := se.RemoveTree(context.Background(), t.path); rerr != nil {
+					failed++
+					if firstErr == nil {
+						firstErr = rerr
+					}
+				}
+			}
+			if failed > 0 {
+				if len(targets) > 1 {
+					actionErr = fmt.Errorf("%d/%d 项失败：%w", failed, len(targets), firstErr)
+				} else {
+					actionErr = firstErr
+				}
+			}
 		}
 		v.enqueueSFTPActionResult(sftpActionResult{id: id, kind: kind, name: name, err: actionErr})
 		v.invalidateFrame()
@@ -1544,6 +1888,7 @@ func (v *View) drainSFTPActionResults() {
 			v.sftpActionModal.Hide()
 			v.sftpActionKind = sftpActionNone
 			v.sftpActionTarget = sftpEntryUI{}
+			v.sftpActionTargets = nil
 			v.sftpActionError = ""
 			if res.err != nil {
 				v.setTransient(sftpActionVerb(res.kind) + "失败: " + res.err.Error())
@@ -1611,16 +1956,19 @@ func (v *View) navigate(path string) {
 }
 
 func (v *View) startSelectedDownload() {
-	if !v.hasSFTPSelection {
-		v.setTransient("请先单击选中要下载的文件或目录")
+	sel := v.selectedEntries()
+	if len(sel) == 0 {
+		v.setTransient("请先选中要下载的文件或目录")
 		v.invalidateFrame()
 		return
 	}
-	v.startDownload(v.selectedSFTP)
+	v.startDownloads(sel)
 }
 
-// startDownload 下载文件到本地下载目录（带进度与取消）。
-func (v *View) startDownload(ui sftpEntryUI) {
+// startDownloads 顺序下载一批条目：一次只开一条 SFTP 流（远端 sshd 的会话数与
+// 带宽都是共享的），进度按「第 i/N 项 + 本项字节」走。任一项失败即停 —— 继续往下
+// 传只会把同一个权限问题重复 N 遍，而已经落盘的部分留在下载目录里。
+func (v *View) startDownloads(items []sftpEntryUI) {
 	if v.transfer.active {
 		v.setTransient("已有传输进行中，请先等待或取消")
 		v.invalidateFrame()
@@ -1628,12 +1976,6 @@ func (v *View) startDownload(ui sftpEntryUI) {
 	}
 	se := v.sftpClient
 	if se == nil {
-		return
-	}
-	name, err := localEntryName(ui.entry.Name)
-	if err != nil {
-		v.setTransient("无法下载该项目: " + err.Error())
-		v.invalidateFrame()
 		return
 	}
 	localRoot := v.configuredDownloadRoot()
@@ -1645,45 +1987,81 @@ func (v *View) startDownload(ui sftpEntryUI) {
 		v.invalidateFrame()
 		return
 	}
-	local, renamed, err := resolveDownloadDestination(localRoot, name)
-	if err != nil {
-		v.setTransient("无法准备下载目标: " + err.Error())
-		v.invalidateFrame()
-		return
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	v.nextTransferID++
 	transferID := v.nextTransferID
-	v.transfer = sftpTransfer{id: transferID, name: filepath.Base(local), total: ui.entry.Size, active: true, cancel: cancel}
+	v.transfer = sftpTransfer{
+		id: transferID, kind: xferDownload, name: items[0].entry.Name,
+		total: items[0].entry.Size, active: true, cancel: cancel,
+		startedAt: v.nowFn(), index: 1, count: len(items),
+	}
+	progress := func(done, total int64) {
+		v.xferProgress(transferID, done, total)
+	}
 	go func() {
-		var err error
-		progress := func(done, total int64) { v.xferProgress(transferID, done, total) }
-		if ui.entry.IsDir {
-			err = se.DownloadTreeWithProgress(ctx, ui.path, local, progress)
-		} else {
-			err = se.DownloadWithProgress(ctx, ui.path, local, progress)
+		for i, ui := range items {
+			local, err := localEntryName(ui.entry.Name)
+			var renamed bool
+			if err == nil {
+				var dst string
+				dst, renamed, err = resolveDownloadDestination(localRoot, local)
+				local = dst
+			}
+			display := ui.entry.Name
+			if local != "" {
+				display = filepath.Base(local)
+			}
+			v.setTransferItem(transferID, display, ui.entry.Size, i+1, len(items), renamedNote(renamed))
+			if err == nil {
+				if ui.entry.IsDir {
+					err = se.DownloadTreeWithProgress(ctx, ui.path, local, progress)
+				} else {
+					err = se.DownloadWithProgress(ctx, ui.path, local, progress)
+				}
+			}
+			final := xferTickMsg{id: transferID, final: true}
+			if err != nil {
+				final.err = err.Error()
+				final.cancelled = errors.Is(err, context.Canceled)
+			}
+			if err != nil || i == len(items)-1 {
+				v.enqueueXferTick(final)
+				v.invalidateFrame()
+				if err != nil {
+					return
+				}
+			}
 		}
-		final := xferTickMsg{id: transferID, final: true}
-		if err != nil {
-			final.err = err.Error()
-			final.cancelled = errors.Is(err, context.Canceled)
-		}
-		v.enqueueXferTick(final)
-		v.invalidateFrame()
 	}()
 	kind := "文件"
-	if ui.entry.IsDir {
+	if items[0].entry.IsDir {
 		kind = "目录"
 	}
-	if renamed {
-		v.setTransient("目标已存在，开始下载" + kind + " " + filepath.Base(local))
+	if len(items) == 1 {
+		v.setTransient("开始下载" + kind + " " + items[0].entry.Name)
 	} else {
-		v.setTransient("开始下载" + kind + " " + ui.entry.Name)
+		v.setTransient(fmt.Sprintf("开始下载 %d 项", len(items)))
 	}
 	v.invalidateFrame()
 }
 
-// startUpload 上传本地文件到当前远端目录。
+// setTransferItem 把「换到队列里的第几项」送回帧循环。后台 goroutine 不碰
+// v.transfer 本体，只发这条消息，避免与帧内的读取竞争。
+func (v *View) setTransferItem(id int, name string, total int64, index, count int, note string) {
+	v.enqueueXferTick(xferTickMsg{id: id, name: name, total: total, index: index, count: count, note: note})
+	v.invalidateFrame()
+}
+
+func renamedNote(renamed bool) string {
+	if renamed {
+		return "目标已存在，已改名保存"
+	}
+	return ""
+}
+
+// startUpload 上传本地文件或目录到当前远端目录。目录走递归上传：
+// 「选择本地目录」这颗按钮本来就存在，此前却只会挡在上传门口（提示只能选文件），
+// 主流客户端都是把整个目录传上去。
 func (v *View) startUpload() {
 	if v.transfer.active {
 		v.setTransient("已有传输进行中，请先等待或取消")
@@ -1702,11 +2080,6 @@ func (v *View) startUpload() {
 		v.invalidateFrame()
 		return
 	}
-	if info.IsDir() {
-		v.setTransient("当前路径是目录，请选择本地文件路径后上传")
-		v.invalidateFrame()
-		return
-	}
 	se := v.sftpClient
 	if se == nil {
 		v.setTransient("SFTP 未就绪")
@@ -1714,14 +2087,49 @@ func (v *View) startUpload() {
 		return
 	}
 	name := filepath.Base(local)
-	remote := joinRemote(v.sftpDir, name)
+	total := info.Size()
+	isDir := info.IsDir()
+	kind := "文件"
+	if isDir {
+		kind = "目录"
+		if total, err = localTreeSize(local); err != nil {
+			v.setTransient("无法统计目录大小: " + err.Error())
+			v.invalidateFrame()
+			return
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	v.nextTransferID++
 	transferID := v.nextTransferID
-	v.transfer = sftpTransfer{id: transferID, name: name, total: info.Size(), active: true, cancel: cancel}
+	v.transfer = sftpTransfer{
+		id: transferID, kind: xferUpload, name: name, total: total,
+		active: true, cancel: cancel, startedAt: v.nowFn(), index: 1, count: 1,
+	}
+	source := local
+	// dir 与 se 在帧内取好再交给后台：goroutine 里读 v.sftpDir / v.sftpClient
+	// 会和帧循环抢同一个字段。
+	dir := v.sftpDir
 	go func() {
+		remote := joinRemote(dir, name)
+		if !isDir {
+			// 同名避让要留在后台做：Stat 是一次网络往返，放在点击回调里会把整扇
+			// 窗口冻在帧上，慢链路下看起来就是「点了上传程序卡死」。
+			target, renamed := remoteUploadTarget(dir, name, func(p string) bool {
+				_, err := se.Stat(p)
+				return err == nil
+			})
+			remote = target
+			if renamed {
+				v.setTransferItem(transferID, filepath.Base(target), total, 1, 1, renamedNote(true))
+			}
+		}
 		progress := func(done, total int64) { v.xferProgress(transferID, done, total) }
-		err := se.UploadWithProgress(ctx, local, remote, progress)
+		var err error
+		if isDir {
+			err = se.UploadTreeWithProgress(ctx, source, remote, progress)
+		} else {
+			err = se.UploadWithProgress(ctx, source, remote, progress)
+		}
 		final := xferTickMsg{id: transferID, final: true}
 		if err != nil {
 			final.err = err.Error()
@@ -1730,8 +2138,25 @@ func (v *View) startUpload() {
 		v.enqueueXferTick(final)
 		v.invalidateFrame()
 	}()
-	v.setTransient("开始上传 " + name)
+	v.setTransient("开始上传" + kind + " " + name)
 	v.invalidateFrame()
+}
+
+// remoteUploadTarget 给上传挑一个不会覆盖远端已有内容的名字。下载侧早就这么
+// 避让了，上传侧此前是静默截断覆盖；覆盖远端文件比覆盖本地更危险，所以沿用同
+// 一条规则。目录不避让——目录是「合并进去」，与 WinSCP/FileZilla 一致。
+func remoteUploadTarget(dir, name string, exists func(string) bool) (string, bool) {
+	target := joinRemote(dir, name)
+	if !exists(target) {
+		return target, false
+	}
+	for i := 1; i <= 10000; i++ {
+		candidate := joinRemote(dir, downloadNameWithSuffix(name, i))
+		if !exists(candidate) {
+			return candidate, true
+		}
+	}
+	return target, true
 }
 
 func (v *View) cancelTransfer() {
@@ -1789,18 +2214,44 @@ func (v *View) drainXferTicks() {
 			if tick.id != v.transfer.id {
 				continue
 			}
+			if tick.note != "" {
+				v.setTransient(tick.note + "：" + tick.name)
+			}
+			if tick.count > 0 {
+				v.transfer.count = tick.count
+			}
+			if tick.index > 0 && tick.index != v.transfer.index {
+				// 换项：进度、名字和「从这一项起算的时间」一起归零，
+				// 否则速度会把上一项的用时算进来，越到后面越慢。
+				v.transfer.index = tick.index
+				v.transfer.name = tick.name
+				v.transfer.done = 0
+				v.transfer.total = tick.total
+				v.transfer.startedAt = v.nowFn()
+			} else if tick.name != "" {
+				v.transfer.name = tick.name
+			}
 			if tick.final {
 				v.transfer.active = false
 				v.transfer.cancel = nil
-				if tick.cancelled {
+				switch {
+				case tick.cancelled:
 					v.transfer.err = ""
 					v.setTransient("已取消传输")
-				} else if tick.err != "" {
+				case tick.err != "":
 					v.transfer.err = tick.err
-					v.setTransient("传输失败: " + tick.err)
-				} else {
+					if v.transfer.count > 1 {
+						v.setTransient(fmt.Sprintf("第 %d/%d 项失败: %s", v.transfer.index, v.transfer.count, tick.err))
+					} else {
+						v.setTransient("传输失败: " + tick.err)
+					}
+				default:
 					v.transfer.err = ""
-					v.setTransient("传输完成: " + v.transfer.name)
+					if v.transfer.count > 1 {
+						v.setTransient(fmt.Sprintf("传输完成: %d 项", v.transfer.count))
+					} else {
+						v.setTransient("传输完成: " + v.transfer.name)
+					}
 				}
 			} else {
 				v.transfer.done = tick.done
@@ -1814,6 +2265,10 @@ func (v *View) drainXferTicks() {
 
 // ---------- SFTP 绘制 ----------
 
+// layoutSFTPDrawer 把面板分成两层：顶部只放导航（路径、过滤），底部放传输与
+// 操作（本地路径 + 上传、选中项的动作）。列表在中间吃掉剩余高度。
+// 动作栏挪到底部是用户明确要求；顺带把「上传到哪 / 下载到哪」的本地路径行也带下来，
+// 免得一个传输动作被拆在面板两头。
 func (v *View) layoutSFTPDrawer(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	width := gtx.Dp(sftpDrawerW)
 	if v.sftpOpen && v.sftpMax {
@@ -1828,15 +2283,18 @@ func (v *View) layoutSFTPDrawer(gtx gio.Context, th *theme.Theme) gio.Dimensions
 	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpHeader(gtx, th) }),
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpLocalPathRow(gtx, th) }),
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpDownloadRow(gtx, th) }),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpFilterRow(gtx, th) }),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpInfoStrip(gtx, th) }),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpListHeader(gtx, th) }),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.sftpFileList(gtx, th) }),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpTransferStrip(gtx, th) }),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpLocalPathRow(gtx, th) }),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpActionBar(gtx, th) }),
 		)
 	})
 }
 
+// sftpHeader 是顶部导航行：上级 / 主目录 / 面包屑 / 刷新 / 展开。
 func (v *View) sftpHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.sftpExpandBtn.Icon = icons.IconExpand
 	v.sftpExpandBtn.Hint = "展开大视图"
@@ -1844,19 +2302,18 @@ func (v *View) sftpHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		v.sftpExpandBtn.Icon = icons.IconCollapse
 		v.sftpExpandBtn.Hint = "收起大视图"
 	}
+	canBrowse := v.sftpClient != nil
+	v.sftpUpBtn.Disabled = !canBrowse
+	v.sftpHomeBtn.Disabled = !canBrowse
+	v.sftpRefreshBtn.Disabled = !canBrowse
 
 	return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
 		return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpUpBtn.Layout(gtx, th) }),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpHomeBtn.Layout(gtx, th) }),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-				gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-					lbl := material.Body1(th.Theme, truncateMiddle(v.sftpDir, 42))
-					lbl.Color = theme.ColorOnSurface
-					lbl.TextSize = unit.Sp(11.5)
-					lbl.MaxLines = 1
-					return lbl.Layout(gtx)
-				}),
+				gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.sftpBreadcrumb(gtx, th) }),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpRefreshBtn.Layout(gtx, th) }),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpExpandBtn.Layout(gtx, th) }),
@@ -1865,12 +2322,363 @@ func (v *View) sftpHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	})
 }
 
+// sftpBreadcrumb 是分段落可点的路径条。放不下的前缀段整段丢掉、换成一个 "…"，
+// 与资源管理器/VS Code 的做法一致——先保末端（当前目录）永远看得见。
+// 测量走 components.NaturalWidths（gtx.Disabled()），所以这一遍不会把点击消费掉。
+func (v *View) sftpBreadcrumb(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if v.sftpClient == nil {
+		lbl := material.Body1(th.Theme, "远端路径")
+		lbl.Color = theme.ColorOutline
+		lbl.TextSize = unit.Sp(11.5)
+		lbl.MaxLines = 1
+		return lbl.Layout(gtx)
+	}
+	crumbs := remotePathSegments(v.sftpDir)
+	widgets := make([]gio.Widget, 0, len(crumbs))
+	for i, c := range crumbs {
+		index := i
+		crum := c
+		widgets = append(widgets, func(gtx gio.Context) gio.Dimensions {
+			return v.layoutCrumb(gtx, th, crum, index == len(crumbs)-1)
+		})
+	}
+	widths := components.NaturalWidths(gtx, widgets)
+	// 分隔符与省略号各按一个字符宽估算；量不准只会多藏一段，不会画到框外。
+	sepPx := gtx.Dp(unit.Dp(6))
+	start := fitTrailingCrumbs(widths, gtx.Constraints.Max.X, sepPx, gtx.Dp(unit.Dp(16)))
+
+	chain := make([]gio.FlexChild, 0, (len(crumbs)-start)*2+1)
+	// needSep 记「上一次画出去的东西是否已经以 / 结尾」：根段 "/" 与省略号 "…/"
+	// 自带分隔符，再补一个就成 "//home" 了。
+	needSep := false
+	addText := func(text string, col color.NRGBA) {
+		txt := text
+		chain = append(chain, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Body1(th.Theme, txt)
+			lbl.Color = col
+			lbl.TextSize = unit.Sp(11.5)
+			return lbl.Layout(gtx)
+		}))
+	}
+	if start > 0 {
+		addText("…/", theme.ColorOutline)
+		needSep = false
+	}
+	for i := start; i < len(crumbs); i++ {
+		if needSep {
+			addText("/", theme.ColorOutline)
+		}
+		chain = append(chain, gio.Rigid(widgets[i]))
+		needSep = !strings.HasSuffix(crumbs[i].label, "/")
+	}
+	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx, chain...)
+}
+
+// sftpCrumb 是面包屑上的一段：label 用于显示，path 是点击后跳转的目标。
+type sftpCrumb struct {
+	label string
+	path  string
+}
+
+// remotePathSegments 把远端目录拆成自带完整前缀路径的分段。绝对路径的首段是根
+// "/"，因此第二段前不必再补分隔符。
+func remotePathSegments(dir string) []sftpCrumb {
+	abs := strings.HasPrefix(dir, "/")
+	trimmed := strings.Trim(dir, "/")
+	if trimmed == "" {
+		return []sftpCrumb{{label: "/", path: "/"}}
+	}
+	parts := strings.Split(trimmed, "/")
+	out := make([]sftpCrumb, 0, len(parts)+1)
+	if abs {
+		out = append(out, sftpCrumb{label: "/", path: "/"})
+	}
+	prefix := ""
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		switch {
+		case abs:
+			prefix += "/" + p
+		case prefix == "":
+			prefix = p
+		default:
+			prefix += "/" + p
+		}
+		out = append(out, sftpCrumb{label: p, path: prefix})
+	}
+	return out
+}
+
+// layoutCrumb 画一段路径；最后一段是当前目录，不给命中区。
+func (v *View) layoutCrumb(gtx gio.Context, th *theme.Theme, c sftpCrumb, isCurrent bool) gio.Dimensions {
+	text := func(gtx gio.Context) gio.Dimensions {
+		lbl := material.Body1(th.Theme, c.label)
+		lbl.TextSize = unit.Sp(11.5)
+		lbl.MaxLines = 1
+		if isCurrent {
+			lbl.Color = theme.ColorOnSurface
+			lbl.Font.Weight = fontpkg.SemiBold
+		} else {
+			lbl.Color = theme.ColorPrimary
+		}
+		return lbl.Layout(gtx)
+	}
+	if isCurrent {
+		return text(gtx)
+	}
+	click := v.crumbClickable(c.path)
+	// Clicked 先取走一次点击，随后的 Layout 会排空剩余事件并登记命中区。
+	// 反过来（只调 Update）永远收不到事件：命中区是在 Layout 里 add 的。
+	if click.Clicked(gtx) {
+		v.navigate(c.path)
+		v.focusWant = true
+		v.invalidateFrame()
+	}
+	bg := color.NRGBA{}
+	if click.Hovered() {
+		bg = theme.ColorHoverControl
+	}
+	return components.RoundedBackground(gtx, bg, gtx.Dp(unit.Dp(3)), func(gtx gio.Context) gio.Dimensions {
+		return gio.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return click.Layout(gtx, text)
+		})
+	})
+}
+
+func (v *View) crumbClickable(path string) *widget.Clickable {
+	if v.crumbClicks == nil {
+		v.crumbClicks = make(map[string]*widget.Clickable)
+	}
+	if click := v.crumbClicks[path]; click != nil {
+		return click
+	}
+	click := &widget.Clickable{}
+	v.crumbClicks[path] = click
+	return click
+}
+
+// fitTrailingCrumbs 从最后一段往前累加宽度，返回还能整段放下的起始下标。
+// 省略号只在真的藏了前缀时才占额度，所以先按「带省略号」试一次，
+// 若能从第一段完整放下就把省略号的额度退回去。
+func fitTrailingCrumbs(widths []int, avail, sepPx, ellipsisPx int) int {
+	if len(widths) == 0 {
+		return 0
+	}
+	withEllipsis := func() int {
+		start := len(widths) - 1
+		used := ellipsisPx + widths[start]
+		for i := len(widths) - 2; i >= 0; i-- {
+			if used+sepPx+widths[i] > avail {
+				break
+			}
+			used += sepPx + widths[i]
+			start = i
+		}
+		return start
+	}
+	if ellipsisPx == 0 {
+		return withEllipsis()
+	}
+	// 不需要省略号的场合：全部段都放得下。
+	used := widths[0]
+	for i := 1; i < len(widths); i++ {
+		if used+sepPx+widths[i] > avail {
+			return withEllipsis()
+		}
+		used += sepPx + widths[i]
+	}
+	return 0
+}
+
+// sftpFilterRow 是名称过滤 + 全选 + 计数。过滤只在已经列出来的行里筛，
+// 不发网络请求，所以打字时不会把终端卡住。
+func (v *View) sftpFilterRow(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if v.sftpClient == nil {
+		return gio.Dimensions{}
+	}
+	if txt := strings.TrimSpace(v.sftpFilterEd.Editor.Text()); txt != v.sftpFilter {
+		v.applySFTPFilter(txt)
+	}
+	filtering := v.sftpFilter != ""
+	shown := len(v.sftpView) - 1 // 首行 ".." 不计入
+	count := fmt.Sprintf("%d 项", len(v.sftpEntries))
+	if filtering {
+		count = fmt.Sprintf("%d/%d 项", shown, len(v.sftpEntries))
+	}
+	v.sftpSelectAll.Disabled = shown == 0
+	v.sftpFilterClr.Disabled = !filtering
+
+	children := make([]gio.FlexChild, 0, 7)
+	children = append(children,
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			return v.sftpFilterEd.Layout(gtx, th)
+		}),
+	)
+	if filtering {
+		// 清空按钮只在真有过滤串时占位，否则这一排会挂着一颗点了没反应的 ×。
+		children = append(children,
+			gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpFilterClr.Layout(gtx, th) }),
+		)
+	}
+	children = append(children,
+		gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpSelectAll.Layout(gtx, th) }),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Body1(th.Theme, count)
+			lbl.Color = theme.ColorOutline
+			lbl.TextSize = unit.Sp(10)
+			lbl.MaxLines = 1
+			return lbl.Layout(gtx)
+		}),
+	)
+	return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx, children...)
+	})
+}
+
+// 列表三列的宽度。表头与每一行共用，各写一套迟早会在点排序时错位。
+const (
+	sftpColSizeW = unit.Dp(56)
+	sftpColDateW = unit.Dp(86)
+	sftpColGap   = unit.Dp(8)
+	// sftpIconGutter 是行首「14dp 图标 + 8dp 间隙」占掉的宽度。表头没有图标，
+	// 要留同样的量，列边界才对得上下面的文件名。
+	sftpIconGutter = unit.Dp(22)
+)
+
+// sftpSortArrowAsc/Desc 与 DataGrid 用的是同一对箭头串：一处改成三角就得两处一起改，
+// 否则用户看到的排序指示符在两个界面里长得不一样。
+const (
+	sftpSortArrowAsc  = " ↑"
+	sftpSortArrowDesc = " ↓"
+)
+
+// sftpFixedCol 把一列钉成定宽。不钉 Min.X 的话 widget.Label 只回报文字的自然宽度，
+// 每行「大小」列的宽度都不一样，右对齐就退化成了各就各位。
+func sftpFixedCol(w unit.Dp, inner gio.Widget) gio.Widget {
+	return func(gtx gio.Context) gio.Dimensions {
+		px := gtx.Dp(w)
+		gtx.Constraints.Min.X = px
+		gtx.Constraints.Max.X = px
+		return inner(gtx)
+	}
+}
+
+// layoutSFTPColumns 排出「名称 / 大小 / 日期」三列。lead 为 nil 时（表头）补一段
+// 与行首图标等宽的空白。
+func layoutSFTPColumns(gtx gio.Context, lead gio.Widget, name, size, date gio.Widget) gio.Dimensions {
+	children := make([]gio.FlexChild, 0, 6)
+	if lead != nil {
+		children = append(children, gio.Rigid(lead), gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout))
+	} else {
+		children = append(children, gio.Rigid(gio.Spacer{Width: sftpIconGutter}.Layout))
+	}
+	children = append(children,
+		// 名字这一格要回报整宽：Label 只报自然宽度的话，右边两列会退回贴在名字后面。
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			return name(gtx)
+		}),
+		gio.Rigid(gio.Spacer{Width: sftpColGap}.Layout),
+		gio.Rigid(sftpFixedCol(sftpColSizeW, size)),
+		gio.Rigid(gio.Spacer{Width: sftpColGap}.Layout),
+		gio.Rigid(sftpFixedCol(sftpColDateW, date)),
+	)
+	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx, children...)
+}
+
+func (v *View) sftpListHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if v.sftpClient == nil {
+		return gio.Dimensions{}
+	}
+	return gio.Inset{Left: unit.Dp(2), Right: unit.Dp(8), Top: unit.Dp(6), Bottom: unit.Dp(2)}.Layout(gtx,
+		func(gtx gio.Context) gio.Dimensions {
+			return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(4)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return layoutSFTPColumns(gtx, nil,
+					func(gtx gio.Context) gio.Dimensions {
+						return v.sftpHeaderCell(gtx, th, sftpSortName, "名称", text.Start)
+					},
+					func(gtx gio.Context) gio.Dimensions {
+						return v.sftpHeaderCell(gtx, th, sftpSortSize, "大小", text.End)
+					},
+					func(gtx gio.Context) gio.Dimensions {
+						return v.sftpHeaderCell(gtx, th, sftpSortDate, "日期", text.End)
+					},
+				)
+			})
+		})
+}
+
+// sftpHeaderCell 是一列表头：点一下按这列排序，再点翻转方向。
+func (v *View) sftpHeaderCell(gtx gio.Context, th *theme.Theme, key sftpSortKey, title string, align text.Alignment) gio.Dimensions {
+	click := v.sftpHeaderClickable(key)
+	if click.Clicked(gtx) {
+		v.applySFTPSort(key)
+		v.focusWant = true
+		v.invalidateFrame()
+	}
+	active := v.sftpSort == key
+	label := func(gtx gio.Context) gio.Dimensions {
+		txt := title
+		if active {
+			if v.sftpSortAsc {
+				txt += sftpSortArrowAsc
+			} else {
+				txt += sftpSortArrowDesc
+			}
+		}
+		lbl := material.Body1(th.Theme, txt)
+		lbl.TextSize = unit.Sp(10)
+		lbl.MaxLines = 1
+		lbl.Alignment = align
+		lbl.Color = theme.ColorOnSurfaceVariant
+		if active {
+			lbl.Color = theme.ColorPrimary
+			lbl.Font.Weight = fontpkg.SemiBold
+		}
+		return lbl.Layout(gtx)
+	}
+	// 悬停色在 click.Layout 的绘制闭包里读 Hovered()：Clickable.layout 先排空本帧
+	// 事件再画，这里读到的是本帧真值。
+	return click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		bg := color.NRGBA{}
+		if click.Hovered() {
+			bg = theme.ColorHoverControl
+		}
+		return components.RoundedBackground(gtx, bg, gtx.Dp(unit.Dp(3)), func(gtx gio.Context) gio.Dimensions {
+			return gio.UniformInset(unit.Dp(3)).Layout(gtx, label)
+		})
+	})
+}
+
+// sftpHeaderClickable 按列缓存表头命中区。列只有三根，用数组而不是 map，
+// 免得每帧为命中区分配。
+func (v *View) sftpHeaderClickable(key sftpSortKey) *widget.Clickable {
+	i := int(key)
+	if v.sftpHeadClicks == nil {
+		v.sftpHeadClicks = make([]*widget.Clickable, 3)
+	}
+	if click := v.sftpHeadClicks[i]; click != nil {
+		return click
+	}
+	click := &widget.Clickable{}
+	v.sftpHeadClicks[i] = click
+	return click
+}
+
 func (v *View) sftpLocalPathRow(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.sftpBrowseFileBtn.Disabled = v.localPickerOpen
 	v.sftpBrowseFolderBtn.Disabled = v.localPickerOpen
+	v.sftpUploadBtn.Disabled = v.localPickerOpen || v.sftpClient == nil
 	return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
 				return v.localPath.Layout(gtx, th)
 			}),
 			gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
@@ -1883,42 +2691,50 @@ func (v *View) sftpLocalPathRow(gtx gio.Context, th *theme.Theme) gio.Dimensions
 	})
 }
 
-func (v *View) sftpDownloadRow(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	canCreate := v.sftpClient != nil && !v.sftpActionBusy
-	canSelectAction := canCreate && v.hasSFTPSelection
+// sftpActionBar 是面板底部的动作栏：左侧一句「选了什么」，右侧一排动作。
+// 用户明确要求这一行挪到最下面——上传/下载的目标路径就在它上面一行，
+// 动作和它的落点因此挨在一起。
+func (v *View) sftpActionBar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if v.sftpClient == nil {
+		return gio.Dimensions{}
+	}
+	sel := v.selectedEntries()
+	canCreate := !v.sftpActionBusy
+	canAct := canCreate && len(sel) > 0
 	v.sftpNewFileBtn.Disabled = !canCreate
 	v.sftpNewFolderBtn.Disabled = !canCreate
-	v.sftpDeleteBtn.Disabled = !canSelectAction
-	v.sftpRenameBtn.Disabled = !canSelectAction
-	v.sftpDownloadBtn.Disabled = !canSelectAction
+	v.sftpDeleteBtn.Disabled = !canAct
+	v.sftpRenameBtn.Disabled = !canAct
+	v.sftpDownloadBtn.Disabled = !canAct
 
-	return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-		return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
-			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-				msg := "单击列表项后下载"
-				if v.hasSFTPSelection {
-					msg = "已选中: " + v.selectedSFTP.entry.Name
-				}
-				lbl := material.Body1(th.Theme, truncateMiddle(msg, 28))
-				lbl.Color = theme.ColorOnSurfaceVariant
-				lbl.TextSize = unit.Sp(10.5)
-				lbl.MaxLines = 1
-				return lbl.Layout(gtx)
-			}),
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpNewFileBtn.Layout(gtx, th) }),
-					gio.Rigid(gio.Spacer{Width: unit.Dp(2)}.Layout),
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpNewFolderBtn.Layout(gtx, th) }),
-					gio.Rigid(gio.Spacer{Width: unit.Dp(2)}.Layout),
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpDeleteBtn.Layout(gtx, th) }),
-					gio.Rigid(gio.Spacer{Width: unit.Dp(2)}.Layout),
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpRenameBtn.Layout(gtx, th) }),
-					gio.Rigid(gio.Spacer{Width: unit.Dp(2)}.Layout),
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpDownloadBtn.Layout(gtx, th) }),
+	return components.Background(gtx, theme.ColorSurfaceContainerHigh, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx,
+			func(gtx gio.Context) gio.Dimensions {
+				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+					gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+						// 名字这一格要回报整宽，否则右边那一排按钮会退回贴在文字后面。
+						gtx.Constraints.Min.X = gtx.Constraints.Max.X
+						lbl := material.Body1(th.Theme, truncateMiddle(sftpSelectionSummary(sel), 30))
+						lbl.Color = theme.ColorOnSurfaceVariant
+						lbl.TextSize = unit.Sp(10.5)
+						lbl.MaxLines = 1
+						return lbl.Layout(gtx)
+					}),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpNewFileBtn.Layout(gtx, th) }),
+							gio.Rigid(gio.Spacer{Width: unit.Dp(2)}.Layout),
+							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpNewFolderBtn.Layout(gtx, th) }),
+							gio.Rigid(gio.Spacer{Width: unit.Dp(2)}.Layout),
+							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpDeleteBtn.Layout(gtx, th) }),
+							gio.Rigid(gio.Spacer{Width: unit.Dp(2)}.Layout),
+							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpRenameBtn.Layout(gtx, th) }),
+							gio.Rigid(gio.Spacer{Width: unit.Dp(2)}.Layout),
+							gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpDownloadBtn.Layout(gtx, th) }),
+						)
+					}),
 				)
-			}),
-		)
+			})
 	})
 }
 
@@ -1962,7 +2778,7 @@ func (v *View) layoutSFTPActionDialog(gtx gio.Context, th *theme.Theme) gio.Dime
 						case sftpActionCreateFolder:
 							message = "将在当前远端目录创建一个文件夹"
 						case sftpActionDelete:
-							message = fmt.Sprintf("确定删除“%s”吗？文件夹必须为空。", v.sftpActionTarget.entry.Name)
+							message = sftpDeleteConfirmMessage(v.sftpActionTargets)
 						case sftpActionRename:
 							message = "请输入新的文件或文件夹名称"
 						}
@@ -2034,40 +2850,47 @@ func (v *View) sftpFileList(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			return lbl.Layout(gtx)
 		})
 	}
-	n := len(v.sftpEntries) + 1 // 首行为 ..
+	if len(v.sftpView) <= 1 && len(v.sftpEntries) > 0 {
+		// 只剩 ".." 一行却有内容，说明过滤串把这一页全筛掉了。
+		return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Body1(th.Theme, "没有匹配「"+v.sftpFilter+"」的条目")
+			lbl.Color = theme.ColorOutline
+			lbl.TextSize = unit.Sp(11)
+			return lbl.Layout(gtx)
+		})
+	}
+	n := len(v.sftpView)
 	listStyle := material.List(th.Theme, &v.sftpList)
 	listStyle.AnchorStrategy = material.Overlay
 	listStyle.Track.Color = theme.ColorSurfaceContainerHigh
 	listStyle.Indicator.Color = theme.ColorPrimary
 	listStyle.Indicator.HoverColor = theme.ColorOnPrimaryContainer
+	now := v.nowFn()
 	return listStyle.Layout(gtx, n, func(gtx gio.Context, i int) gio.Dimensions {
-		var ui sftpEntryUI
+		ui := v.sftpView[i]
 		isParent := i == 0
-		if isParent {
-			ui = sftpEntryUI{entry: FileEntry{Name: "..", IsDir: true}, path: parentOf(v.sftpDir)}
-		} else {
-			ui = v.sftpEntries[i-1]
-		}
+		selected := !isParent && v.sftpSelected[ui.path]
 
 		click := v.sftpRowClickable(ui.path)
 		for {
-			event, ok := click.Update(gtx)
+			ev, ok := click.Update(gtx)
 			if !ok {
 				break
 			}
-			if event.NumClicks >= 1 {
-				if isParent {
-					v.selectedSFTP = sftpEntryUI{}
-					v.hasSFTPSelection = false
-				} else {
-					v.selectedSFTP = ui
-					v.hasSFTPSelection = true
-				}
-				v.invalidateFrame()
-			}
-			if event.NumClicks >= 2 && ui.entry.IsDir && v.sftpClient != nil {
+			ctrl := ev.Modifiers.Contain(key.ModCtrl)
+			shift := ev.Modifiers.Contain(key.ModShift)
+			switch {
+			case ev.NumClicks >= 2 && ui.entry.IsDir:
+				// 第一击已经把这一行选中了，第二击才进目录。
 				v.navigate(ui.path)
-				break
+				v.focusWant = true
+				v.invalidateFrame()
+			case ev.NumClicks >= 1:
+				v.selectSFTPRow(i, ctrl, shift)
+				// widget.Clickable 在按下时会把键盘焦点抢到自己身上（vendored
+				// button.go），不还得来的话点一下文件行就没法往终端打字了。
+				v.focusWant = true
+				v.invalidateFrame()
 			}
 		}
 
@@ -2081,8 +2904,8 @@ func (v *View) sftpFileList(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			return click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 				content := func(gtx gio.Context) gio.Dimensions {
 					return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(4), Top: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-						return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						return layoutSFTPColumns(gtx,
+							func(gtx gio.Context) gio.Dimensions {
 								icon := icons.IconFile
 								col := theme.ColorOnSurfaceVariant
 								if ui.entry.IsDir {
@@ -2090,29 +2913,46 @@ func (v *View) sftpFileList(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 									col = theme.ColorPrimary
 								}
 								return icons.Draw(gtx, icon, col, unit.Dp(14))
-							}),
-							gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
-							gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+							},
+							func(gtx gio.Context) gio.Dimensions {
 								lbl := material.Body1(th.Theme, ui.entry.Name)
 								lbl.Color = theme.ColorOnSurface
 								lbl.TextSize = unit.Sp(11.5)
 								lbl.MaxLines = 1
+								if ui.entry.IsDir && !isParent {
+									lbl.Color = theme.ColorPrimary
+								}
 								return lbl.Layout(gtx)
-							}),
-							gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							},
+							func(gtx gio.Context) gio.Dimensions {
 								if isParent || ui.entry.IsDir {
+									// 目录的 size 是目录项表块的字节数（常见 4096），
+									// 画出来只会让人以为里面真有 4KB 数据。
 									return gio.Dimensions{}
 								}
-								lbl := material.Body1(th.Theme, ui.entry.MTime)
+								lbl := material.Body1(th.Theme, humanSize(ui.entry.Size))
+								lbl.Color = theme.ColorOnSurfaceVariant
+								lbl.TextSize = unit.Sp(10.5)
+								lbl.Alignment = text.End
+								lbl.MaxLines = 1
+								return lbl.Layout(gtx)
+							},
+							func(gtx gio.Context) gio.Dimensions {
+								if isParent {
+									return gio.Dimensions{}
+								}
+								lbl := material.Body1(th.Theme, formatEntryTime(ui.entry.ModTime, now))
 								lbl.Color = theme.ColorOutline
 								lbl.TextSize = unit.Sp(10)
+								lbl.Alignment = text.End
+								lbl.MaxLines = 1
 								return lbl.Layout(gtx)
-							}),
+							},
 						)
 					})
 				}
 				bg, _ := components.OptionVisual(false, false)
-				if v.hasSFTPSelection && v.selectedSFTP.path == ui.path && !isParent {
+				if selected {
 					bg = theme.ColorPrimaryHighlight
 				} else if click.Hovered() {
 					// SurfaceContainerHighest 是「嵌套浮层」的容器色，不是行的悬停档；
@@ -2123,6 +2963,18 @@ func (v *View) sftpFileList(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			})
 		})
 	})
+}
+
+// formatEntryTime 与 ls 一样分档：当年的日期省掉年份，跨年才补。
+// 「01-02 15:04」这种无年份串一旦遇到去年的文件就会把它排进今年轻松的日期里。
+func formatEntryTime(t, now time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	if t.Year() == now.Year() {
+		return t.Format("01-02 15:04")
+	}
+	return t.Format("2006-01-02")
 }
 
 // sftpRowClickable lazily allocates interaction state for rows that have
@@ -2150,13 +3002,8 @@ func (v *View) sftpTransferStrip(gtx gio.Context, th *theme.Theme) gio.Dimension
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 						gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-							state := "传输中"
-							if !v.transfer.active {
-								state = "失败"
-							}
-							lbl := material.Body1(th.Theme, fmt.Sprintf("%s %s (%s / %s)",
-								state, v.transfer.name,
-								humanSize(v.transfer.done), humanSize(v.transfer.total)))
+							gtx.Constraints.Min.X = gtx.Constraints.Max.X
+							lbl := material.Body1(th.Theme, truncateMiddle(sftpTransferText(v.transfer, v.nowFn()), 40))
 							lbl.Color = theme.ColorOnSurface
 							lbl.TextSize = unit.Sp(10.5)
 							lbl.MaxLines = 1
@@ -2172,22 +3019,93 @@ func (v *View) sftpTransferStrip(gtx gio.Context, th *theme.Theme) gio.Dimension
 				}),
 				gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					ratio := 0.0
-					if v.transfer.total > 0 {
-						ratio = float64(v.transfer.done) / float64(v.transfer.total)
-					}
 					if v.transfer.err != "" {
 						lbl := material.Body1(th.Theme, v.transfer.err)
 						lbl.Color = theme.ColorError
 						lbl.TextSize = unit.Sp(10)
+						lbl.MaxLines = 1
 						return lbl.Layout(gtx)
 					}
-					bar := material.ProgressBar(th.Theme, float32(ratio))
+					bar := material.ProgressBar(th.Theme, sftpTransferRatio(v.transfer))
 					return bar.Layout(gtx)
 				}),
 			)
 		})
 	})
+}
+
+// sftpTransferText 组装传输条上的一句话：动作、第几项、名字、字节、速度、剩余时间。
+// 单独做成纯函数是为了能直接断言「刚起步时不要写出 0 B/s」。
+func sftpTransferText(tr sftpTransfer, now time.Time) string {
+	action := "下载中 "
+	switch {
+	case tr.kind == xferUpload && tr.active:
+		action = "上传中 "
+	case tr.kind == xferUpload:
+		action = "上传失败 "
+	case !tr.active:
+		action = "下载失败 "
+	}
+	name := tr.name
+	if tr.count > 1 {
+		name = fmt.Sprintf("%d/%d %s", tr.index, tr.count, name)
+	}
+	tail := fmt.Sprintf("%s / %s", humanSize(tr.done), humanSize(tr.total))
+	if rate := sftpTransferRate(tr.done, tr.total, tr.startedAt, now); rate != "" {
+		tail += " · " + rate
+	}
+	return action + name + "（" + tail + "）"
+}
+
+// sftpTransferRatio 是本项进度的比例，夹在 0~1：断点续传式的回调偶尔会在换项的
+// 那一帧报出比 total 大的 done，进度条这时会画到框外。
+func sftpTransferRatio(tr sftpTransfer) float32 {
+	if tr.total <= 0 {
+		return 0
+	}
+	r := float64(tr.done) / float64(tr.total)
+	if r < 0 {
+		return 0
+	}
+	if r > 1 {
+		return 1
+	}
+	return float32(r)
+}
+
+// sftpTransferRate 给出「4.2 MB/s · 剩 8s」。起步一秒以内不算：采样太短，
+// 算出来的数会离谱到让人以为链路断了。
+func sftpTransferRate(done, total int64, started, now time.Time) string {
+	if done <= 0 || total <= 0 {
+		return ""
+	}
+	elapsed := now.Sub(started)
+	if elapsed < time.Second {
+		return ""
+	}
+	speed := float64(done) / elapsed.Seconds()
+	if speed <= 0 {
+		return ""
+	}
+	out := humanSize(int64(speed)) + "/s"
+	if remaining := total - done; remaining > 0 {
+		out += " · 剩 " + formatETA(time.Duration(float64(remaining)/speed*float64(time.Second)))
+	}
+	return out
+}
+
+// formatETA 把剩余时长压成一眼能读的形态。
+func formatETA(d time.Duration) string {
+	switch {
+	case d < 0:
+		return "—"
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%d分%02d秒", int(d.Minutes()), int(d.Seconds())%60)
+	default:
+		return fmt.Sprintf("%d小时%02d分", int(d.Hours()), int(d.Minutes())%60)
+	}
 }
 
 // ---------- 状态栏 ----------
