@@ -4,7 +4,7 @@
 > 更新日期：2026-09-23
 > 关联文档：`/doc/AGENT.md`（唯一权威开发规范）、`/doc/db_ops_studio_complete_suite.html`（UI 一比一复刻原型）、`/doc/index.html`（早期 MD3 原型，仅作参考不再对齐）
 
-> 本文对应副本版本 **`1.8.0+ui`**（语义化版本，规则见 8.4；2026-09-23 起弃用 `20260903a-ui` 这类日期标记）。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
+> 本文对应副本版本 **`1.9.0+ui`**（语义化版本，规则见 8.4；2026-09-23 起弃用 `20260903a-ui` 这类日期标记）。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
 
 ---
 
@@ -181,6 +181,9 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
 - 内边距：`Pad2/Pad4/Pad6/Pad8/Pad10/Pad12/Pad16`
 - 表格列宽：`ColumnMinWidth 56`（拖动下限，也是自适应列的最窄宽度）、`ColumnMaxWidth 280`（自适应列默认
   上限，超出显示省略号）、`FlexMinWidth 140`（弹性列保底）——后两个值原先是散落在 `DataGrid` 里的裸字面量
+- 列筛选浮层：`FilterPanelMinWidth 200`（面板宽取 `max(200dp, 该列宽)`）、`FilterTitleHeight 20`（小标题带）、
+  `FilterRowGap 6`（三条横向带之间的间距）、`FilterBandHeight 2`（生效列表头底边那条主色短带的高度，
+  盖住 1px 分隔线不留半像素毛边）
 - 圆角：`RadiusSm 4`（热力条、徽章）、`RadiusMd 6`、`RadiusLg 8`（卡片）、`RadiusXl 12`（模态）
 - 描边：`ActiveBarWidth 3`（选中行左侧品牌条）。**细线刻意不设 token**：`components.RoundedBordered` 用
   `clip.Stroke{Width: 1}` 画 1 物理像素、不随 DPI 加粗（原先并列的 `BorderWidth 1` 全仓库零引用，2026-09-23
@@ -325,6 +328,21 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
   跟踪表每帧追加行的代价是几次字符串拼接，不是整表比较。
   **换结果必须 `SetSort(-1, true)`**：新表沿用一个语义无关的旧排序列，用户会以为数据错了；
   列数还可能变少，越界的排序列尤其不能留。
+- **列筛选在 `components/datagrid_filter.go`**（2026-09-23 落地，方案与逐条决策见 6.10）：`Column.Filterable` 为真的列
+  **右键表头**在该列下方弹一块覆盖层面板，输入即生效，V1 只有一种算子「子串包含」。三条与排序同构的不变量：
+  **`Rows` 永不被改写**（筛选只产出一份「视图行号 → `Rows` 下标」的置换）；**凡按行数做事的地方一律走
+  `visibleCount()`**（筛选生效时 `len(Rows)` 是错的，视口会停在被筛掉的区间上）；**生效标记只改表头底边那条线**
+  （把 1px `ColorBorderLight` 盖成 2dp `ColorPrimary` 短带，不占宽度、不改标题颜色——主色标题 + 箭头是「排序列」
+  独占的语言，两态叠在同一列时各自留痕才互不冒充）。匹配串走 `normalizeQuery`（去首尾空白、丢千分位逗号、
+  只折 ASCII 大写）+ `matchCellFold`（数据侧双指针跳逗号，零分配）：热力条画「1,240」而单元格文本是「1240.0」，
+  不跳逗号照着屏幕敲就永远筛不中；非 ASCII 两侧都不折，避免出现「一侧折过一侧没折」的永久失配。多列之间是「与」。
+  两处哨兵踩过才记下来的：**`order == nil` 才是「恒等映射」**，命中 0 行必须换成一块非 nil 的空置换，
+  否则「一行都不该画」会被读成「全画」；**面板输入框必须显式 `editor.Submit = true`**，关掉它的后果不是「Enter
+  没反应」而是 Enter 往条件里塞进一个空格（vendored `widget/editor.go` 的 command 分支把 `"\n"` 换成 `" "` 插入）。
+  浮层命中区分两笔登记：「点面板外收起」那块在录制宏**之外**，面板自身那块在宏**之内**——宏把命中链重置回根区域，
+  少了后一笔点在面板内边距上就穿到底下的收起区，用户视角是「点了它一下它自己没了」。
+  **换结果必须 `ClearFilters()`**（与 `SetSort(-1, true)` 并排写）：列名与列数都会变，留着旧列的条件既没有意义，
+  又会把新结果的第一行藏起来。筛选**只影响视图，导出不跟随**。
 - 单元格选中与悬停：档位判定收在 `cellPaint`（纯函数）+ `cellState`（唯一入口）两处，底色一律取自 `OptionVisual`，
   站点不自行挑 token（见 3.5.1）。**优先级 选中 > 悬停 > 静止**：指针再划过已选中的那一格，取的仍是选中档——
   选中格是全表最强标记，不能被中性灰盖掉。静止档**刻意不铺底**（`fill=false`），表格因此能嵌在任何宿主表面上，
@@ -1001,6 +1019,7 @@ db_ops_studio_ui/
 | Phase 6 | 工作台七项实机验收里「代码能自己答」的那一半收进闸门（见 6.8 末段、收窄后的 10.3 末条） | ✅ 已完成（`1.7.0+ui`）。含一处**静默缺陷**修复：卡片动作的 `OnClick` 闭包烘焙了资产名，改名后送到不存在的目标；另把夹具的按下/抬起改成两次 `Queue`（同一次排队会让目标卡在 `pressed=true`，是夹具失真不是产品缺陷） |
 | Phase 6 | 实机报回的第一条：「纳管态势，4 个卡片高度不一致」（见 6.8 末段第三批） | ✅ 已完成（`1.7.1+ui`）。纯样式修复：「未采集」那一档（11sp）撑进大数字档（20sp）同一格行高，四张卡上下沿各成一条直线；布局层与像素层各一道闸门，两道都做过负对照。业务逻辑、`go.mod` 与 vendored 代码零改动 |
 | Phase 6 | 网格「单元格悬停档」与「逻辑读热力条」（方案与落地见 6.9，规范见 3.5.1/3.7） | ✅ 已完成（`1.8.0+ui`）。悬停档**不需要新状态也不需要新命中区**：读每格自带那只 `gesture.Click` 已有的 `Hovered()`，档位判定抽成 `cellPaint` 纯函数；逻辑读的告警档复用产品自己的 `ReadsThreshold` 默认值 5000，不新发明数字。**偏离原型一处**（原型把逻辑读画成紫色裸文本，过板后按③采纳）。新增 9 条单测 + 16 条像素断言，四道闸门做过负对照。业务逻辑、`go.mod` 与 vendored `widget`/`gesture` 代码零改动 |
+| Phase 6 | DataGrid **列筛选**：表头右键弹面板、输入即生效（方案与落地见 6.10，规范见 3.7） | ✅ 已完成（`1.9.0+ui`）。**原型里没有任何表头筛选 UI**，属按用户当日要求新增的产品能力：筛选只收窄视图、不改写 `Rows`（复用排序那层置换），导出口径不变，`database/sql`、`executor.go` 与任何 channel 一行未动。首批五张表的数据列显式开 `Column.Filterable`，`#` 序号列不开。新增 25 条单测（12 纯函数 + 13 交互）与 9 项像素断言，七处「改坏即红」的负对照逐条做过，其中三处是闸门当场抓出的真缺陷（见 6.10 第 8 小节）。`go.mod` 与 vendored `widget`/`gesture`/`list` 代码零改动，回补基线需另行授权 |
 | Phase 6 | 原型独有功能（格式化输出面板、执行计划图、锁等待时间线） | ⏸ 按约定搁置，待产品确认 |
 | Phase 6 | Win7 SP1 裸机视觉验收与回并基线 | ⏳ 未开始 |
 
@@ -1619,9 +1638,11 @@ API 调试器当前定位为 DB & Ops Studio 内置的轻量 REST 调试器，�
 改动全部落在 `Layout` 包装层与常量引用上。
 
 **像素级回归**：`cmd/themecheck` 用离屏窗口渲染全部模块，输出 `%TEMP%\module-<name>.png` 共 8 张模块截图，
-另有 `themecheck-dark/light`、`grid-heat`、`grid-autofit`、`grid-sort`、`grid-cell-selected`、`dropdown-hover`、
-`tab-strip-tiers`、`bench-chain` 九张整窗/局部图供人工比对，并对一批采样点做断言（深/浅双主题的窗口底、一级/二级容器、品牌色、
-边框细线、状态色、终端与编辑器表面、自适应列宽的分隔线右端落点、排序列表头的主色笔画，
+另有 `themecheck-dark`、`themecheck-light`、`grid-heat`、`grid-autofit`、`grid-sort`、`grid-filter`、
+`grid-cell-selected`、`grid-cell-hover`、`dropdown-hover`、`tab-strip-tiers`、`bench-chain` 十一张整窗/局部图
+供人工比对，并对一批采样点做断言（深/浅双主题的窗口底、一级/二级容器、品牌色、
+边框细线、状态色、终端与编辑器表面、自适应列宽的分隔线右端落点、排序列表头的主色笔画、
+列筛选的主色短带与浮层底色，
 以及对象浏览器标题行动作按钮与面板右边界的
 间距——`gio.Flex` 占位回报 0 宽会让按钮静默左移，见 3.9）。深/浅两板各 5 项断言取自**带合成指针输入**的
 下拉渲染（静止/悬停/选中三档 + 换行后上一行退档），见 3.12。半透明叠加层按 3.9 的说明只断言
@@ -2068,7 +2089,7 @@ CPU/内存水位条、实时毫秒时钟（不为一行文本每秒重绘整窗�
   （地板值可见、短值不铺满、超量程夹到满格）各自排除一种「看着也对」的写法。
 - 已知最坏情况仍成立并记进 §10.3：指针**移出窗口**而未产生 `Leave` 时，那一格会留一档灰到下一次鼠标移动。
 
-### 6.10 DataGrid 列筛选：设计方案（2026-09-23，**待认可，一行代码未动**）
+### 6.10 DataGrid 列筛选：设计方案与落地结果（2026-09-23，**已落地 `1.9.0+ui`**）
 
 #### 0. 先记名：这一条偏离原型
 
@@ -2183,7 +2204,8 @@ SFTP 列表与对象树不是 DataGrid，各自已有过滤（`ssh_terminal/view
   `ClearFilters()` 后 `VisibleRows()==len(Rows)`。可点坐标一律由命中区扫出，不硬编码。
 - **像素层**（`cmd/themecheck`）：新截图 `grid-filter.png`，两列带条件，断「该列表头底边 == `ColorPrimary`」而
   「相邻列表头底边仍是 `ColorBorderLight`」，另断**筛选标记不改变任何列宽**（与 `af-edge` 同一手法，按像素边界核对，
-  不依赖字体度量）。预计新增 6~10 项断言，具体数在落地那轮回填 §8.3（当前 84 项 / 18 张）。
+  不依赖字体度量）。预计新增 6~10 项断言，具体数在落地那轮回填 §8.3（方案时为 84 项 / 18 张；⚠ 落地实际 **93 项 / 19 张**，
+  且「不改变任何列宽」那条改由 `filter-w` 的短带右缘边界承担，逐条见下面第 8 小节）。
 - **回归不动**：`datagrid_autofit_test.go`（15 条）、`TestSortableAutoColumnReservesSortArrow`、
   `TestDataGridHoverTracksVisualRowWhenSorted`、`shell_nav_test.go` 必须全绿——尤其「列宽不变」这条，
   标记若误进 `measureColumn`，`af-edge` 就该红。全量走 §8.3 七条（含 amd64 + 386 双 `go vet`）。
@@ -2202,12 +2224,82 @@ SFTP 列表与对象树不是 DataGrid，各自已有过滤（`ssh_terminal/view
 | ⑥ | 结果带在筛选生效时改成 `共 M 行 · 命中 N`，页签标题不动 | 采纳 | 网格要新增两个只读访问器 |
 | ⑦ | 版本走 MINOR `1.9.0+ui`，两份产物重出 | 采纳 | 构建 + 回填第九节 |
 
+2026-09-23 过板：七条**全部采纳**（②b 取 B），无一条被否；「都认可，开始写代码」即本轮实现的授权。
+
 #### 7. 落地后需要同步的文档位置（避免只改代码）
 
 §3.7 加一条「列筛选」规范；§6.10 本节补「落地结果」；§七 使用说明加触发方式与「筛完再导」的边界；
 §8.3 回填断言项数与截图张数；§10.2 把「列筛选尚未实现」改成已实现 + 剩余边界（算子/候选值清单）；
 §10.3 加三条实机项（2dp 标记够不够显眼、右键与列边界拖动的边角、中文输入法在面板里的组合）；
 §十一 加一行；开头行与 §九 的版本号一起递增。
+
+#### 8. 落地结果（2026-09-23，`1.9.0+ui`）
+
+新增 `internal/ui/components/datagrid_filter.go`（566 行，纯视图层：`database/sql`、`executor.go`、任何 channel
+一行未动），`Column.Filterable` 与 `order` 置换层复用 6.10 认定的既有的那套。上面第 3 小节的六处**全部按原方案落地**，
+五处偏离与三处「闸门才暴露的缺陷」如下——写在这里而不是回头抹平原文。
+
+**偏离 ①：置换每帧重建，不做指纹门控**（第 3 小节④原文写「重建由指纹门控」）。写完后想清楚了：
+新流进来的行必须扫过一遍才知道匹不匹配，**指纹省不掉这趟扫描**，能省的只有置换本身的分配——
+而那份分配已经由 `orderBuf` 跨帧复用拿掉了（`datagrid.go:122`）。再加一层逐单元格拼接的指纹，
+省不下扫描却先付掉拼接的分配，与 §3.17「结果集只存一份索引」是同一笔账。撤掉门控后重建落在
+`refreshFilteredOrder`（`datagrid_sort.go:194` 分派），成本 = `行数 × 活跃筛选列` 次纯字节比较。
+
+**偏离 ②：`filters` 存原文，不存归一化结果**（第 3 小节④原文写「已 trim 并 ASCII 折叠的小写查询串」）。
+归一化挪到每帧的 `collectFilters`（顺手摘掉失效列）：面板重开时输入框要**回填用户敲过的那串字**，
+包括大小写与千分位逗号——存归一化结果会让「1,240」在重开时变成「1240」，用户以为自己打错了字。
+
+**偏离 ③：恒等哨兵是 `order == nil`，不是 `len(order)==0`**。这是本轮第一个真缺陷，由闸门抓出来：
+`visibleCount()` / `dataIndex()` 原先按「长度为 0」判「无置换」，而命中 0 行的筛选合法地产出空置换，
+于是**「一行都不该画」被渲染成「全画」**（`TestFilterZeroHitRendersNoRows` 当场红）。修法是 nil 判据 +
+`refreshFilteredOrder` 末尾把 nil 换成一块非 nil 的空置换。留了断言直接钉哨兵本身，不只钉行数。
+
+**偏离 ④：面板输入框显式 `editor.Submit = true`**。第二个真缺陷：`widget.Editor.Submit` 是零值 `false`，
+而关掉它的后果**不是「Enter 没反应」而是「Enter 往条件里塞了一个空格」**——SingleLine 编辑器在
+vendored `widget/editor.go` 的 command 分支把 `"\n"` 换成 `" "` 插进文本，`SubmitEvent` 永远不来，
+`processFilterKeys` 收起面板那条分支成了死路。用户按回车收起面板，条件却悄悄变了。
+负对照坐实：把 `true` 改回 `false`，`TestFilterEnterClosesKeepingCondition` 立刻红。
+
+**偏离 ⑤：面板自己那块命中区（`cardTag`）是方案里没有的一笔**。第三个真缺陷：录制宏把命中链重置回根区域，
+宏外登记的 `dismissTag` 因此不是面板的后代——但**面板内没有控件的那几点（`Pad8` 内缩、`FilterRowGap` 带间距）
+会让顶层命中落回 `dismissTag`**，于是「点面板自己的空白处」也把它收起了（`TestFilterClearAllButtonOnlyForMultipleColumns`
+扫到面板右缘空白 x=234 时红）。修法是在宏内先铺一块不透传的 `clip.Rect` + `event.Op`（`layoutFilterPanel` 开头）。
+这一笔方案第 1 小节关于 `SelectBox` 的取证只说对了「控件收不到 dismiss」，没说中「空白处收得到」。
+
+**其余按原方案，无偏离**：右键与左键排序、列边界拖动共处同一条表头带的三方互不干扰，靠的是 vendored Gio 里
+`gesture.Click.Update` 忽略非主键按下（`gesture/gesture.go:234`）、`gesture.Drag` 只认 `ButtonPrimary`（`:408`），
+`TestFilterHeaderRightClickOpensPanel` 顺带把「右键既没翻排序也没调列宽」两条负对照钉住；
+「先收后开」的判定顺序（`processFilterDismiss` 在 `Layout` 开头，`datagrid.go:222`）成立，
+同一次右键既命中「面板外」又命中另一列表头时落在「面板换列」上，不会刚弹出就被自己关掉——
+这条是本轮最有价值的闸门结论，此前只能靠推断。
+
+**闸门：25 条新单测（12 纯函数/状态 + 13 交互）+ 9 项新像素断言，逐层做过负对照**：
+
+| 层 | 负对照（改坏什么） | 红掉的是 |
+|---|---|---|
+| 纯函数 | `matchCellFold` 不再跳过千分位逗号 | `TestMatchCellFold` |
+| 纯函数 | `rowMatches` 的「与」退化成「或」 | `TestFilterIsANDAcrossColumns`、`TestFilterTypingFiltersLive` |
+| 交互 | `cardTag` 那块命中区撤走 | `TestFilterClearAllButtonOnlyForMultipleColumns`（点面板空白即收起） |
+| 交互 | `editor.Submit` 改回 `false` | `TestFilterEnterClosesKeepingCondition`（「⌤ 没收起面板」） |
+| 交互 | 空置换的 nil 保护撤走 | `TestFilterZeroHitRendersNoRows` |
+| 像素 | `paintFilterBand` 提前返回 | `filter-band`、`filter-w`（短带右缘 = −1） |
+| 像素 | `refreshFilteredOrder` 提前返回 | `filter-row1-gone`（第 2 行的分隔线还在） |
+
+`cmd/themecheck` 的 `grid-filter.png` 一屏两帧：静止帧与「右键 → 逐字打 `wal`」帧，九条断言里四条是负对照
+（相邻列表头仍是 `BorderLight`、静止帧同一坐标是 `BorderLight`、面板那点在静止帧是 `Surface`、
+第 2 行分隔线在静止帧必须**在**）。第 5 小节原文写「两列带条件」，实际按**一列生效 + 右邻列对照**收口——
+两列同时生效会让「短带只属于生效列」这条失去对照物。「只画命中行」这条用行分隔线取证：
+`命中 1 / 4 行` 在像素上的全部后果就是第 2 行不再画那条线，而同批断言里第 1 行的线必须在，
+两条一起才排除掉「一行都不画」这种同样让第 2 条消失的走法。列宽不改这条既由 `filter-w`（短带右缘 == 该列最后一像素）
+钉，也由交互层的 `TestFilterMarkerDoesNotChangeColumnWidths`（同一夹具前后比较 `columnPixelWidths`）钉。
+
+**已知代价全部落地为文档口径**，无一条被消解：序号跳号与「导出不跟随」写进 §七 第 13 条；2dp 短带够不够显眼、
+右键在列边界 ±6px 内横向拖会连带调宽、中文输入法在面板里的组合，三条进 §10.3 实机项。
+计数：`themecheck` 像素断言 84→**93**、模块截图 18→**19**；`go test ./internal/... ./cmd/studio` 14 包全绿；
+`gofmt`、`go vet`（amd64 + 386）零告警；`datagrid_autofit_test.go`（15 条）、`TestSortableAutoColumnReservesSortArrow`、
+`TestDataGridHoverTracksVisualRowWhenSorted`、`shell_nav_test.go`、`dialog_button_gate_test.go` 回归全绿。
+业务逻辑、`go.mod` 与 vendored `widget`/`gesture`/`list` 代码零改动。
+
 
 ---
 
@@ -2231,6 +2323,7 @@ SFTP 列表与对象树不是 DataGrid，各自已有过滤（`ssh_terminal/view
 10. 在全局设置树的“SSH → 下载路径”中输入本地目录，或点击文件夹按钮选择目录；SFTP 下载时会自动创建该目录。
 11. 在全局设置树的“SSH”下选择终端字体、字号和背景主题；修改后已打开的 SSH 终端立即生效，背景选择默认为“跟随主题”。
 12. 在全局设置树的“数据库与查询 → 默认行数上限”里选择查询结果集的熔断行数（默认 1000 行，可选 100/500/1000/5000/10000 或“不限”）；改动即时生效于下一次执行，结果被截断时状态栏与结果页签都会标注。排序、导出与复制只覆盖已读回的行，要处理全量就选“不限”再执行（见 3.19）。
+13. **表头右键可筛选本列**：设置中心资产表、SQL 结果集、存储过程结果网格、两张跟踪表的数据列都支持（`#` 序号列除外）。面板里敲字即时生效，`Enter`/`Esc`/点面板外都只收起浮层、条件保留，要清条件用面板里的「清除本列」（筛了多列时才出现「清除全部 (k)」）。三条边界要事先知道：`#` 列的行号写在单元格文本里，筛完会跳号（`1,7,9`），这是「行号跟着数据走」的正常结果而不是 bug；筛选只收窄视图，**导出的仍是整份结果集**，要「筛完再导」请改写 SQL 或用跟踪表工具栏的搜索框；换一次结果集会自动清掉上一次的筛选条件（见 3.7 / 6.10）。
 
 ---
 
@@ -2281,15 +2374,19 @@ DBOPS_LIVE=mssql go test ./internal/modules/sql_query -run TestLive -count=1 -v
 + DataGrid 列排序 + SelectBox 下拉键盘导航 + 列表行三态统一 + 查询默认行数上限 + 撤掉结果集分页条
 + 结果框收起按钮图标化 + 标签浮层行内关闭 + 执行存储过程图形弹窗 + 排序箭头预留 + 结果集选中格并入主题选中档
 + SSH 终端多会话标签页 + SSH 终端 ANSI 配色分档 + SFTP 面板重排与批量传输 + 终端本地着色
-+ 工作台按原型 `view-bench` 重构 + 工作台七项验收里可代码化的一半 + 网格单元格悬停档与逻辑读热力条）：
++ 工作台按原型 `view-bench` 重构 + 工作台七项验收里可代码化的一半 + 网格单元格悬停档与逻辑读热力条
++ DataGrid 列筛选）：
 `go1.20` 下 `gofmt -l` 无输出；
 `go test ./internal/... -count=1`
 全部 `ok`（config / api_client / home / mssql_profiler / oracle_profiler / settings / sql_query /
 ssh_terminal / textformat / components / layout / theme / version）；amd64 与 386 的 `go vet` 零告警；
-`cmd/themecheck` 84 项像素断言全 PASS、0 FAIL，输出 18 张截图。其中结果网格的 24 项（`*-cell-sel`/`*-cell-right`/
+`cmd/themecheck` 93 项像素断言全 PASS、0 FAIL，输出 19 张截图。其中结果网格的 24 项（`*-cell-sel`/`*-cell-right`/
 `*-cell-rest` + `*-cell-hover`/`*-cell-hover-right`/`*-cell-hover-below` × 深浅两板 × 蓝绿两强调色）用进程内
 `input.Router` 真的把指针停到格上、再点一格，逐档采样，页签胶囊的 10 项
-（`tab-<板>:sel`/`:hover`/`:idle`/`:tiers` + `:sel-accent`）同样先登记命中区再停指针，见 3.12。窗口切换的原生几何回归
+（`tab-<板>:sel`/`:hover`/`:idle`/`:tiers` + `:sel-accent`）同样先登记命中区再停指针，见 3.12；
+列筛选那 9 项（`filter-band`/`filter-band-r`/`filter-band-off`/`filter-w`/`filter-panel`/`filter-panel-off`/
+`filter-row1-seed`/`filter-row1-gone`/`filter-row0-kept`）走的是同一手法且**同一夹具跑两帧**——静止帧与
+「右键表头 → 逐字打 `wal`」帧，四条负对照全在静止帧那一侧，见 6.10 第 8 小节。窗口切换的原生几何回归
 （`go test gioui.org/app`、`TestNativeWindowTransitions`）仍按第 6.1 节说明单独执行。
 `internal/ui/layout/shell_nav_test.go` 用真实 `input.Router` 注入指针事件，回归「点击导航必切换模块」
 与「任一模块激活时 8 个导航项均可命中」，是交互层缺陷（命中区遮挡）的唯一自动闸门。
@@ -2305,7 +2402,7 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 `focus_home_test.go`（2 条）锁住 3.13 的归还语义：点过动作控件后焦点要回到**最近**持焦的输入框且不再留在按钮上，
 从不持焦的输入框即便排在持焦者之后也不得成为归还目标。
 `internal/ui/components/router_harness_test.go` 是上述交互用例与列宽拖动用例共用的逐帧事件夹具（`frame`/`click`/
-`dragHorizontal`）。自适应列宽的闸门在 `datagrid_autofit_test.go`（15 条）：测量、上下限夹取、指纹重算、
+`dragHorizontal`/`rightClick`/`waitFocus`/`typeText`）。自适应列宽的闸门在 `datagrid_autofit_test.go`（15 条）：测量、上下限夹取、指纹重算、
 等长但字形宽窄不同的内容必须重测、热力条列、内容宽度、采样预算分摊与拖拽钉死宽度各一条，
 `TestSortableAutoColumnReservesSortArrow` 锁住 3.7 的箭头预留——断「列宽 − 内缩 − 箭头 ≥ 标题实测宽」，
 并断可排序列恰比同标题的不可排序列宽出一格箭头（多留少留都算失败），另加 `cmd/themecheck` 的 `af-edge`——按表头分隔线右端像素
@@ -2337,6 +2434,14 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 排序后的视图→数据映射（含越界行号返回 -1）、比较规则表驱动（千分位/单位/日期串/数字与文本混排）；
 另有两条走真实 `input.Router` 的交互断言——「拖动列宽不得顺手翻排序」（含 4 个列边界坐标）、
 「降序下行点击仍回报原始下标且选中态落在原行」，以及 `cmd/themecheck` 的 `sort-ink` 像素断言。
+列筛选的闸门在 `datagrid_filter_test.go`（12 条纯函数与状态）与 `datagrid_filter_click_test.go`（13 条交互）：
+前者表驱动锁 `normalizeQuery`（首尾空白、千分位逗号、只折 ASCII 的边界，含 `ROBÔ`→`robÔ` 这类同串内混折）、
+`matchCellFold`（`1,240` 命中 `1240` 而 `1240.0` 不命中 `12400`）、置换的视图→数据映射、流式进出行、多列之间是「与」、
+先筛后排与排序复合、`FilterSummary` 文案、**命中 0 行必须装一块非 nil 的空置换**；后者一律走进程内 `input.Router`：
+右键 / 左键 / 不可筛列三种按下分开断（右键那一条同时负对照「没翻排序、没调列宽」）、面板内点击不收面板、
+点面板外收起而条件保留、`Enter` 与 `Esc` 都只收不清、两颗「清除」按 `k>1` 才出现（坐标由命中区扫出）、
+被筛掉的选中行不 panic，以及**开面板前后 `columnPixelWidths` 逐列相等**这一条「标记不占宽」的直接证据。
+七处「改坏即红」的负对照逐条做过，对应关系列在 6.10 第 8 小节的表里。
 分页条已于 2026-09-22 整体删除，对应的 4 条分页闸门与 `pager-line`/`pager-bg`/`pager-sum` 三条像素断言
 一并撤掉（见 3.20），`themecheck` 由 40 项降到 37 项。
 标签浮层行内关闭的闸门在 `sql_query/tab_overflow_test.go`（新增 2 条，共 7 条）：
@@ -2491,10 +2596,20 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
 
 | 版本 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|---|
-| `1.8.0+ui` | `bin/DbOpsStudio.exe` | x64 | 31,667,712 字节 | `8E96BF4156902855287185D92F915FE5BB1C80F71ED35A030B97DA4C687415C7` |
-| `1.8.0+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 24,073,728 字节 | `13DE9FA1F146B6A5B03F79A34614FC6D5B7AF177E4E1392FD5251F2E0CA78FA0` |
+| `1.9.0+ui` | `bin/DbOpsStudio.exe` | x64 | 31,703,552 字节 | `BB6A4AF5BB4C2B8867DA794D1871E5239DE60F63EFAA909A64C6DA20686730E6` |
+| `1.9.0+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 24,105,984 字节 | `8ADD5385DA5C40E6F3470A865FE2DCDBCFE9B07F4473A7C21F8C6B97C490DBE0` |
 
-> 2026-09-23 随「网格单元格悬停档 + 逻辑读热力条」重建（方案与落地结果见 6.9，规范见 3.5.1/3.7）。
+> 2026-09-23 随「DataGrid 列筛选」重建（八条口径与五处偏离见 6.10 第 8 小节，规范见 3.4/3.7，使用说明见 §七 第 13 条，
+> 实机核对见 10.3 末条）。按 8.4 走 **MINOR 一档**（`1.8.0+ui` → `1.9.0+ui`）：表头右键弹筛选面板、结果带改报
+> 「共 M 行 · 命中 N」、生效列表头底边多一条主色短带，三条都是用户看得见的新能力，不是纯样式。
+> 上一份 `1.8.0+ui` 的哈希记在这里备查：x64 `8E96BF41…687415C7` / x86 `13DE9FA1…0CA78FA0`。
+> **这一轮的字节数可以当范围读**，与 `1.7.0+ui`／`1.7.1+ui`／`1.8.0+ui` 那三段「PE 按节对齐、看不出改动大小」的
+> 记录不同：本轮新增一块 566 行的生产文件 `components/datagrid_filter.go`，增量 x64 +35,840、x86 +32,256 字节，
+> 落在「一个新组件文件 + 五处列定义 + 一句 `ClearFilters()`」的实际范围内，也与新增代码量同一数量级。
+> **不是新依赖**：本轮 `go.mod` 一个字没动，vendored `widget`/`gesture`/`list` 也没动——筛选复用的是排序那层已有的置换。
+> 本表的号必须与 `version.Current` 一致——`internal/version` 的第三条闸门就是查这件事。
+
+> 上一份 `1.8.0+ui`：2026-09-23 随「网格单元格悬停档 + 逻辑读热力条」重建（方案与落地结果见 6.9，规范见 3.5.1/3.7）。
 > 按 8.4 走 **MINOR 一档**（`1.7.1+ui` → `1.8.0+ui`）：指针划过结果网格任意一格即铺底、MSSQL 跟踪的「逻辑读」
 > 列改画热力条，两条都是用户看得见的新呈现，不是纯样式修复。上一份 `1.7.1+ui` 的哈希记在这里备查：
 > x64 `1B0E0EF9…DF03123` / x86 `0D58B318…8A72172A`。
@@ -2502,7 +2617,6 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
 > 而这一轮实际改了三个生产文件、新增 9 条单测与 16 条像素断言——PE 按节对齐的粒度第五次看不出改动范围。
 > **不是新依赖**：本轮 `go.mod` 一个字没动，vendored `widget`/`gesture` 也没改（悬停档读的是每格已有那只
 > `gesture.Click` 现成导出的 `Hovered()`）。
-> 本表的号必须与 `version.Current` 一致——`internal/version` 的第三条闸门就是查这件事。
 
 > 上一份 `1.7.1+ui`：2026-09-23 随实机报回的第一条「纳管态势，4 个卡片高度不一致」重建（根因、修法与两道负对照闸门见 6.8 第 6 小节末段）。
 > 按 8.4 走 **PATCH 一档**（`1.7.0+ui` → `1.7.1+ui`）：四张 KPI 卡的行高对齐是纯样式，既没有新增用户可见能力，
@@ -2602,12 +2716,14 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
   Ctrl+C 要再点一次网格，这与归还前（焦点清空、同样失效）相比没有变差。
 - DataGrid 已支持垂直虚拟列表、横向滚动、固定/弹性/自适应三种列宽、表头拖动列宽、表头点击排序、
   单元格/整行复制；SQL 查询结果集走自适应列宽并整份呈现（行数由设置中心的「默认行数上限」控制，见 3.19/3.20），
-  两张跟踪表与设置中心资产表已开放排序列（见 3.7）。列筛选尚未实现。
+  两张跟踪表与设置中心资产表已开放排序列（见 3.7）。**列筛选已于 2026-09-23 落地**（方案与落地结果见 6.10，
+  规范见 3.7）：表头右键弹面板、输入即生效、只影响视图不改 `Rows`。
   **选中档已于 2026-09-23 并入 `OptionVisual`**（原来是单层主色蒙色，浅底上淡得像中性灰，见 3.5.1/3.7）。
   **单元格悬停档也已于同日落地**（方案与闸门见 6.9，规范见 3.7）：每格自带命中区且 `gesture.Click` 本就收
   `Enter/Leave`，所以直接读该格 `Hovered()`、用 `OptionVisual(false, true)` 的悬停档铺**单格**底，选中档压过它；
-  三张已有行级悬停的表按「颗粒度跟着可点性走」保持不动。剩下的欠账只有一条：**列筛选尚未实现**
-  （2026-09-23 已出方案，见 6.10，待过板认可后动代码）。
+  三张已有行级悬停的表按「颗粒度跟着可点性走」保持不动。列筛选同批落地（见 6.10），这一条上**剩余的欠账**是
+  算子与候选值清单：V1 只有「子串包含」，筛不出「>1000」「介于两值之间」，也没有 Excel 式「勾选已有值」——
+  两者都要额外渲染与索引，2026-09-23 过板时明确划在非目标里（见 6.10 第 2 小节），不是遗漏。
   分页曾按「上一页/下一页 + 页码摘要」实现过，2026-09-22 经决定整体删除（原型里没有分页条，也没有跳页
   输入框和每页行数选择器，按约定不在换肤阶段造，见 3.20）。
 - SQL 编辑器已支持真彩语法高亮、补全、SQL/JSON 格式化和上下/左右滚动条；后续可继续优化大文本渲染和异步元数据刷新。
@@ -2656,7 +2772,7 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
 副本 Phase 6 换肤独有的待验收项：
 
 - Windows 7 SP1 裸机上复核 Desktop Compact 密度：26dp 表格行与 28dp 按钮在 100%/125%/150% DPI 下是否仍可读、可点。
-- 18 张 `cmd/themecheck` 截图与原型逐分区人工比对（尤其结果区 24dp 状态带、执行条 40dp、对象树 `border-r`；清单见 6.7）。
+- 19 张 `cmd/themecheck` 截图与原型逐分区人工比对（尤其结果区 24dp 状态带、执行条 40dp、对象树 `border-r`；清单见 6.7）。
 - `skinVersion` 从 1 升到 2 的真实迁移：用基线跑过的 `%APPDATA%\DBOpsStudio2026\app_settings.json` 启动副本，确认只重置主题/强调色/密度，字体、下载目录、收藏不动。
 - 回并基线前确认两份产物不同时写 `history.db`（见第〇节）。
 - SelectBox 下拉的实机手感（2026-09-22 新增，见 3.10.1）：展开后连续按方向键到端点、回车/空格提交、
@@ -2671,6 +2787,14 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
   「三档两两不等 + 只刷一格」，断不出 100%/125%/150% DPI 下这档灰一眼看得出来与否；同屏**跟踪表整行亮、
   结果集单格亮**两种颗粒度并存的读感也要真人确认（这是过板时接受的代价，见 6.9 第 2 小节）。另一条只有真机能验：
   指针**移出窗口**而未产生 `Leave` 时，最后一格会留一档灰到下一次鼠标移动（与既有行悬停同一机制，刻意不加清理逻辑）。
+- **列筛选**（2026-09-23 新增，见 3.7 / 6.10）：五件事只有真机判得出。① 生效列那条 **2dp 主色短带**在 28dp 密表头里
+  够不够显眼（过板时接受的代价就在这一条，像素闸门只能证「画在该列像素范围内且不改列宽」），以及与排序列的
+  「主色标题 + 箭头」叠在同一列时读不读得懂；② 在列边界 ±6px 内按住右键横向拖会不会连带调宽该列
+  （列宽只在 `pointer.Drag` 里写、`gesture.Drag` 只认主键，理论上不会，手感要确认）；③ 中文输入法在面板输入框里
+  打组合串——光标位置、候选窗落点、上屏后不留残字（`SingleLineEditor` 走既有的那条 IME 路径，而进程内闸门只能逐
+  rune 投 `key.EditEvent`，投不出预编辑串）；④ 面板贴在靠右的列上时右端是否真被夹进窗口、窗口很矮时
+  「标题带 + 动作带」的下限收口会不会把输入框挤掉；⑤ 结果带 `共 M 行 · 命中 N` 与 `#` 列跳号（`1,7,9`）
+  第一眼会不会被当成 bug（若是，说明 §七 第 13 条那句话没起效，得把提示做到界面上）。
 - SQL 查询「显示所有标签」浮层（2026-09-22 新增，见 3.9）：鼠标划过条目是否当帧就亮起来（进程内闸门只能验
   命中状态与底色取谁，验不出 Gio 是否因悬停变化补那一帧重绘）；浅色模式下「当前页签的左侧品牌条 +
   `#E2E8F0` 底」与「划过非当前条目的 `#E2E8F0` 底」是否一眼分得开；条目多到浮层超出窗口底时，
@@ -3018,6 +3142,8 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
 
 | 09-23 | **【副本】** 实机报回的第一条：**「纳管态势，4 个卡片高度不一致」**（用户截图圈住四张 KPI 卡）。根因在 `metricValue` 两档字号不同——有值是 `FontMetric`（20sp）、「未采集」是 `FontSmall`（11sp），而四张卡排在一条横向 `gio.Flex` 里各量各占，于是差出 13 像素；那一处上面的注释写着「两档刻意共用同一行高」，**这句话从来就没成立过**：共用的是同一行位置，不是同一个行高。修法是把「未采集」撑进大数字档同一格再垂直居中，**行高就地量、不写死 dp**（字号跟着 UIScale/textScale 走，写死的数在放大档下会把数字夹掉），量的探针与画的数字共用同一个 `metricNumber`（字族/字号/行数只此一处定义），探针 `op.Record` 完即丢弃、一个字都不画。<br>**像素层顺带证伪了一个第一判断**：我以为矮的那两张是被垂直居中推的，实测四张卡的**上沿一直是齐的**（99/99/99/99）、错的只有下沿——这条 Flex 没写 `Alignment`，而它的零值是 `Start`（`third_party/gioui/layout/layout.go:50`）即顶对齐。**看错方向会去改对齐，而该改的是行高。**两道闸门**都做过负对照**：撤掉撑高后布局层报 `[69 82 82 69]`、像素层报下沿 `[169 182 182 169]`，与截图里那 13 像素一一对上。`TestMetricCardsShareOneHeight` 除比各卡高度外另断「整条指标带 == 单卡高」（等高却被对齐推开的那种走形只比整排才看得见），并先逐档计数——四种全有数字时比高度是空话，所以夹具取的是「两格未采集 + 两格有数字」那一屏；`themecheck` 的 `dark:kpi-edge`/`light:kpi-edge` 在已标定的 (250,160) 那一行按面板底色把四张卡横切成四段，再沿每段列心上下找最近的一行面板底色，断上沿与下沿各成一条直线。顺带订正 10.3 的一处口径错误：没开跟踪时落进「未采集」的是**两格**（捕获事件、阻塞链），终端会话与纳管资产恒有数字（0 也是真话），原文写成了三张。<br>计数：工作台闸门 35→36、`themecheck` 像素断言 66→68（截图仍 17 张）。**按 8.4 只走 PATCH 一档到 `1.7.1+ui`**：纯样式修复，没有新增用户可见能力，也没改任何文案口径。业务逻辑、`go.mod` 与 vendored `widget`/`gesture` 代码零改动。gofmt、全量 test、vet(amd64+386)、`themecheck` 全绿，两份产物重建见第九节 |
 | 09-23 | **【副本】** 按用户「实现网格单元格悬停和热力条补量程」→「同意默认方案，直接开始写实现」落地 6.9 那版方案（规范进 3.5.1/3.7，结果进 6.9 第 6 小节，欠账相应收窄）。**悬停档既没有新状态也没有新命中区**：`OnRowClick == nil` 的网格里每格本来就挂一只 `gesture.Click`，而 vendored 那只早就申请 `Enter`/`Leave` 并导出 `Hovered()`（`third_party/gioui/gesture/gesture.go:173-175`、`:195`、`:258-265`）——此前只是没读，`processCellGesture` 的循环把非 Press/Click 的事件 `continue` 掉了。档位判定抽成纯函数 `cellPaint(selected, hovered)`，唯一入口 `cellState(index, view, col)`：**选中按 `Rows` 下标、悬停按视图槽位**，两套下标混用就会在排序之后把高亮刷到别的记录上（`TestDataGridHoverTracksVisualRowWhenSorted` 就是钉这一条）。优先级 选中 > 悬停 > 静止，静止档刻意不铺底；三张已有行级悬停的表按「颗粒度跟着可点性走」一字未动。**逻辑读接热力条是对原型的偏离**（原型画成紫色裸文本 `html:852`、`:868`），过板后按③采纳；告警档不新发明数字，复用筛选芯片那个 `ReadsThreshold` 默认值 5000，满格取其 2 倍让琥珀档恰好落在半格（与耗时档 `800/1500≈53%` 同一视觉语义，`>=` 而非 `>` 也与筛选侧一致）。<br>**本轮最该记下的一条是订正自己的算式**：方案⑥写着「热力条 112dp + 两侧 `Pad8` = 144dp」，而新加的 `TestHeatColumnsFitTheBar` 一算就是 `112+8+8=128`——**144 这个数没选错，错的是我给它的理由**（144 与「耗时(ms)」列同宽，保留；装下条其实只需 128dp）。原文没有回头抹平，⚠ 订正就地留在 6.9 第 3 小节。同一轮把 `Heat` 字段那句「`Max` 由使用方按当前结果集算出」也订正成「固定量程」——它与同文件里「禁止按结果集最大值归一」本来就是矛盾的。<br>计数：新增 9 条单测（`datagrid_hover_test.go` 5、`heat_cell_test.go` 2、`mssql_profiler/heat_test.go` 2）、`themecheck` 像素断言 68→**84**、截图 17→**18**（新增 `grid-cell-hover.png`）；**四道闸门逐条做过负对照**（悬停恒假 → 2 条红、悬停按数据下标判槽位 → 1 条红、选中改整行铺底 → 1 条红、悬停复用选中档底色 → 1 条红）。`reads-near-full` 是这一屏唯一能分清「固定量程」与「按结果集最大值归一」的采样点：9120 在前者铺到 91%（柱右端 618）、在后者只有 28%（547），所以 x=600 那点就是分水岭。一处按「不改没有调用点的行为」原则**放弃**的改动：本想让 `Max<=0` 时 `Warn` 也不生效，实测会改掉 `HeatCell` 现有的文字琥珀档，而两个预设都有 `Max`、没有调用点落在这一档，于是只留断言的一半。<br>**按 8.4 递增 MINOR 到 `1.8.0+ui`**：划过格子有反馈、逻辑读长出柱子都是用户看得见的新呈现，不是纯样式。业务逻辑、`go.mod` 与 vendored `widget`/`gesture` 代码零改动。gofmt、全量 test（14 包）、vet(amd64+386)、`themecheck` 84 项全绿，两份产物重建见第九节 |
+
+| 09-23 | **【副本】** 按用户「都认可，开始写代码」把 6.10 那版 **DataGrid 列筛选**方案落地（token 进 3.4，规范进 3.7，落地结果与五处偏离进 6.10 第 8 小节，使用说明进 §七 第 13 条，实机项进 10.3）。落点全在视图层：新增 `components/datagrid_filter.go`（566 行）＋两份测试，宿主侧只改了五张表的列定义（`Column.Filterable`）、`applyResult` 并排加一句 `ClearFilters()`、结果带文案在筛选生效时改读 `VisibleRows()`；`database/sql`、`executor.go`、任何 channel 与 `go.mod` 一行未动，vendored `widget`/`gesture`/`list` 也没动。**筛选复用排序那层置换**，所以「筛完不改写 `Rows`、导出拿到的还是整份结果集」是零改动的既有结果。<br>**三处真缺陷全部由闸门当场抓出，都不是「测试写错了」**：① `visibleCount()`/`dataIndex()` 拿 `len(order)==0` 当恒等哨兵，而命中 0 行的筛选合法地产出空置换，于是**「一行都不该画」被渲染成「全画」**——判据改成 `order == nil`，并让断言直接钉住哨兵本身；② `widget.Editor.Submit` 是零值 `false`，关掉它的后果不是「Enter 没反应」而是 **Enter 往筛选条件里塞了一个空格**（vendored `editor.go` 的 command 分支把 `"\n"` 换成 `" "` 插入，`SubmitEvent` 永远不来），显式开 `Submit` 才对；③ 浮层只在宏外登记了「点外面收起」那块，而**录制宏把命中链重置回根区域**——面板内没有控件的 `Pad8` 内缩与带间距会让顶层命中落回 dismiss 区，用户视角是「点一下面板它自己就没了」，补一块宏内的 `cardTag` 不透传命中区。<br>**过板那八条一条没走样**（右键触发、只有「子串包含」、匹配器忽略千分位逗号、导出不跟随、生效标记＝该列表头底边 2dp 主色短带且标题不改色、`Filterable` 显式开且 `#` 列不开、结果带 `共 M 行 · 命中 N` 而页签标题不动、版本走 MINOR）。两条本轮才确认的事实值得记下：**「先收后开」成立**——`processFilterDismiss` 排在 `Layout` 开头，同一次右键既命中「面板外」又命中另一列表头时落在「面板换列」上而不是刚弹出就自杀（此前只能靠推断，现在 `TestFilterHeaderRightClickOpensPanel` 补 4 个空闲帧坐实）；**右键既不会翻排序也不会调列宽**，因为 vendored `gesture.Click.Update` 忽略非主键按下（`gesture/gesture.go:234`）、`gesture.Drag` 只认 `ButtonPrimary`（`:408`）。<br>计数：新增 25 条单测（`datagrid_filter_test.go` 12 条纯函数与状态、`datagrid_filter_click_test.go` 13 条走进程内 `input.Router` 的交互，夹具新增 `rightClick`/`waitFocus`/`typeText`）、`themecheck` 像素断言 84→**93**、截图 18→**19**（新增 `grid-filter.png`，同一夹具跑静止帧与「右键 → 逐字打 `wal`」帧两帧，九条里四条是负对照）；**七处「改坏即红」的负对照逐条做过**（跳逗号删掉 → `TestMatchCellFold` 红、多列「与」退化成「或」→ 2 条红、`cardTag` 撤走 → 面板空白点击那条红、`Submit` 改回 `false` → Enter 那条红、nil 哨兵保护撤走 → 0 命中那条红、短带不画 → `filter-band`+`filter-w` 红、置换不重建 → `filter-row1-gone` 红）。第 5 小节原文写「像素层两列带条件」，实际按**一列生效 + 右邻列对照**收口——两列同时生效会让「短带只属于生效列」失去对照物。gofmt、全量 test（14 包）、vet(amd64+386)、`themecheck` 93 项全绿，回归侧 `datagrid_autofit_test.go`（15 条）/`TestSortableAutoColumnReservesSortArrow`/`TestDataGridHoverTracksVisualRowWhenSorted`/`shell_nav_test.go`/`dialog_button_gate_test.go` 全绿。**按 8.4 递增 MINOR 到 `1.9.0+ui`**：表头右键可筛、结果带报命中数、生效列多一条主色短带，都是用户看得见的新能力，不是纯样式。两份产物重建见第九节 |
 
 | 09-23 | **【副本】** 按用户「开始按照原型图重构工作台界面」把首页从「三张 KPI 卡 + 快捷入口 + 一句空态」重建为原型 `view-bench` 的**四带工作台**（方案与四条口径见 6.8 第 1-5 小节，落点与闸门见其第 6 小节，验收项见 10.3）。**四条口径逐条拍定**：数字只画真拿得到的，无源处显示「未采集 · 原因」；阻塞链只读 + 跳转，不给 KILL；审计流走内存版「本次会话」，`history.db` 不接线；⌘K 命令面板与环境/集群实体都不做。落点：`home/snapshot.go`（199 行纯数据层）、`home/view.go`（865 行四带）、`ui/layout/workbench.go`（359 行跨模块装配，收口为纯函数 `buildWorkbenchSnapshot(in, at)`）、四个模块侧 `workbench.go` 只读访问器、`shell.go` 接线；「`home` 不 import 任何业务模块」这条依赖方向没有松动。**顺带修掉一处既有缺陷**：`oracle_profiler/blocker.go` 的 `BuildBlockerTree` 曾按 `SessionRow.Key()`（含 `Serial`）配对父子，而 `GV$SESSION.BLOCKING_SESSION` 只给 SID 不给 Serial——父节点永远找不到，整棵阻塞树退化成一群没有孩子的根；该函数此前没有调用方，所以一直没人在界面上撞上，现改按 `blockerID{inst, sid}` 构链并补 6 条回归（含互指死锁恰好断一条边、乱序输入孩子序恒定）。**限流**：`workbenchReloadGap = 2s` 且只在 `Active == ModuleHome` 时重算（`config.LoadAppSettings()` 每次调用都读盘），切页签/「刷新」/收藏写盘走 `force`。**四处靠 `cmd/themecheck` 的 `module-home.png` 实拍才发现、闸门报不出来**：① 指标卡把「未采集」在大数字位和副行各写一遍，读起来像布局坏掉而不是没数据，现副行只留原因；② ★ 收藏星只有 14dp 且紧贴资产名，是整页最难点中的动作，扩成 22dp 见方并补悬停底色（同时也是交互扫描步长能落在它里面的前提）；③ 态势栏三枚胶囊与右侧摘要之间没留缝，实渲染粘成「0 终端会话资产 3 个 · 收藏 1 个」一句（`Badge` 只有内衬），补一道 `Pad12`；④ 「管理全部资产」和阻塞链右侧的红色等待时长都用 `gio.Flexed(1, … return gio.Dimensions{})` 当弹簧，而 Gio 的 `Flex` 按子件**回报**的宽度推进，回报 0 就白拿宽度，按钮于是静默贴回左边那句「(3 个资产 · 0 个已接入监控)」后面（实测首个命中点 x=262 / 窗宽 1180）；换成仓库既有惯用法 `gio.Flexed(1, gio.Spacer{}.Layout)`，并给该按钮补一条 x ≥ 900 的坐标闸门（换回空占位必失败，已实测）。这一条 3.9 与项目 Gio 不变量记忆里早就记过，本次仍在新代码里复发——所以它同时是「要靠闸门而不是记忆」的一条实证。闸门 27 条（`home/snapshot_test.go` 6、`home/view_test.go` 5（原 2 条重写）、`ui/layout/workbench_test.go` 10、`oracle_profiler/blocker_test.go` 6），含 1180×900 全窗逐点合成点击要求 15 个动作全部可点、一次试击走两帧；`TestShellLayoutSmoke` 的模块表补上 `ModuleHome`。§6.7 的分区映射表与「刻意未做」清单、§10.2 那条「`view-bench` 整块搁置」一起更正 |
 

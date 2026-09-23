@@ -19,6 +19,7 @@ import (
 	"gioui.org/gpu/headless"
 	"gioui.org/io/event"
 	"gioui.org/io/input"
+	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	gio "gioui.org/layout"
 	"gioui.org/op"
@@ -407,6 +408,89 @@ func renderSortGrid(w *headless.Window, th *theme.Theme, sorted bool) *image.RGB
 	return img
 }
 
+// 列筛选闸门的几何：与设置页同形状的三列可筛表（序号列不开）。
+// 全部由列宽与 token 推出，不硬编码像素。
+const (
+	filterHeaderX   = 110 // 列 1（名称）表头中心：右键点这里
+	filterBandLineY = int(theme.HeaderRowHeight) - 1
+	filterCol1Right = 40 + 140 - 1 // 列 1 最后一个像素：生效短带的右缘应当落在这
+	// 面板内一块必定只有卡片底色的点：左内缩 Pad8 之外、标题带与输入框之间那 6px 缝。
+	filterPanelX = 40 + 4
+	filterPanelY = int(theme.HeaderRowHeight) + int(theme.Pad6+theme.FilterTitleHeight) + int(theme.FilterRowGap)/2
+	// 行分隔线只在「这一行真的画了」时才存在，所以它是「只画命中行」的像素证据。
+	// 横坐标取弹性列中段：那里既没有字形也没有面板，两种帧里都只会是底色或那条线。
+	filterRowLineX  = 600
+	filterRow0LineY = int(theme.HeaderRowHeight) + int(theme.RowHeight) - 1
+	filterRow1LineY = int(theme.HeaderRowHeight) + 2*int(theme.RowHeight) - 1
+)
+
+func filterCols() []components.Column {
+	return []components.Column{
+		{Title: "#", Width: unit.Dp(40), Mono: true},
+		{Title: "名称", Width: unit.Dp(140), Sortable: true, Filterable: true},
+		{Title: "类型", Width: unit.Dp(140), Sortable: true, Filterable: true},
+		{Title: "目标地址", Flex: 1, Sortable: true, Filterable: true},
+	}
+}
+
+// renderFilterGrid 用进程内 input.Router 真的右键一次、真的逐字打三个字，再回读像素。
+//
+// 这里不走任何测试后门：filterPanel 是 components 包的私有状态，外部唯一能碰到的
+// 就是事件通道。于是这一屏顺带证明了「右键弹面板」在真渲染里也走得通，
+// 而不只是在单元测试的合成 gtx 里。filtered=false 是同一夹具的静止态，
+// 两处对照才能证明主色短带只属于生效列，而不是整条表头本来就是主色。
+func renderFilterGrid(w *headless.Window, th *theme.Theme, filtered bool) *image.RGBA {
+	rows := []components.Row{
+		{Cells: []string{"1", "wallets", "MSSQL", "10.0.0.1:1433"}},
+		{Cells: []string{"2", "orders", "ORACLE", "10.0.0.2:1521"}},
+		{Cells: []string{"3", "sessions", "SSH", "10.0.0.3:22"}},
+		{Cells: []string{"4", "billing", "MSSQL", "10.0.0.4:1433"}},
+	}
+	grid := components.NewDataGrid(filterCols(), rows)
+	theme.SetMode(theme.ModeDark)
+	var r input.Router
+
+	frame := func(events ...event.Event) *image.RGBA {
+		for _, e := range events {
+			r.Queue(e)
+		}
+		var ops op.Ops
+		gtx := app.NewContext(&ops, app.FrameEvent{Size: image.Pt(screenW, screenH), Metric: unit.Metric{}})
+		gtx.Source = r.Source()
+		gtx.Constraints = gio.Exact(image.Pt(screenW, screenH))
+		components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
+			return grid.Layout(gtx, th)
+		})
+		r.Frame(&ops)
+		return grab(w, &ops)
+	}
+	click := func(kind pointer.Kind, buttons pointer.Buttons) event.Event {
+		return pointer.Event{Kind: kind, Source: pointer.Mouse, PointerID: 1, Buttons: buttons, Position: f32.Pt(filterHeaderX, float32(int(theme.HeaderRowHeight)/2))}
+	}
+
+	img := frame()
+	for i := 0; i < 2; i++ {
+		img = frame()
+	}
+	if !filtered {
+		return img
+	}
+	frame(click(pointer.Move, 0))
+	frame(click(pointer.Press, pointer.ButtonSecondary))
+	frame(click(pointer.Release, 0))
+	// 面板的 key.FocusCmd 要等一帧才被路由器处理，之后才轮到逐字打字。
+	for i := 0; i < 3; i++ {
+		frame()
+	}
+	for i, ch := range "wal" {
+		frame(key.EditEvent{Range: key.Range{Start: i, End: i}, Text: string(ch)})
+	}
+	for i := 0; i < 3; i++ {
+		img = frame()
+	}
+	return img
+}
+
 // 结果网格选中格的几何。1px==1dp，所以行/列的像素位置能从尺寸 token 直接算：
 // 表头在 inset 之上占 HeaderRowHeight，其后每行 RowHeight。
 // 采样取「name」列右端空白，那里必定是纯底色，不会混进字形抗锯齿。
@@ -788,6 +872,32 @@ func main() {
 		fmt.Printf("[PASS] %-10s sorted_header_ink=true unsorted_header_ink=false\n", "sort-ink")
 	}
 	save(outDir, "grid-sort.png", sortedShot)
+
+	// ---- 列筛选：右键弹面板、生效短带、只画命中行 ----
+	// 每一处正面断言都配一帧静止态对照，挡的都是「看着也对」的回归：
+	// 短带只属于生效那一列（右邻列仍是 BorderLight，否则是整条表头变色）；
+	// 静止态同一坐标必须是 BorderLight（否则主色来自别处，短带断言恒绿）；
+	// 短带右缘就是该列最后一像素（标记若占宽，右缘会跟着列一起右移——排序箭头那一笔的学费）；
+	// 面板出现处静止态必须是 Surface（否则那块底色本来就在那儿）。
+	// 「命中 1 行」在像素上的全部后果就是第 2 行的分隔线不再画：第 1 行必须还在，
+	// 两条一起才排除掉「一行都不画」这种同样让第 2 条线消失的走法。
+	filteredShot := renderFilterGrid(w, th, true)
+	plainFilterShot := renderFilterGrid(w, th, false)
+	check(filteredShot, "filter-band", filterHeaderX, filterBandLineY, hx(gp.Primary))
+	check(filteredShot, "filter-band-r", filterCol1Right+11, filterBandLineY, hx(gp.BorderLight))
+	check(plainFilterShot, "filter-band-off", filterHeaderX, filterBandLineY, hx(gp.BorderLight))
+	if got := rightmostAt(filteredShot, filterBandLineY, screenW-1, hx(gp.Primary)); abs(got-filterCol1Right) > 1 {
+		failures++
+		fmt.Printf("[FAIL] %-10s 短带右缘=%4d want~=%d\n", "filter-w", got, filterCol1Right)
+	} else {
+		fmt.Printf("[PASS] %-10s 短带右缘=%4d want~=%d\n", "filter-w", got, filterCol1Right)
+	}
+	check(filteredShot, "filter-panel", filterPanelX, filterPanelY, hx(gp.SurfaceContainerHigh))
+	check(plainFilterShot, "filter-panel-off", filterPanelX, filterPanelY, hx(gp.Surface))
+	checkDiffers(plainFilterShot, "filter-row1-seed", filterRowLineX, filterRow1LineY, hx(gp.Surface))
+	check(filteredShot, "filter-row1-gone", filterRowLineX, filterRow1LineY, hx(gp.Surface))
+	checkDiffers(filteredShot, "filter-row0-kept", filterRowLineX, filterRow0LineY, hx(gp.Surface))
+	save(outDir, "grid-filter.png", filteredShot)
 
 	// ---- 结果网格的选中档：与全程序同一对 token，且随强调色一起换 ----
 	// 2026-09-23 之前这格用单层 PrimarySelected（主色 20% 蒙色、文字不动），浅底上蒙完

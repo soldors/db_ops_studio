@@ -378,7 +378,8 @@ func execProcGridFor(rs ResultSet) *components.DataGrid {
 func execProcGridColumns(rs ResultSet) []components.Column {
 	cols := make([]components.Column, 0, len(rs.Columns))
 	for _, column := range rs.Columns {
-		cols = append(cols, components.Column{Title: column.Name, Sortable: true})
+		// 结果网格与输出参数网格共用这份列定义，两处一起开筛选。
+		cols = append(cols, components.Column{Title: column.Name, Sortable: true, Filterable: true})
 	}
 	return cols
 }

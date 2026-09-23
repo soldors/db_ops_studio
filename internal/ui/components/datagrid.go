@@ -41,6 +41,10 @@ type Column struct {
 	// Sortable 为 true 时点击该列表头可按本列排序（升 → 降 → 取消）。
 	// 排序只改变视图顺序，Rows 与调用方自己的下标始终不变。
 	Sortable bool
+	// Filterable 为 true 时右键该列表头会弹出筛选面板，按「子串包含」过滤本列。
+	// 与 Sortable 同形：只改变视图顺序与可见行数，Rows、列宽与导出都不受影响。
+	// 默认关闭——序号列那类「显示行号而不是数据」的列筛起来没有意义。
+	Filterable bool
 }
 
 // autoFit 报告该列是否处于自适应宽度模式。
@@ -64,8 +68,10 @@ type Row struct {
 }
 
 // DataGrid 基于 gio.List 实现仅渲染可见行的高密度只读表格。
-// 支持列排序（Column.Sortable）；排序只改变视图顺序，不打乱调用方传入的 Rows，
-// 点击与复制回调拿到的都是 Rows 的原始下标。
+// 支持列排序（Column.Sortable）与列筛选（Column.Filterable）；两者都只改变视图，
+// 不打乱调用方传入的 Rows，点击与复制回调拿到的始终是 Rows 的原始下标。
+// 筛选生效时视图行数少于 Rows，凡是「按行数」做事的地方都必须走 visibleCount()，
+// 否则视口会停在被筛掉的区间上。
 type DataGrid struct {
 	Columns []Column
 	Rows    []Row
@@ -106,6 +112,40 @@ type DataGrid struct {
 	order []int
 	// sortSig 是上次重建置换时的输入指纹，用于跳过重复排序。
 	sortSig uint64
+	// filters 是「列下标 → 筛选原文」，只含已生效的列。存原文而不是归一化结果，
+	// 是因为重新打开面板时输入框要回填用户敲过的那串字（含逗号与大小写）。
+	filters map[int]string
+	// filterScan 是 filters 本帧的扁平副本（列下标 + 归一化查询串）。逐行判定走它
+	// 而不是 map：每行 range 一次 map 就要新建一次迭代器，而筛选是每帧
+	// 「行数 × 活跃列」的热路径。
+	filterScan []filterTarget
+	// orderBuf 是置换的底层数组，跨帧复用。筛选生效时置换每帧重建（见 refreshOrder
+	// 的注释），复用让它落在零分配上；代价是按行数留一块 int 切片（1 万行 ≈ 80KB）。
+	orderBuf []int
+	// colWidthBuf 缓存本帧各列的像素宽度（列边界命中与筛选浮层定位共用），
+	// 跨帧复用底层数组，所以每列都必须落值。
+	colWidthBuf []int
+	// filterPanel 是列筛选浮层的运行时状态，见 datagrid_filter.go。
+	filterPanel filterPanelState
+}
+
+// filterPanelState 是列筛选浮层（表头右键弹出那块）的运行时状态。
+type filterPanelState struct {
+	open   bool
+	col    int // 面板当前服务哪一列；位置每帧按该列的列宽与横滚算，不缓存
+	editor widget.Editor
+	// dismissTag 是「点面板外即收起」的整片透传区标签。
+	dismissTag int
+	// cardTag 是面板自身那一块的命中区。没有它，点在面板内边距（内缩 Pad8/Pad6）
+	// 上的按下会穿过空白落到 dismissTag 上——浮层刚被自己收到的那次按下关掉，
+	// 用户视角就是「点了一下面板边框它就没了」。
+	cardTag int
+	// tags 按列登记表头右键命中区，槽位数与 Columns 对齐（与 headerClicks 同一手法：
+	// append 会换底层数组，取地址前必须先扩到位）。
+	tags []int
+	// clear / clearAll 常驻而非每帧新建：Clickable 要跨帧活着才收得到一次完整点击。
+	clear    Button
+	clearAll Button
 }
 
 // cellPaint 返回结果网格一格的底色、文字色与「要不要铺底」。三档的优先级是
@@ -177,7 +217,10 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	g.refreshAutoWidths(gtx, th)
 	// 置换必须先于任何按下标取行的代码重建：点击处理、行布局与选中态共用它。
 	g.refreshOrder()
-	views := len(g.Rows)
+	// 收起筛选浮层的判定放在最前：同一次右键按下会既命中「面板外」又命中另一列的
+	// 表头，先收后开才落在「面板跟着这一次右键换列」上，反过来就会被自己关掉。
+	g.processFilterDismiss(gtx)
+	views := g.visibleCount()
 	g.syncRowPosition()
 
 	// 点击处理必须先于行布局，保证同帧内选中态一致。
@@ -295,6 +338,8 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			g.hOffset = maxOffset
 		}
 	}
+	// 列筛选浮层排在最后绘制（内部 op.Defer），才不会被表头、行与横向滚动条盖住。
+	g.layoutFilterOverlay(gtx, th)
 	return dims
 }
 
@@ -490,8 +535,11 @@ func (g *DataGrid) resolvedWidth(index int) unit.Dp {
 // changes size. Gio's list keeps its Position between frames; after an empty
 // result it can retain a negative Offset, which puts newly returned rows
 // outside the viewport even though Rows is non-empty.
+//
+// 行数取 visibleCount 而不是 len(Rows)：筛选同样会让「列表记住的视口」落在视图之外，
+// 症状与换结果集时一模一样。
 func (g *DataGrid) syncRowPosition() {
-	rowCount := len(g.Rows)
+	rowCount := g.visibleCount()
 	if rowCount == 0 {
 		g.list.ScrollToEnd = false
 		g.scrollEndPending = false
@@ -535,6 +583,9 @@ func (g *DataGrid) layoutHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions
 			if g.Columns[i].Sortable {
 				g.processHeaderSort(gtx, i)
 			}
+			if g.Columns[i].Filterable {
+				g.processHeaderFilter(gtx, i)
+			}
 			sorted := g.sorted && g.sortCol == i
 			lbl := material.Body1(th.Theme, g.Columns[i].Title)
 			if sorted {
@@ -565,9 +616,15 @@ func (g *DataGrid) layoutHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions
 			inset := gio.Inset{Left: unit.Dp(theme.Pad8), Right: unit.Dp(theme.Pad8)}
 			// 表头这条横线是网格与外框相接的边界，用与外框同档的 BorderLight；行分隔线
 			// 走另一档（五成强度 OutlineVariant），两者混用会让表头看着像又一行数据。
-			return g.gridCell(gtx, centeredCell(gtx, func(gtx gio.Context) gio.Dimensions {
+			dims := g.gridCell(gtx, centeredCell(gtx, func(gtx gio.Context) gio.Dimensions {
 				return inset.Layout(gtx, content)
 			}), theme.ColorBorderLight)
+			if g.columnFiltered(i) {
+				// 生效标记只改这条线，不改标题颜色、不加图标：主色标题 + 箭头是
+				// 「排序列」独占的语言，两态叠在同一列时各自留痕才互不冒充。
+				g.paintFilterBand(gtx, dims.Size)
+			}
+			return dims
 		})
 	})
 }
@@ -696,14 +753,21 @@ func (g *DataGrid) gridContentWidth(gtx gio.Context) int {
 }
 
 func (g *DataGrid) columnPixelWidths(gtx gio.Context) []int {
-	widths := make([]int, len(g.Columns))
+	if len(g.colWidthBuf) < len(g.Columns) {
+		g.colWidthBuf = make([]int, len(g.Columns))
+	}
+	widths := g.colWidthBuf[:len(g.Columns)]
 	totalFixed := 0
 	totalFlex := float32(0)
 	for i, col := range g.Columns {
 		if fixed := gtx.Dp(g.resolvedWidth(i)); fixed > 0 {
 			widths[i] = fixed
 			totalFixed += fixed
-		} else if col.Flex > 0 {
+			continue
+		}
+		// 缓冲跨帧复用，所以每个下标都必须落值：弹性列先记 0，第二轮再按剩余空间填。
+		widths[i] = 0
+		if col.Flex > 0 {
 			totalFlex += col.Flex
 		}
 	}
@@ -732,7 +796,7 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, view int) gio.Dim
 
 	rowWidget := func(gtx gio.Context) gio.Dimensions {
 		if g.OnRowClick == nil {
-			g.ensureCellGestures(len(g.Rows), len(g.Columns))
+			g.ensureCellGestures(g.visibleCount(), len(g.Columns))
 		}
 		divider := theme.ColorOutlineVariant
 		divider.A = 0x80 // 原型 divide-darkops-border/50：行分隔线只用五成强度
@@ -801,7 +865,7 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, view int) gio.Dim
 	if g.OnRowClick == nil {
 		return rowWidget(gtx)
 	}
-	g.ensureRowClicks(len(g.Rows))
+	g.ensureRowClicks(g.visibleCount())
 	return g.rowClicks[view].Layout(gtx, rowWidget)
 }
 

@@ -45,6 +45,16 @@ const (
 	DropdownMaxRows       unit.Dp = 16
 	DropdownAnchorReserve unit.Dp = 132
 
+	// ---- 列筛选浮层 ----
+	// 面板宽度取 max(FilterPanelMinWidth, 该列宽)：56dp 的窄列装不下输入框与
+	// 清除按钮，而 280dp 的宽列里面板比它服务的那一格还窄会显得莫名其妙。
+	FilterPanelMinWidth unit.Dp = 200
+	FilterTitleHeight   unit.Dp = 20 // 面板小标题带（列名 · 命中 N / M 行）
+	FilterRowGap        unit.Dp = 6  // 面板三条横向带之间的间距
+	// 生效标记：被筛列表头底边那条 1px 分隔线改画成主色短带的高度。
+	// 刻意用色带而不是漏斗图标——图标要占表头宽度，会重演排序箭头挤掉列名那一笔。
+	FilterBandHeight unit.Dp = 2
+
 	// ---- 表格列宽 ----
 	// 自适应列按内容测量后落在 [ColumnMinWidth, ColumnMaxWidth] 区间：
 	// 下限保证表头与拖动仍可辨识，上限保证一列长文本不会把网格撑到无法横向浏览，

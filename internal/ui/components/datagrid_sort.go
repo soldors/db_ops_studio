@@ -187,8 +187,20 @@ func (g *DataGrid) sortSignature() uint64 {
 	return h.Sum64()
 }
 
-// refreshOrder 在排序状态或数据指纹变化时重建置换，其余帧直接返回。
+// refreshOrder 重建「视图行号 → Rows 下标」的置换。
+//
+// 只有排序走指纹门控（refreshSortOrder）：任一列筛选生效时每帧重建（refreshFilteredOrder），
+// 因为新流进来的行必须扫过一遍才知道它匹不匹配，指纹省不掉这趟扫描。
 func (g *DataGrid) refreshOrder() {
+	if !g.FilterActive() {
+		g.refreshSortOrder()
+		return
+	}
+	g.refreshFilteredOrder()
+}
+
+// refreshSortOrder 是「只排序、不筛选」的快路径：数据与排序状态都没动就沿用上一帧的置换。
+func (g *DataGrid) refreshSortOrder() {
 	if !g.sorted || g.sortCol < 0 || g.sortCol >= len(g.Columns) || len(g.Rows) < 2 {
 		g.order = nil
 		return
@@ -285,13 +297,28 @@ func parseCellNumber(raw string) (float64, bool) {
 	return v, true
 }
 
+// visibleCount 是本帧真正渲染的行数。置换为 nil 表示恒等映射——「既没排序也没筛选」
+// 的常态因此一分钱分配都不花，代价是所有按下标取行的地方都得问它，不能再看 len(Rows)。
+//
+// 判据只能是 nil，不能是「长度为 0」：命中 0 行的筛选也产出一条空置换，
+// 用长度判定会把「一行都不该画」渲染成「全画」——见 refreshFilteredOrder 末尾那笔。
+func (g *DataGrid) visibleCount() int {
+	if g.order == nil {
+		return len(g.Rows)
+	}
+	return len(g.order)
+}
+
 // dataIndex 把视图行号换成 g.Rows 下标，越界返回 -1。
 func (g *DataGrid) dataIndex(view int) int {
-	if view < 0 || view >= len(g.Rows) {
+	if g.order == nil {
+		if view < 0 || view >= len(g.Rows) {
+			return -1
+		}
+		return view
+	}
+	if view < 0 || view >= len(g.order) {
 		return -1
 	}
-	if len(g.order) == len(g.Rows) {
-		return g.order[view]
-	}
-	return view
+	return g.order[view]
 }

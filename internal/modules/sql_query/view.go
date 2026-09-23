@@ -864,7 +864,8 @@ func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 	for _, c := range rs.Columns {
 		// 不设 Width/Flex 即自适应列：按结果内容测量宽度，超过上限显示省略号，
 		// 表头边界拖动后转为固定宽度。
-		cols = append(cols, components.Column{Title: c.Name, Sortable: true})
+		// 「#」那一列刻意不开筛选：它装的是显示行号，不是数据。
+		cols = append(cols, components.Column{Title: c.Name, Sortable: true, Filterable: true})
 	}
 	rows := make([]components.Row, 0, len(rs.Rows))
 	var textBytes int64
@@ -881,8 +882,10 @@ func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 	page.Grid.Columns = cols
 	page.Grid.Rows = rows
 	// 换结果是另一份数据：沿用旧排序会把新表按一个语义无关的列排好，
-	// 而列数可能变少，越界的排序列尤其不能留。
+	// 而列数可能变少，越界的排序列与旧列名下的筛选条件尤其不能留——后者会把
+	// 新结果的第一行直接藏掉，看起来就像「查询没返回数据」。
 	page.Grid.SetSort(-1, true)
+	page.Grid.ClearFilters()
 	page.ShowMessage = false
 	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行%s)", len(rs.Rows), truncatedSuffix(rs.Truncated))
 	v.MessageTab.Selected = false
@@ -5044,6 +5047,11 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			}),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 				text := fmt.Sprintf("共 %d 行 | 耗时: %dms", page.ResultRows, page.Duration.Milliseconds())
+				if page.Grid.FilterActive() {
+					// 列筛选只影响视图，所以总数照旧报 M、另报命中 N：只报 N 会让人
+					// 以为结果集变小了，而导出拿到的仍然是 M 行。
+					text = fmt.Sprintf("共 %d 行 · 命中 %d | 耗时: %dms", page.ResultRows, page.Grid.VisibleRows(), page.Duration.Milliseconds())
+				}
 				if page.Status != "" && page.ResultRows == 0 {
 					text = page.Status
 				}

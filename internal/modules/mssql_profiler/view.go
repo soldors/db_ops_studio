@@ -292,21 +292,23 @@ var ReadsHeat = components.Heat{Max: 10000, Warn: 5000}
 
 // traceColumns 全部可排序：跟踪表是排障现场，「按耗时降序找最慢的那几条」
 // 与「按逻辑读定位大扫描」是最高频的动作，比保持采集顺序更有用。
+// 除「#」以外的列同时可筛选（右键表头）：跟踪表自带的高级筛选是「一次配好、整场跟踪生效」，
+// 列筛选补的是「扫到一条可疑的，立刻只看它这一类」。
 func traceColumns() []components.Column {
 	return []components.Column{
 		{Title: "#", Width: unit.Dp(40), Sortable: true},
-		{Title: "时间", Width: unit.Dp(96), Mono: true, Sortable: true},
-		{Title: "事件类型", Width: unit.Dp(128), Sortable: true},
-		{Title: "状态", Width: unit.Dp(80), Sortable: true},
-		{Title: "耗时(ms)", Width: unit.Dp(144), Heat: &components.DurationHeat, Sortable: true},
+		{Title: "时间", Width: unit.Dp(96), Mono: true, Sortable: true, Filterable: true},
+		{Title: "事件类型", Width: unit.Dp(128), Sortable: true, Filterable: true},
+		{Title: "状态", Width: unit.Dp(80), Sortable: true, Filterable: true},
+		{Title: "耗时(ms)", Width: unit.Dp(144), Heat: &components.DurationHeat, Sortable: true, Filterable: true},
 		// 原来的 112dp 放不下：热力条本体 112dp（theme.HeatBarWidth），单元格左右各让出
 		// Pad8，可用宽度只剩 96dp，条会被裁剪切掉。装下它只需 128dp，这里取 144dp
 		// 与「耗时(ms)」列同宽——两列都是热力条列，宽度不一致会让表头看着像随手定的。
-		{Title: "逻辑读", Width: unit.Dp(144), Mono: true, Heat: &ReadsHeat, Sortable: true},
-		{Title: "SPID", Width: unit.Dp(64), Mono: true, Sortable: true},
-		{Title: "数据库", Width: unit.Dp(112), Sortable: true},
-		{Title: "应用名", Width: unit.Dp(120), Sortable: true},
-		{Title: "SQL 语句 / 错误信息概要", Flex: 1, Sortable: true},
+		{Title: "逻辑读", Width: unit.Dp(144), Mono: true, Heat: &ReadsHeat, Sortable: true, Filterable: true},
+		{Title: "SPID", Width: unit.Dp(64), Mono: true, Sortable: true, Filterable: true},
+		{Title: "数据库", Width: unit.Dp(112), Sortable: true, Filterable: true},
+		{Title: "应用名", Width: unit.Dp(120), Sortable: true, Filterable: true},
+		{Title: "SQL 语句 / 错误信息概要", Flex: 1, Sortable: true, Filterable: true},
 	}
 }
 
