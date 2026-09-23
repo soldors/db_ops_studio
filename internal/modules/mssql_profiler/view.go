@@ -283,6 +283,13 @@ func newToggleChip(label, icon string, fn func()) *components.Chip {
 	return c
 }
 
+// ReadsHeat 是「逻辑读」列的热力条量程。告警档不新发明数字：它就是筛选芯片
+// 「高逻辑读 (>5k)」用的那个阈值（见 filter.go 的 withDefaults），预设与它放在同一个包、
+// 由 heat_test.go 钉成同一个数，才不会长成两串各自漂移的字面量。
+// 满格取 Warn 的 2 倍，让告警那一档恰好落在热力条半格——与耗时档 800/1500≈53% 同一视觉语义；
+// 量程以上的大扫描就是要柱子顶满，它在排障时是刺眼的那一条。单位串留空：表头已写着「逻辑读」。
+var ReadsHeat = components.Heat{Max: 10000, Warn: 5000}
+
 // traceColumns 全部可排序：跟踪表是排障现场，「按耗时降序找最慢的那几条」
 // 与「按逻辑读定位大扫描」是最高频的动作，比保持采集顺序更有用。
 func traceColumns() []components.Column {
@@ -292,7 +299,10 @@ func traceColumns() []components.Column {
 		{Title: "事件类型", Width: unit.Dp(128), Sortable: true},
 		{Title: "状态", Width: unit.Dp(80), Sortable: true},
 		{Title: "耗时(ms)", Width: unit.Dp(144), Heat: &components.DurationHeat, Sortable: true},
-		{Title: "逻辑读", Width: unit.Dp(112), Mono: true, Sortable: true},
+		// 原来的 112dp 放不下：热力条本体 112dp（theme.HeatBarWidth），单元格左右各让出
+		// Pad8，可用宽度只剩 96dp，条会被裁剪切掉。装下它只需 128dp，这里取 144dp
+		// 与「耗时(ms)」列同宽——两列都是热力条列，宽度不一致会让表头看着像随手定的。
+		{Title: "逻辑读", Width: unit.Dp(144), Mono: true, Heat: &ReadsHeat, Sortable: true},
 		{Title: "SPID", Width: unit.Dp(64), Mono: true, Sortable: true},
 		{Title: "数据库", Width: unit.Dp(112), Sortable: true},
 		{Title: "应用名", Width: unit.Dp(120), Sortable: true},

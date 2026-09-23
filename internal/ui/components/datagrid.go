@@ -108,6 +108,31 @@ type DataGrid struct {
 	sortSig uint64
 }
 
+// cellPaint 返回结果网格一格的底色、文字色与「要不要铺底」。三档的优先级是
+// 选中 > 悬停 > 静止：选中格是全表最强标记，指针再划过它也不能被中性灰盖掉。
+// 底色一律走 OptionVisual，站点不再自行挑 token；静止档刻意不铺底，
+// 让表格能嵌在任何宿主表面上（原型 tbody 直接落在 bg 上）。
+func cellPaint(selected, hovered bool) (bg, fg color.NRGBA, fill bool) {
+	switch {
+	case selected:
+		bg, fg = OptionVisual(true, false)
+		return bg, fg, true
+	case hovered:
+		bg, _ = OptionVisual(false, true)
+		return bg, theme.ColorOnSurface, true
+	}
+	return color.NRGBA{}, theme.ColorOnSurface, false
+}
+
+// cellState 收拢「这一格该铺哪一档」的两处输入：选中按 Rows 下标判（它跟着数据走，
+// 排序后仍是同一格被选中），悬停按视图槽位判（它跟着屏幕上那块几何位置走）。
+// 两者下标体系不同，混用就会在排序之后把高亮刷到别的行上，所以只留这一个入口。
+// 挂了 OnRowClick 的表不分配 cellGestures，于是悬停恒为 false——那类表在行一级铺底。
+func (g *DataGrid) cellState(index, view, col int) (bg, fg color.NRGBA, fill bool) {
+	selected := g.selectedRow == index && (g.selectedWholeRow || g.selectedCol == col)
+	return cellPaint(selected, g.cellHovered(view, col))
+}
+
 // centeredCell keeps the full grid-cell bounds while laying out its content
 // with unconstrained vertical minimums, then centers that content explicitly.
 // Gio labels otherwise honor the row's exact height constraint as their own
@@ -724,12 +749,7 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, view int) gio.Dim
 				// 原来是单层主色 20% 蒙色、文字不动，浅底上蒙完只剩一点蓝味，看着像
 				// 中性灰高亮，和下拉候选/菜单项/列表行的选中档也对不上。
 				// 行带（row.Selected）与悬停刻意比它弱：「哪一格被选中」是全表最强标记。
-				selBg, selFg := OptionVisual(true, false)
-				cellFg := theme.ColorOnSurface
-				selected := g.selectedRow == index && (g.selectedWholeRow || g.selectedCol == i)
-				if selected {
-					cellFg = selFg
-				}
+				cellBg, cellFg, fill := g.cellState(index, view, i)
 				cell := func(gtx gio.Context) gio.Dimensions {
 					return centeredCell(gtx, func(gtx gio.Context) gio.Dimensions {
 						return gio.Inset{Left: unit.Dp(theme.Pad8), Right: unit.Dp(theme.Pad8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
@@ -754,8 +774,8 @@ func (g *DataGrid) layoutRow(gtx gio.Context, th *theme.Theme, view int) gio.Dim
 						})
 					})
 				}
-				if selected {
-					return g.gridCell(gtx, Background(gtx, selBg, cell), divider)
+				if fill {
+					return g.gridCell(gtx, Background(gtx, cellBg, cell), divider)
 				}
 				return g.gridCell(gtx, cell(gtx), divider)
 			})
@@ -841,6 +861,15 @@ func (g *DataGrid) ensureCellGestures(rows, cols int) {
 			g.cellGestures[i] = append(g.cellGestures[i], make([]gesture.Click, cols-len(g.cellGestures[i]))...)
 		}
 	}
+}
+
+// cellHovered 报告「屏幕上这一格」当前有没有指针。槽位是视图行号，与 processCellGesture
+// 分配手势用的同一套下标——所以排序换了 Rows 下标也不会把高亮挪到别的行上。
+func (g *DataGrid) cellHovered(slot, col int) bool {
+	if slot < 0 || slot >= len(g.cellGestures) || col < 0 || col >= len(g.cellGestures[slot]) {
+		return false
+	}
+	return g.cellGestures[slot][col].Hovered()
 }
 
 // processCellGesture 的 slot 是视图行号（手势按槽位分配），row 是对应的 Rows 下标。

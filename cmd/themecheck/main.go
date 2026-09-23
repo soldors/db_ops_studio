@@ -26,6 +26,7 @@ import (
 
 	"db_ops_studio/internal/config"
 	"db_ops_studio/internal/modules/home"
+	"db_ops_studio/internal/modules/mssql_profiler"
 	"db_ops_studio/internal/ui/components"
 	applayout "db_ops_studio/internal/ui/layout"
 	"db_ops_studio/internal/ui/theme"
@@ -214,7 +215,9 @@ func renderGrid(w *headless.Window, th *theme.Theme) *image.RGBA {
 		{Title: "事件类型", Width: unit.Dp(128)},
 		{Title: "状态", Width: unit.Dp(80)},
 		{Title: "耗时(ms)", Width: unit.Dp(144), Heat: &heat},
-		{Title: "逻辑读", Width: unit.Dp(112), Mono: true},
+		// 量程直接取产品那一串（mssql_profiler.ReadsHeat），闸门不另抄一份数字：
+		// 抄了就变成「闸门过而界面用了另一个阈值」的老问题。
+		{Title: "逻辑读", Width: unit.Dp(144), Mono: true, Heat: &mssql_profiler.ReadsHeat},
 		{Title: "SQL 语句 / 错误信息概要", Flex: 1},
 	}
 	rows := []components.Row{
@@ -421,12 +424,13 @@ func cellRowY(i int) int {
 // cellSampleX 返回 name 列内、距其右端 20px 的采样横坐标。
 func cellSampleX() int { return cellGridLeft + cellNumW + cellNameW - 20 }
 
-// cellSelectionShot 点选结果网格第 1 行 name 列，返回点中之后的整帧像素。
+// cellSelectionShot 把指针移到结果网格第 1 行 name 列，返回两帧整窗像素：
+// 停在格上（悬停档）与点下之后（选中档）。
 //
-// 「选中格跟不跟随主题色」这句只有像素能回答：token 读对了、色板两两拉开了，
-// 都不等于屏幕上真画出那一档底色。这里挂一只进程内 input.Router 合成真实按下-抬起
-// （headless 窗口自己没有输入通道），让组件走它自己的选中路径。
-func cellSelectionShot(w *headless.Window, th *theme.Theme) *image.RGBA {
+// 「悬停/选中跟不跟随主题色」这句只有像素能回答：token 读对了、色板两两拉开了，
+// 都不等于屏幕上真画出那一档底色。这里挂一只进程内 input.Router 合成真实移动与
+// 按下-抬起（headless 窗口自己没有输入通道），让组件走它自己的档位判定路径。
+func cellSelectionShot(w *headless.Window, th *theme.Theme) (hover, selected *image.RGBA) {
 	cols := []components.Column{
 		{Title: "#", Width: unit.Dp(cellNumW), Mono: true},
 		{Title: "name", Width: unit.Dp(cellNameW)},
@@ -466,9 +470,9 @@ func cellSelectionShot(w *headless.Window, th *theme.Theme) *image.RGBA {
 
 	x, y := cellSampleX(), cellRowY(1)
 	frame()
-	frame(mouse(pointer.Move, x, y))
+	hover = frame(mouse(pointer.Move, x, y))
 	frame(mouse(pointer.Press, x, y))
-	return frame(mouse(pointer.Release, x, y))
+	return hover, frame(mouse(pointer.Release, x, y))
 }
 
 // 页签胶囊三态夹具的几何。1px==1dp，三颗胶囊竖排共用同一个采样横坐标。
@@ -745,6 +749,16 @@ func main() {
 	checkDiffers(grid, "bar-fill", 376, 61, hx(gp.SurfaceContainer))
 	checkDiffers(grid, "warn-fill", 376, 113, hx(gp.SurfaceContainer))
 	check(grid, "sel-bar", 21, 87, hx(gp.Primary))
+	// ---- 逻辑读热力条：固定量程在屏幕上的四条后果 ----
+	// 这一列的柱子起点 516（列左 508 + 单元格 Pad8）、宽 112，行 0/1/2 分别是
+	// 142 / 32400 / 9120。四条各自排除一种「看着也对」的算法：
+	// 地板值——一列里最小的读数也要看得见柱子；不铺满——短值不能顶到右端；
+	// 夹量程——超出 Max 的大扫描画到满格为止；近满——9120 按固定量程铺到 91%，
+	// 按结果集最大值归一只有 28%，于是 x=600 那一点就是两种算法的分水岭。
+	checkDiffers(grid, "reads-floor", 520, 61, hx(gp.SurfaceContainer))
+	check(grid, "reads-rest", 620, 61, hx(gp.SurfaceContainer))
+	checkDiffers(grid, "reads-clamped", 620, 87, hx(gp.SurfaceContainer))
+	checkDiffers(grid, "reads-near-full", 600, 113, hx(gp.SurfaceContainer))
 	save(outDir, "grid-heat.png", grid)
 
 	// ---- 结果集自适应列宽 ----
@@ -793,14 +807,22 @@ func main() {
 	} {
 		theme.SetMode(tc.mode)
 		theme.SetAccent(tc.accent)
-		shot := cellSelectionShot(w, th)
+		hoverShot, shot := cellSelectionShot(w, th)
 		sel, _ := components.OptionVisual(true, false)
 		check(shot, tc.name+":cell-sel", cellSampleX(), cellRowY(1), hx(sel))
 		// 两条负对照：一次点选只标记一格，同行右邻与同列上行都须留在表面色上。
 		check(shot, tc.name+":cell-right", cellSampleX()+120, cellRowY(1), hx(theme.ColorSurface))
 		check(shot, tc.name+":cell-rest", cellSampleX(), cellRowY(0), hx(theme.ColorSurface))
+		// 悬停档同一片几何上重走一遍：指针还没按下，格底就该是 HoverControl。
+		hov, _ := components.OptionVisual(false, true)
+		check(hoverShot, tc.name+":cell-hover", cellSampleX(), cellRowY(1), hx(hov))
+		// 同样两条负对照——「只刷一格、不刷整行」是这一档全部的争议所在，
+		// 而它只有像素能证：底色一错，肉眼在整屏灰里分不出来。
+		check(hoverShot, tc.name+":cell-hover-right", cellSampleX()+120, cellRowY(1), hx(theme.ColorSurface))
+		check(hoverShot, tc.name+":cell-hover-below", cellSampleX(), cellRowY(0), hx(theme.ColorSurface))
 		if tc.name == "light-green" {
 			save(outDir, "grid-cell-selected.png", shot)
+			save(outDir, "grid-cell-hover.png", hoverShot)
 		}
 	}
 	theme.SetAccent(config.AccentBlue)

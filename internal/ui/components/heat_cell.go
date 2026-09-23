@@ -15,7 +15,8 @@ import (
 )
 
 // Heat 描述 DataGrid 中一个"数值 + 行内热力条"列的绘制参数。
-// Max 是归一化上限，由使用方按当前结果集算出（<=0 时画空条）；
+// Max 是归一化上限，由使用方给出**固定量程**（<=0 时画空条）；按当前结果集
+// 最大值归一会让每根条随新事件跳动，流式表因此不能那么算。
 // Warn 是切换到琥珀告警档的阈值（<=0 表示不分级）；Unit 是数值后缀。
 type Heat struct {
 	Max  float64
@@ -66,10 +67,9 @@ func formatHeatValue(value float64) string {
 	return grouped.String() + strings.TrimPrefix(frac, "0")
 }
 
-// HeatCell 绘制原型 w-28 h-5 的行内热力条：卡片底 + 1px 细描边 + 按比例填充，
-// 等宽数字压在填充之上，数值刷新时不左右抖动。
-func HeatCell(gtx gio.Context, th *theme.Theme, value float64, h Heat) gio.Dimensions {
-	ratio := float32(0)
+// heatFill 是热力条的两条判定，与绘制分开以便直接断言：填充比例夹在「最小可见柱」
+// 与满格之间，warn 决定用主色还是琥珀档。Max<=0 时留空条——调用方给不出量程就不该画柱。
+func heatFill(value float64, h Heat) (ratio float32, warn bool) {
 	if h.Max > 0 {
 		ratio = float32(value / h.Max)
 		if ratio > 1 {
@@ -79,7 +79,13 @@ func HeatCell(gtx gio.Context, th *theme.Theme, value float64, h Heat) gio.Dimen
 			ratio = heatMinRatio
 		}
 	}
-	warn := h.Warn > 0 && value >= h.Warn
+	return ratio, h.Warn > 0 && value >= h.Warn
+}
+
+// HeatCell 绘制原型 w-28 h-5 的行内热力条：卡片底 + 1px 细描边 + 按比例填充，
+// 等宽数字压在填充之上，数值刷新时不左右抖动。
+func HeatCell(gtx gio.Context, th *theme.Theme, value float64, h Heat) gio.Dimensions {
+	ratio, warn := heatFill(value, h)
 
 	size := image.Pt(gtx.Dp(theme.HeatBarWidth), gtx.Dp(theme.HeatBarHeight))
 	return RoundedBordered(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant,
