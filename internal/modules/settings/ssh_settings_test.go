@@ -132,19 +132,27 @@ func TestSSHTerminalSettingsChangedSendsCurrentAndUpdatedValues(t *testing.T) {
 	var gotFont string
 	var gotSize float32
 	var gotBackground string
-	v.SetSSHTerminalSettingsChanged(func(font string, size float32, background string) {
-		gotFont, gotSize, gotBackground = font, size, background
+	var gotHighlight bool
+	v.SetSSHTerminalSettingsChanged(func(font string, size float32, background string, highlight bool) {
+		gotFont, gotSize, gotBackground, gotHighlight = font, size, background, highlight
 	})
-	if gotFont != config.DefaultSSHTerminalFont || gotSize != config.DefaultSSHTerminalFontSize || gotBackground != config.SSHTerminalBackgroundFollow {
-		t.Fatalf("initial SSH terminal settings=(%q,%v,%q)", gotFont, gotSize, gotBackground)
+	if gotFont != config.DefaultSSHTerminalFont || gotSize != config.DefaultSSHTerminalFontSize ||
+		gotBackground != config.SSHTerminalBackgroundFollow || !gotHighlight {
+		t.Fatalf("initial SSH terminal settings=(%q,%v,%q,%v)", gotFont, gotSize, gotBackground, gotHighlight)
 	}
 
 	v.settings.SSHTerminalFont = "JetBrains Mono"
 	v.settings.SSHTerminalFontSize = 18
 	v.settings.SSHTerminalBackground = config.SSHTerminalBackgroundLight
+	v.settings.SSHTerminalHighlight = config.BoolPtr(false)
 	v.applyRuntimeSettings()
-	if gotFont != "JetBrains Mono" || gotSize != 18 || gotBackground != config.SSHTerminalBackgroundLight {
-		t.Fatalf("updated SSH terminal settings=(%q,%v,%q)", gotFont, gotSize, gotBackground)
+	if gotFont != "JetBrains Mono" || gotSize != 18 ||
+		gotBackground != config.SSHTerminalBackgroundLight || gotHighlight {
+		t.Fatalf("updated SSH terminal settings=(%q,%v,%q,%v)", gotFont, gotSize, gotBackground, gotHighlight)
+	}
+	// 复选框回读的是设置里的值：applyRuntimeSettings 之后不能还留着旧的勾选。
+	if v.sshTerminalHighlight.Value {
+		t.Fatalf("本地着色复选框=%v，期望跟随偏好关闭", v.sshTerminalHighlight.Value)
 	}
 }
 
@@ -196,7 +204,7 @@ func TestSettingsDetailItemWidthUsesUnifiedWidthAndOverflow(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			var detailLength int
-			for _, node := range []settingsNodeID{nodeTheme, nodeFont, nodeExitConfirm, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground, nodeSSHDownloadPath} {
+			for _, node := range []settingsNodeID{nodeTheme, nodeFont, nodeExitConfirm, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground, nodeSSHTerminalHighlight, nodeSSHDownloadPath} {
 				v.selectSettingsNode(node)
 				v.settingsDetailHList.ScrollTo(0)
 				v.settingsDetailList.ScrollTo(0)

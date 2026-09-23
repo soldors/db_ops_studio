@@ -75,6 +75,10 @@ type TerminalGrid struct {
 	// scheme 是 ANSI 0-15 的配色档，随默认背景的明暗切换（见 SetDefaultColors）。
 	scheme termScheme
 
+	// localHighlight 开启渲染期的本地着色层（见 term_highlight.go）。
+	// 默认关闭：着色是视图层的偏好，由 View 每帧按设置写入。
+	localHighlight bool
+
 	// OnRespond 主机查询应答出口（CPR 等），由 View 接线到 PTY stdin。
 	OnRespond func(string)
 }
@@ -252,6 +256,10 @@ func (g *TerminalGrid) FullReset() {
 }
 
 func (g *TerminalGrid) SetTitle(string) {}
+
+// SetLocalHighlight 开关渲染期本地着色（提示符与关键字）。只影响读取路径上的
+// run 切分，不改动网格里的单元格颜色，所以关掉即恢复远端原样、无需重绘历史。
+func (g *TerminalGrid) SetLocalHighlight(on bool) { g.localHighlight = on }
 
 // SetDefaultColors 更新终端主题的默认前景色和背景色，并按新背景的明暗
 // 切换 ANSI 0-15 的配色档（浅底用浅档，深底用深档）。
@@ -751,6 +759,7 @@ func (g *TerminalGrid) ScrollbackLen() int { return len(g.scrollback) }
 
 // VisibleRows 返回自底部向上 offset 行开始、共 count 行的样式化文本。
 // offset=0 表示跟随实时底部。返回行数可能小于 count（内容不足时）。
+// 本地着色开关打开时在这里追加一层 run 切分，网格内的单元格始终是远端原样。
 func (g *TerminalGrid) VisibleRows(offset, count int) []([]Run) {
 	if count <= 0 {
 		return nil
@@ -772,7 +781,11 @@ func (g *TerminalGrid) VisibleRows(offset, count int) []([]Run) {
 		} else {
 			line = g.mainLines[gi-len(g.scrollback)]
 		}
-		out = append(out, buildRuns(line, g.scheme))
+		runs := buildRuns(line, g.scheme)
+		if g.localHighlight {
+			runs = highlightRuns(runs, g.defaultFg, g.scheme)
+		}
+		out = append(out, runs)
 	}
 	return out
 }

@@ -275,7 +275,7 @@ func TestSSHTerminalSettingsUseConfiguredFontSizeAndBackground(t *testing.T) {
 	v.measuredFor = struct{}{}
 	v.cellW = 11
 	v.lineH = 20
-	v.SetSSHTerminalSettings("JetBrains Mono", 18, "light")
+	v.SetSSHTerminalSettings("JetBrains Mono", 18, "light", true)
 
 	if v.terminalFont != "JetBrains Mono" {
 		t.Fatalf("terminal font=%q", v.terminalFont)
@@ -300,13 +300,31 @@ func TestSSHTerminalSettingsUseConfiguredFontSizeAndBackground(t *testing.T) {
 	}
 }
 
+// TestSSHTerminalHighlightPrefReachesGrid 单独翻转「本地着色」也必须当场生效：
+// 字体、字号、背景一个都没变，所以它不能搭在那些变更的顺风车上，
+// 否则设置页点了复选框却要点一下别的才见效。
+func TestSSHTerminalHighlightPrefReachesGrid(t *testing.T) {
+	v := NewView()
+	font, bg := v.terminalFont, v.terminalBackground
+	size := float32(v.terminalFontSize)
+
+	v.SetSSHTerminalSettings(font, size, bg, false)
+	if v.grid.localHighlight {
+		t.Fatal("关闭本地着色后网格仍是开的")
+	}
+	v.SetSSHTerminalSettings(font, size, bg, true)
+	if !v.grid.localHighlight {
+		t.Fatal("开启本地着色后网格未生效")
+	}
+}
+
 func TestSSHTerminalFollowBackgroundTracksTheme(t *testing.T) {
 	original := theme.CurrentMode()
 	defer theme.SetMode(original)
 
 	v := NewView()
 	theme.SetMode(theme.ModeLight)
-	v.SetSSHTerminalSettings("Consolas", 13, "follow")
+	v.SetSSHTerminalSettings("Consolas", 13, "follow", false)
 	if got := v.terminalBackgroundColor(); got != theme.LightPalette().TerminalSurface {
 		t.Fatalf("follow light background=%v, want %v", got, theme.LightPalette().TerminalSurface)
 	}
@@ -340,7 +358,7 @@ func TestTerminalAnsiSchemeTracksEveryBackgroundMode(t *testing.T) {
 	} {
 		theme.SetMode(tc.mode)
 		v := NewView()
-		v.SetSSHTerminalSettings("Consolas", 13, tc.setting)
+		v.SetSSHTerminalSettings("Consolas", 13, tc.setting, false)
 		v.syncTerminalTheme()
 		if got := v.grid.scheme; got != tc.want {
 			t.Fatalf("%s: ANSI 档位=%v，期望 %v", tc.name, got, tc.want)

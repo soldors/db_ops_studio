@@ -191,14 +191,17 @@ type View struct {
 	terminalFont       string
 	terminalFontSize   unit.Sp
 	terminalBackground string
-	cellW, lineH       int
-	measuredFor        interface{}
-	termCols           int
-	termRows           int
-	lastResizeAt       time.Time
-	pendingCols        int
-	pendingRows        int
-	hasPendingSz       bool
+	// terminalHighlight 是「终端本地着色」偏好的落地值，每帧经 syncTerminalTheme
+	// 写进网格；着色只在读取路径上做，所以它变了不需要重绘历史。
+	terminalHighlight bool
+	cellW, lineH      int
+	measuredFor       interface{}
+	termCols          int
+	termRows          int
+	lastResizeAt      time.Time
+	pendingCols       int
+	pendingRows       int
+	hasPendingSz      bool
 
 	// ---- 键盘 / 焦点 ----
 	inputTag  struct{}
@@ -337,6 +340,7 @@ func NewView() *View {
 		terminalFont:       settings.EffectiveSSHTerminalFont(),
 		terminalFontSize:   unit.Sp(settings.EffectiveSSHTerminalFontSize()),
 		terminalBackground: settings.EffectiveSSHTerminalBackground(),
+		terminalHighlight:  settings.EffectiveSSHTerminalHighlight(),
 		rowClicks:          make(map[string]*widget.Clickable),
 		sftpSelected:       make(map[string]bool),
 		crumbClicks:        make(map[string]*widget.Clickable),
@@ -532,7 +536,7 @@ func (v *View) SetDownloadPath(path string) {
 }
 
 // SetSSHTerminalSettings 应用全局 SSH 终端偏好，并立即刷新已打开的终端。
-func (v *View) SetSSHTerminalSettings(font string, size float32, background string) {
+func (v *View) SetSSHTerminalSettings(font string, size float32, background string, highlight bool) {
 	font = strings.TrimSpace(font)
 	if font == "" {
 		font = config.DefaultSSHTerminalFont
@@ -548,15 +552,17 @@ func (v *View) SetSSHTerminalSettings(font string, size float32, background stri
 	fontChanged := v.terminalFont != font
 	sizeChanged := v.terminalFontSize != unit.Sp(size)
 	backgroundChanged := v.terminalBackground != background
+	highlightChanged := v.terminalHighlight != highlight
 	v.terminalFont = font
 	v.terminalFontSize = unit.Sp(size)
 	v.terminalBackground = background
+	v.terminalHighlight = highlight
 	if fontChanged || sizeChanged {
 		v.measuredFor = nil
 		v.cellW = 0
 		v.lineH = 0
 	}
-	if fontChanged || sizeChanged || backgroundChanged {
+	if fontChanged || sizeChanged || backgroundChanged || highlightChanged {
 		v.syncTerminalTheme()
 		v.invalidateFrame()
 	}
@@ -1157,7 +1163,7 @@ func (v *View) layoutTerminal(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	})
 }
 
-// syncTerminalTheme 将全局主题的语义色同步到终端默认前景/背景色。
+// syncTerminalTheme 将全局主题的语义色同步到终端默认前景/背景色，并带上本地着色开关。
 // ANSI 明确设置的输出颜色由 TerminalGrid 保留，不会被主题切换覆盖。
 func (v *View) syncTerminalTheme() {
 	if v.grid == nil {
@@ -1166,6 +1172,7 @@ func (v *View) syncTerminalTheme() {
 	fg, bg := v.terminalColors()
 	v.outputMu.Lock()
 	v.grid.SetDefaultColors(fg, bg)
+	v.grid.SetLocalHighlight(v.terminalHighlight)
 	v.outputMu.Unlock()
 }
 

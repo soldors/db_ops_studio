@@ -39,6 +39,9 @@ type AppSettings struct {
 	SSHTerminalFontSize float32 `json:"ssh_terminal_font_size,omitempty"`
 	// SSHTerminalBackground SSH 终端背景模式：follow、dark 或 light。
 	SSHTerminalBackground string `json:"ssh_terminal_background,omitempty"`
+	// SSHTerminalHighlight SSH 终端本地着色（提示符 + 关键字）；nil 表示沿用默认开启。
+	// 用指针和 EditorAutoIndent 同因：「没设置过」与「显式关掉」得区分开。
+	SSHTerminalHighlight *bool `json:"ssh_terminal_highlight,omitempty"`
 	// QueryRowLimit 是 SQL 查询结果集的熔断行数。nil 表示沿用 DefaultQueryRowLimit，
 	// 显式 0 表示不限；两者都必须能存进文件，所以用指针而不是零值缺省。
 	QueryRowLimit *int `json:"query_row_limit,omitempty"`
@@ -111,6 +114,9 @@ func (s AppSettings) WithDefaults() AppSettings {
 	}
 	if s.SSHTerminalBackground == "" {
 		s.SSHTerminalBackground = SSHTerminalBackgroundFollow
+	}
+	if s.SSHTerminalHighlight == nil {
+		s.SSHTerminalHighlight = BoolPtr(true)
 	}
 	if s.QueryRowLimit == nil {
 		s.QueryRowLimit = IntPtr(DefaultQueryRowLimit)
@@ -195,6 +201,13 @@ func (s AppSettings) EffectiveSSHTerminalBackground() string {
 	default:
 		return SSHTerminalBackgroundFollow
 	}
+}
+
+// EffectiveSSHTerminalHighlight 返回当前应生效的终端本地着色开关。
+// 默认开启：远端不发色的 shell（Debian 的 root 默认 PS1 就没有转义序列）整片黑字，
+// 而自带 SGR 的输出永远优先，开着不会盖掉 `ls --color`。
+func (s AppSettings) EffectiveSSHTerminalHighlight() bool {
+	return s.SSHTerminalHighlight == nil || *s.SSHTerminalHighlight
 }
 
 // EffectiveQueryRowLimit 返回当前应生效的结果集熔断行数，0 表示不限。

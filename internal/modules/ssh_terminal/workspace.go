@@ -49,6 +49,7 @@ type Workspace struct {
 	lastFont        string
 	lastFontSize    float32
 	lastFontBG      string
+	lastHighlight   bool
 	lastDownloadDir string
 }
 
@@ -92,7 +93,7 @@ func (w *Workspace) newTab(prof config.ConnectionProfile) *sshTab {
 	v.SetInvalidate(w.invalidate)
 	v.onHostPick = func(idx int) bool { return w.handleHostPick(v, idx) }
 	if w.lastFont != "" {
-		v.SetSSHTerminalSettings(w.lastFont, w.lastFontSize, w.lastFontBG)
+		v.SetSSHTerminalSettings(w.lastFont, w.lastFontSize, w.lastFontBG, w.lastHighlight)
 	}
 	if w.lastDownloadDir != "" {
 		v.SetDownloadPath(w.lastDownloadDir)
@@ -290,10 +291,10 @@ func (w *Workspace) SetDownloadPath(path string) {
 }
 
 // SetSSHTerminalSettings 把终端字体偏好同步给所有会话，并记住它用于之后新建的页。
-func (w *Workspace) SetSSHTerminalSettings(font string, size float32, background string) {
-	w.lastFont, w.lastFontSize, w.lastFontBG = font, size, background
+func (w *Workspace) SetSSHTerminalSettings(font string, size float32, background string, highlight bool) {
+	w.lastFont, w.lastFontSize, w.lastFontBG, w.lastHighlight = font, size, background, highlight
 	for _, t := range w.tabs {
-		t.view.SetSSHTerminalSettings(font, size, background)
+		t.view.SetSSHTerminalSettings(font, size, background, highlight)
 	}
 }
 

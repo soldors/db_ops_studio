@@ -57,6 +57,7 @@ const (
 	nodeSSHTerminalFont
 	nodeSSHTerminalFontSize
 	nodeSSHTerminalBackground
+	nodeSSHTerminalHighlight
 )
 
 type settingsNodeState struct {
@@ -67,7 +68,7 @@ type settingsNodeState struct {
 	generalOpen    bool
 	sshOpen        bool
 	// 按最后一个节点 id 定长：新增设置项时不需要记得手改数组大小。
-	clicks [nodeSSHTerminalBackground + 1]widget.Clickable
+	clicks [nodeSSHTerminalHighlight + 1]widget.Clickable
 }
 
 type accentChoice struct {
@@ -100,7 +101,7 @@ func (s *settingsNodeState) setSelected(id settingsNodeID) {
 		s.databaseOpen = true
 	case nodeGeneral:
 		s.generalOpen = true
-	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground:
+	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground, nodeSSHTerminalHighlight:
 		s.sshOpen = true
 	default:
 		s.appearanceOpen = true
@@ -115,7 +116,7 @@ func (s *settingsNodeState) groupOpen(id settingsNodeID) bool {
 		return s.databaseOpen
 	case nodeGeneral:
 		return s.generalOpen
-	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground:
+	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground, nodeSSHTerminalHighlight:
 		return s.sshOpen
 	default:
 		return s.appearanceOpen
@@ -130,7 +131,7 @@ func groupOfNode(id settingsNodeID) settingsNodeID {
 		return nodeDatabase
 	case nodeGeneral, nodeExitConfirm:
 		return nodeGeneral
-	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground:
+	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground, nodeSSHTerminalHighlight:
 		return nodeSSH
 	default:
 		return nodeAppearance
@@ -188,6 +189,8 @@ func selectedNodeTitle(id settingsNodeID) string {
 		return "终端字号"
 	case nodeSSHTerminalBackground:
 		return "终端背景"
+	case nodeSSHTerminalHighlight:
+		return "本地着色"
 	default:
 		return "外观"
 	}
@@ -223,6 +226,8 @@ func selectedNodeHint(id settingsNodeID) string {
 		return "调整 SSH 终端文字大小。"
 	case nodeSSHTerminalBackground:
 		return "选择终端背景跟随界面主题，或固定为深色 / 浅色。"
+	case nodeSSHTerminalHighlight:
+		return "给远端没发色的输出补一层本地颜色：行首提示符取蓝，报错 / 告警 / 成功关键字取红黄绿。远端自带 ANSI 配色永远优先。"
 	default:
 		return ""
 	}
@@ -391,6 +396,7 @@ func (v *View) applyRuntimeSettings() {
 	v.confirmOnExit.Value = v.settings.ConfirmOnExit
 	v.editorAutoIndent.Value = v.settings.EffectiveEditorAutoIndent()
 	v.editorWordWrap.Value = v.settings.EditorWordWrap
+	v.sshTerminalHighlight.Value = v.settings.EffectiveSSHTerminalHighlight()
 	if !v.uiScale.Dragging() {
 		v.uiScale.Value = sliderValue(v.settings.EffectiveUIScale(), settingsUIScaleMin, settingsUIScaleMax)
 	}
@@ -428,7 +434,8 @@ func (v *View) notifySSHTerminalSettings() {
 		return
 	}
 	s := v.settings.WithDefaults()
-	v.sshTerminalSettingsChanged(s.EffectiveSSHTerminalFont(), s.EffectiveSSHTerminalFontSize(), s.EffectiveSSHTerminalBackground())
+	v.sshTerminalSettingsChanged(s.EffectiveSSHTerminalFont(), s.EffectiveSSHTerminalFontSize(),
+		s.EffectiveSSHTerminalBackground(), s.EffectiveSSHTerminalHighlight())
 }
 
 func (v *View) saveSettings() error {
@@ -564,6 +571,7 @@ func (v *View) layoutSettingsTree(gtx gio.Context, th *theme.Theme) gio.Dimensio
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalFont) }),
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalFontSize) }),
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalBackground) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalHighlight) }),
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHDownloadPath) }),
 							)
 						}),
@@ -927,6 +935,20 @@ func (v *View) layoutSSHSettings(gtx gio.Context, th *theme.Theme) gio.Dimension
 		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			return v.layoutSSHTerminalBackground(gtx, th)
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSectionHeader(gtx, th, "本地着色", "远端没发色的输出（默认提示符、报错文字）由本机补上颜色。")
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutEditorToggle(gtx, th, &v.sshTerminalHighlight, "终端本地着色", "提示符取蓝，报错 / 告警 / 成功关键字取红黄绿；远端 ANSI 颜色优先", func(on bool) {
+				if v.settings.SSHTerminalHighlight == nil || *v.settings.SSHTerminalHighlight != on {
+					v.settings.SSHTerminalHighlight = config.BoolPtr(on)
+					v.applyRuntimeSettings()
+					v.persistSettings("", "终端本地着色已修改，但保存偏好失败: ")
+				}
+			})
 		}),
 		gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {

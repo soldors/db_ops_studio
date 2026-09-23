@@ -320,3 +320,21 @@ func TestToolbarNodeChipHasNoCloseButton(t *testing.T) {
 		t.Fatal("工具栏状态徽章仍挂着关闭回调")
 	}
 }
+
+// TestWorkspaceTerminalPrefsReachNewTabs 设置页改过的终端偏好要跟着新建的那一页：
+// 否则「关掉本地着色」只对当时打开的几页生效，新开的一页又自己蓝回去了。
+func TestWorkspaceTerminalPrefsReachNewTabs(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	w := NewWorkspace()
+	if !w.current().terminalHighlight {
+		t.Fatal("偏好没动过的新页应带着色")
+	}
+	w.SetSSHTerminalSettings("Consolas", 14, "dark", false)
+	if w.current().terminalHighlight {
+		t.Fatal("已打开的页没跟着关掉着色")
+	}
+	tab := w.newTab(config.ConnectionProfile{})
+	if tab.view.terminalHighlight || tab.view.grid.localHighlight {
+		t.Fatalf("新建页偏好=%v 网格=%v，期望继承「关闭」", tab.view.terminalHighlight, tab.view.grid.localHighlight)
+	}
+}

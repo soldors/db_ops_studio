@@ -118,6 +118,7 @@ type View struct {
 	confirmOnExit              widget.Bool
 	editorAutoIndent           widget.Bool
 	editorWordWrap             widget.Bool
+	sshTerminalHighlight       widget.Bool
 	themeOptions               []themeOption
 	sshTerminalBackgrounds     []sshTerminalBackgroundOption
 	sshDownloadPath            components.TextField
@@ -127,7 +128,7 @@ type View struct {
 	sshFolderPickerOpen        bool
 	chooseSSHFolder            func() (string, error)
 	sshDownloadPathChanged     func(string)
-	sshTerminalSettingsChanged func(string, float32, string)
+	sshTerminalSettingsChanged func(font string, size float32, background string, highlight bool)
 	queryRowLimitChanged       func(int)
 	settingsDiagContext        string
 	settingsDiagSSHBegin       bool
@@ -270,11 +271,12 @@ func (v *View) SetSSHDownloadPathChanged(fn func(string)) {
 
 // SetSSHTerminalSettingsChanged 在 SSH 终端设置变化后通知终端视图。
 // 注册回调时立即发送一次当前有效配置，确保终端首帧使用持久化偏好。
-func (v *View) SetSSHTerminalSettingsChanged(fn func(string, float32, string)) {
+func (v *View) SetSSHTerminalSettingsChanged(fn func(font string, size float32, background string, highlight bool)) {
 	v.sshTerminalSettingsChanged = fn
 	if fn != nil {
 		s := v.settings.WithDefaults()
-		fn(s.EffectiveSSHTerminalFont(), s.EffectiveSSHTerminalFontSize(), s.EffectiveSSHTerminalBackground())
+		fn(s.EffectiveSSHTerminalFont(), s.EffectiveSSHTerminalFontSize(), s.EffectiveSSHTerminalBackground(),
+			s.EffectiveSSHTerminalHighlight())
 	}
 }
 

@@ -14,10 +14,23 @@ func TestAppSettingsRoundTrip(t *testing.T) {
 		t.Fatalf("无配置文件时应返回零值, got theme=%q", s.Theme)
 	}
 
-	if err := SaveAppSettings(AppSettings{Theme: ThemeLight, Accent: AccentBlue, UIScale: 1.25, Density: DensityCompact, EditorFont: "JetBrains Mono", EditorFontSize: 13.5, EditorAutoIndent: BoolPtr(false), EditorWordWrap: true, ConfirmOnExit: true, SSHDownloadPath: `C:\Downloads\DBOpsStudio`, SSHTerminalFont: "JetBrains Mono", SSHTerminalFontSize: 16.5, SSHTerminalBackground: SSHTerminalBackgroundLight, QueryRowLimit: IntPtr(500)}); err != nil {
+	// 「关掉本地着色」是一次显式选择，必须能和「没设置过」区分开存进文件。
+	if err := SaveAppSettings(AppSettings{SSHTerminalHighlight: BoolPtr(false)}); err != nil {
+		t.Fatalf("SaveAppSettings(关闭着色): %v", err)
+	}
+	if got := LoadAppSettings(); got.SSHTerminalHighlight == nil {
+		t.Fatal("ssh_terminal_highlight=false 丢失：显式关闭被当成没设置过")
+	} else if *got.SSHTerminalHighlight {
+		t.Fatalf("显式关闭后 EffectiveSSHTerminalHighlight=%v", got.EffectiveSSHTerminalHighlight())
+	}
+	if err := os.Remove(filepath.Join(os.Getenv("APPDATA"), AppDirName, AppSettingsFileName)); err != nil {
+		t.Fatalf("清除偏好文件失败: %v", err)
+	}
+
+	if err := SaveAppSettings(AppSettings{Theme: ThemeLight, Accent: AccentBlue, UIScale: 1.25, Density: DensityCompact, EditorFont: "JetBrains Mono", EditorFontSize: 13.5, EditorAutoIndent: BoolPtr(false), EditorWordWrap: true, ConfirmOnExit: true, SSHDownloadPath: `C:\Downloads\DBOpsStudio`, SSHTerminalFont: "JetBrains Mono", SSHTerminalFontSize: 16.5, SSHTerminalBackground: SSHTerminalBackgroundLight, SSHTerminalHighlight: BoolPtr(false), QueryRowLimit: IntPtr(500)}); err != nil {
 		t.Fatalf("SaveAppSettings: %v", err)
 	}
-	if s := LoadAppSettings(); s.Theme != ThemeLight || s.Accent != AccentBlue || s.UIScale != 1.25 || s.Density != DensityCompact || s.EditorFont != "JetBrains Mono" || s.EditorFontSize != 13.5 || s.EditorAutoIndent == nil || *s.EditorAutoIndent || !s.EditorWordWrap || !s.ConfirmOnExit || s.SSHDownloadPath != `C:\Downloads\DBOpsStudio` || s.SSHTerminalFont != "JetBrains Mono" || s.SSHTerminalFontSize != 16.5 || s.SSHTerminalBackground != SSHTerminalBackgroundLight || s.QueryRowLimit == nil || *s.QueryRowLimit != 500 {
+	if s := LoadAppSettings(); s.Theme != ThemeLight || s.Accent != AccentBlue || s.UIScale != 1.25 || s.Density != DensityCompact || s.EditorFont != "JetBrains Mono" || s.EditorFontSize != 13.5 || s.EditorAutoIndent == nil || *s.EditorAutoIndent || !s.EditorWordWrap || !s.ConfirmOnExit || s.SSHDownloadPath != `C:\Downloads\DBOpsStudio` || s.SSHTerminalFont != "JetBrains Mono" || s.SSHTerminalFontSize != 16.5 || s.SSHTerminalBackground != SSHTerminalBackgroundLight || s.SSHTerminalHighlight == nil || *s.SSHTerminalHighlight || s.QueryRowLimit == nil || *s.QueryRowLimit != 500 {
 		t.Fatalf("round-trip settings = %+v, want all new fields preserved", s)
 	}
 
@@ -121,6 +134,9 @@ func TestAppSettingsWithDefaults(t *testing.T) {
 	if s.Theme != ThemeDark || s.Accent != AccentBlue || s.UIScale != 1 || s.Density != DensityComfortable || s.EditorFont != EditorFontConsolas || s.EditorFontSize != DefaultEditorFontSize || s.EditorAutoIndent == nil || !*s.EditorAutoIndent || s.EffectiveSSHDownloadPath() == "" || s.SSHTerminalFont != DefaultSSHTerminalFont || s.SSHTerminalFontSize != DefaultSSHTerminalFontSize || s.SSHTerminalBackground != SSHTerminalBackgroundFollow {
 		t.Fatalf("WithDefaults = %+v", s)
 	}
+	if s.SSHTerminalHighlight == nil || !*s.SSHTerminalHighlight {
+		t.Fatalf("终端本地着色应默认开启，WithDefaults = %+v", s.SSHTerminalHighlight)
+	}
 }
 
 func TestSSHTerminalSettingsEffectiveValues(t *testing.T) {
@@ -133,6 +149,12 @@ func TestSSHTerminalSettingsEffectiveValues(t *testing.T) {
 	}
 	if got := s.EffectiveSSHTerminalBackground(); got != SSHTerminalBackgroundFollow {
 		t.Fatalf("terminal background=%q, want follow", got)
+	}
+	if !s.EffectiveSSHTerminalHighlight() {
+		t.Fatal("未设置过着色时默认开启")
+	}
+	if (AppSettings{SSHTerminalHighlight: BoolPtr(false)}).EffectiveSSHTerminalHighlight() {
+		t.Fatal("显式关闭后仍生效")
 	}
 }
 
