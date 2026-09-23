@@ -7,6 +7,7 @@ import (
 	"image/color"
 
 	gio "gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -319,21 +320,36 @@ func (v *View) metricCard(gtx gio.Context, th *theme.Theme, spec metricSpec) gio
 	})
 }
 
-// metricValue 在有值时给大数字，没值时给一句「未采集」。两档刻意共用同一行高，
-// 否则四张卡的下沿会错位，看起来像布局坏了。
+// metricValue 在有值时给大数字，没值时给一句「未采集」。两档占的是同一格高：
+// 四张卡排在一条横向 Flex 里，只有大数字那一行会换字号，行高一差整排的下沿就错开，
+// 看着像布局坏了（实机报的正是这个）。
 func (v *View) metricValue(gtx gio.Context, th *theme.Theme, spec metricSpec) gio.Dimensions {
-	if spec.value == "" {
+	if spec.value != "" {
+		return metricNumber(th, spec.value, spec.alert).Layout(gtx)
+	}
+	// 「未采集」是 11sp，直接画只有大数字的一半高，于是把它撑进同一格再垂直居中。
+	// 行高就地量而不写死 dp：字号跟着 UIScale/textScale 走，写死的数在放大档下会
+	// 把数字夹掉。探针走的是同一个 metricNumber，录制完即丢弃，量到的就是画的那一档。
+	macro := op.Record(gtx.Ops)
+	line := metricNumber(th, "0", false).Layout(gtx).Size.Y
+	macro.Stop()
+	gtx.Constraints.Min.Y = line
+	return components.VCenterLeft(gtx, func(gtx gio.Context) gio.Dimensions {
 		return v.label(gtx, th, "未采集", theme.FontSmall, theme.ColorOutline)
+	})
+}
+
+// metricNumber 是 KPI 大数字那一档。字族、字号、行数只在这里定一次：「未采集」要撑到
+// 它的行高，两处的设置一旦分叉，撑出来的格子就不是屏上真正画出来的那一档。
+func metricNumber(th *theme.Theme, text string, alert bool) material.LabelStyle {
+	lbl := material.H4(th.Theme, text)
+	lbl.Color = theme.ColorOnSurface
+	if alert {
+		lbl.Color = theme.ColorOnErrorContainer
 	}
-	valueColor := theme.ColorOnSurface
-	if spec.alert {
-		valueColor = theme.ColorOnErrorContainer
-	}
-	lbl := material.H4(th.Theme, spec.value)
-	lbl.Color = valueColor
 	lbl.TextSize = theme.FontMetric
 	lbl.MaxLines = 1
-	return lbl.Layout(gtx)
+	return lbl
 }
 
 // ---------------------------------------------------------------------------

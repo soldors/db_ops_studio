@@ -278,6 +278,56 @@ func benchViewWith(snap Snapshot) *View {
 	return v
 }
 
+// TestMetricCardsShareOneHeight 量四张指标卡在同样约束下各自回报的高度。这一排是一条
+// 横向 Flex，卡片量多高就占多高：只要有一档行高不同，整排的下沿就错开，用户看到的不是
+// 「这一格没数据」而是「四个卡片高度不一致」（实机报的就是这个）。
+// 空快照那一屏是这条断言的正面证据：它同时含「未采集」与有数字两种卡，所以逐档计数也钉住
+// 了「两种都在」——四种全有数字时，比高度就成了空话。
+func TestMetricCardsShareOneHeight(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		snap      Snapshot
+		wantBlank int
+	}{
+		{"什么都没跑", Snapshot{}, 2},
+		{"四格都有数字", benchSnapshot(), 0},
+	} {
+		h := newBenchHarness(t, tc.snap, image.Pt(1180, 760))
+		specs := h.v.metricSpecs()
+		blank := 0
+		heights := make([]int, 0, len(specs))
+		for _, spec := range specs {
+			if spec.value == "" {
+				blank++
+			}
+			h.gtx.Reset()
+			h.gtx.Now = time.Now()
+			// 列宽按 Flexed(1) 在 1180 宽窗口里分到的那一档给，四张卡共用同一约束。
+			h.gtx.Constraints = gio.Constraints{Max: image.Pt(280, 400)}
+			heights = append(heights, h.v.metricCard(h.gtx, h.th, spec).Size.Y)
+		}
+		if blank != tc.wantBlank {
+			t.Fatalf("%s：未采集态的卡有 %d 张，期望 %d 张（这一屏的档位构成变了，"+
+				"等高断言也就失去了意义）", tc.name, blank, tc.wantBlank)
+		}
+		for i, got := range heights {
+			if got != heights[0] {
+				t.Fatalf("%s：第 %d 张卡高 %d，首卡高 %d，四张不等高：%v", tc.name, i, got, heights[0], heights)
+			}
+		}
+		// 整排的高度必须正好等于一张卡：等高却被交叉轴对齐推到不同纵向位置的排布，
+		// 上面那圈比的是各自回报的高度、看不出来，这里比整排才看得见。
+		// 约束只给 Max 不给 Min——Flex 会把自己的回报夹进 Min，Exact 会让整排恒等于窗口高。
+		h.gtx.Reset()
+		h.gtx.Now = time.Now()
+		h.gtx.Constraints = gio.Constraints{Max: image.Pt(1180, 760)}
+		if band := h.v.layoutMetrics(h.gtx, h.th); band.Size.Y != heights[0] {
+			t.Fatalf("%s：指标带高 %d，单卡高 %d——这一排里还有别的东西在顶高度",
+				tc.name, band.Size.Y, heights[0])
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 卡片动作：按资产身份缓存，按类型分派
 // ---------------------------------------------------------------------------

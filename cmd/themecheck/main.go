@@ -560,6 +560,93 @@ func leftmostAt(img *image.RGBA, y, fromX int, wantHex string) int {
 	return -1
 }
 
+// matchesHex 按 ±2 容差比对某个像素与目标十六进制，判据与 check 一致。
+func matchesHex(img *image.RGBA, x, y int, wantHex string) bool {
+	var want struct{ R, G, B uint8 }
+	fmt.Sscanf(wantHex, "#%02X%02X%02X", &want.R, &want.G, &want.B)
+	c := img.RGBAAt(x, y)
+	return abs(int(c.R)-int(want.R)) <= 2 && abs(int(c.G)-int(want.G)) <= 2 && abs(int(c.B)-int(want.B)) <= 2
+}
+
+// firstRowBelow 从 (x,y0) 往下找第一行匹配 wantHex 的纵坐标，找不到返回 -1。
+func firstRowBelow(img *image.RGBA, x, y0 int, wantHex string) int {
+	for y := y0; y < img.Bounds().Dy(); y++ {
+		if matchesHex(img, x, y, wantHex) {
+			return y
+		}
+	}
+	return -1
+}
+
+// lastRowAbove 从 (x,y0) 往上找第一行匹配 wantHex 的纵坐标，找不到返回 -1。
+func lastRowAbove(img *image.RGBA, x, y0 int, wantHex string) int {
+	for y := y0; y >= 0; y-- {
+		if matchesHex(img, x, y, wantHex) {
+			return y
+		}
+	}
+	return -1
+}
+
+// runsNotAt 在第 y 行扫出「不是这个颜色」的连续区段，丢掉窄于 minW 的碎段。
+// 用来把一排卡片按列切开：卡与卡之间是工作区底色，卡内部无论压着字还是图标都不是它。
+func runsNotAt(img *image.RGBA, y int, notHex string, minW int) [][2]int {
+	var runs [][2]int
+	start := -1
+	for x := 0; x <= img.Bounds().Dx(); x++ {
+		gap := x == img.Bounds().Dx() || matchesHex(img, x, y, notHex)
+		if !gap {
+			if start < 0 {
+				start = x
+			}
+			continue
+		}
+		if start >= 0 && x-start >= minW {
+			runs = append(runs, [2]int{start, x - 1})
+		}
+		start = -1
+	}
+	return runs
+}
+
+// checkMetricRowEdges 量「纳管态势」那一排四张卡的上下沿是不是各自成一条直线。
+// 四张卡排在一条横向 Flex 里，各量各的多高占多高：「未采集」那一档只有 11sp，
+// 比大数字的 20sp 矮一截，于是两头的卡比中间两张短了 13 像素——布局回报里看不出来，
+// 用户看到的是「4 个卡片高度不一致」（2026-09-23 实机报的正是这一条）。
+// 锚点沿用逐点采样已经标定过的首卡内部一点 (250,160)：那一行横切过去，面板底色
+// （这一排坐在 SurfaceContainerLow 那层里，卡与卡之间、卡的上下都是它）把四张卡切成
+// 四段；再沿每段列心上下找最近的一行面板底色，就是这张卡的边。
+func checkMetricRowEdges(img *image.RGBA, name, gapHex string) {
+	const (
+		anchorY  = 160
+		minCardW = 120 // 一张卡约 265 宽；碎段一律不当卡
+	)
+	runs := runsNotAt(img, anchorY, gapHex, minCardW)
+	if len(runs) != 4 {
+		failures++
+		fmt.Printf("[FAIL] %-10s 在 y=%d 只认出 %d 张卡，期望 4 张：%v\n", name, anchorY, len(runs), runs)
+		return
+	}
+	tops, bottoms := make([]int, 0, 4), make([]int, 0, 4)
+	for _, r := range runs {
+		cx := (r[0] + r[1]) / 2
+		tops = append(tops, lastRowAbove(img, cx, anchorY, gapHex))
+		bottoms = append(bottoms, firstRowBelow(img, cx, anchorY, gapHex))
+	}
+	ok := true
+	for i := range tops {
+		if tops[i] != tops[0] || bottoms[i] != bottoms[0] {
+			ok = false
+		}
+	}
+	status := "PASS"
+	if !ok {
+		status = "FAIL"
+		failures++
+	}
+	fmt.Printf("[%s] %-10s 上沿=%v 下沿=%v want 各成一条直线\n", status, name, tops, bottoms)
+}
+
 // rightmostBright 在 [0, x1) 内从右往左找第一个笔画色像素（平均通道 >0x70），
 // 用于定位一行里最靠右的图标/文字；面板底与色带底的平均通道 <0x20，不会误判。
 func rightmostBright(img *image.RGBA, y, x1 int) int {
@@ -636,6 +723,17 @@ func main() {
 		checkTierDiffers(shot.img, shot.mode+":low-work", 295, 18, 1172, 266)
 		checkTierDiffers(shot.img, shot.mode+":work-card", 1172, 266, 250, 160)
 		checkTierDiffers(shot.img, shot.mode+":low-card", 295, 18, 250, 160)
+	}
+
+	// ---- 纳管态势四张卡的上下沿 ----
+	// 这一屏的 Shell 里没有任何跟踪在跑，于是四张卡正好是「两格未采集 + 两格有数字」——
+	// 四种全有数字时这条断言是空的，这一屏恰好不是。
+	for _, shot := range []struct {
+		mode string
+		img  *image.RGBA
+		pane color.NRGBA
+	}{{"dark", dark, dp.SurfaceContainerLow}, {"light", light, lp.SurfaceContainerLow}} {
+		checkMetricRowEdges(shot.img, shot.mode+":kpi-edge", hx(shot.pane))
 	}
 
 	// ---- 行内热力条 / 选中行样式 ----
