@@ -112,9 +112,9 @@ func TestSampleRuntimeMemoryWritesLine(t *testing.T) {
 	}
 }
 
-// TestSnapshotMemoryAttribution 保证内存取证串能归因到三个大 holder。采样挂在
-// 2 秒定时器上，任何 panic 都会带走整个应用，所以这里同时是「空引擎、空结果集、
-// 未启动会话」三种空状态不许炸的闸门。
+// TestSnapshotMemoryAttribution 保证内存取证串能归因到几个大 holder，并且只归因给
+// 真正实现了 MemoryView 的那几个。采样挂在 2 秒定时器上，任何 panic 都会带走整个
+// 应用，所以这里同时是「空引擎、空结果集、未启动会话」三种空状态不许炸的闸门。
 func TestSnapshotMemoryAttribution(t *testing.T) {
 	s := NewShell()
 	if text, _ := s.runtimeReport.Load().(string); text != "" {
@@ -126,14 +126,17 @@ func TestSnapshotMemoryAttribution(t *testing.T) {
 		t.Fatal("采样后没有归属内容")
 	}
 	for _, want := range []string{
-		"活动=", "[SQL查询]", "[SQL跟踪]", "[Ora跟踪]",
-		"结果行", "网格文本", "去重键", "环形", "事件文本", "补全文本",
+		"活动=", "[工作台]", "[SQL查询]", "[SQL跟踪]", "[Ora跟踪]",
+		"结果行", "网格文本", "去重键", "环形", "事件文本", "补全文本", "快照资产",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("取证串缺 %q：%s", want, text)
 		}
 	}
-	if strings.Contains(text, "[工作台]") || strings.Contains(text, "[设置配置]") {
+	// 工作台自己也在这份账上：它每 2 秒重折一次快照，资产上百个时不便宜，
+	// 隐身在这条日志里就没法解释「停在工作台十分钟内存还在涨」。
+	// 没实现 MemoryView 的模块仍然一律不许出现——[设置配置] 是这一条的负对照。
+	if strings.Contains(text, "[设置配置]") {
 		t.Fatalf("没实现 MemoryView 的模块也被写进了取证串：%s", text)
 	}
 }

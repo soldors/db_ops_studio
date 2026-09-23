@@ -190,8 +190,17 @@ func NewShell() *Shell {
 	}
 	homeView.OnGoSSH = func() { s.Active = ModuleSSH }
 	homeView.OnGoSettings = func() { s.Active = ModuleSettings }
-	homeView.OnGoTrace = func() { s.Active = ModuleMSSQL }
-	homeView.OnGoOracleTrace = func() { s.Active = ModuleOracle }
+	// 带名字时先把目标模块的实例下拉拨过去再切页：用户在资产卡上点「跟踪」，
+	// 指的就是这一台。只改选择，不启动跟踪。空名字（看板级图标按钮、发射台）
+	// 则纯切页，UseProfile 收到空串直接返回假，不动用户已有的选择。
+	homeView.OnGoTrace = func(profileName string) {
+		s.mssqlView.UseProfile(profileName)
+		s.Active = ModuleMSSQL
+	}
+	homeView.OnGoOracleTrace = func(profileName string) {
+		s.oracleView.UseProfile(profileName)
+		s.Active = ModuleOracle
+	}
 	homeView.OnGoFormat = func() { s.Active = ModuleFormat }
 	homeView.OnToggleFavorite = s.toggleAssetFavorite
 	homeView.OnReload = func() { s.syncWorkbench(time.Now(), true) }

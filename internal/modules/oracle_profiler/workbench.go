@@ -1,9 +1,33 @@
 package oracle_profiler
 
-import "sort"
+import (
+	"sort"
+
+	"db_ops_studio/internal/config"
+)
 
 // 工作台（home 模块）只读这几个访问器，捕获引擎、代理与嗅探器的内部状态仍归
 // 本模块自己管。这些方法都在 UI 线程上调用，和 Layout 读的是同一批字段。
+
+// UseProfile 把实例下拉拨到指定资产，供工作台「卡上点跟踪」时带上上下文。
+// 只改选择：不启动、不停止、不碰引擎——替用户按下开始才是越权。
+// 名字不在列表里时什么都不动并返回 false，避免把用户原本选中的那台顶掉。
+func (v *View) UseProfile(name string) bool {
+	if name == "" {
+		return false
+	}
+	names := config.ProfileNames(config.ProfilesByType(config.ProfileOracle))
+	for i, n := range names {
+		if n != name {
+			continue
+		}
+		// Options 一并写：下拉框的 Current() 读的是它，而本帧的 syncProfiles 还没跑。
+		v.Instance.Options = names
+		v.Instance.Selected = i
+		return true
+	}
+	return false
+}
 
 // Running 报告三路捕获里是否有任何一路还活着：轮询、TNS 代理、网络嗅探。
 // 模式切换会把 v.seq 归零，所以「在跑」与「本次会话捕到多少」是两件事。

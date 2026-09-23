@@ -123,6 +123,19 @@ func MergeFeed(events []FeedEvent, limit int) []FeedEvent {
 	return out
 }
 
+// feedWindow 算「本次会话」这条流一屏画几条、以及「另有 N 条更早的事件」里的 N。
+// 之所以把这道算术从布局里摘出来：它是这条内存流唯一的截断口径，界面上那一行
+// 「另有 N 条」对不对只取决于它，真机只需判观感。rows<=0 表示不设一屏上限。
+func feedWindow(total, rows int) (shown, hidden int) {
+	if total <= 0 {
+		return 0, 0
+	}
+	if rows <= 0 || total <= rows {
+		return total, 0
+	}
+	return rows, total - rows
+}
+
 // EngineBadge 是资产卡上那枚引擎徽章的文本。放在展示层而不是 config，是因为
 // 「ORACLE」这种写法只服务于界面，config 里的枚举值一旦被别处当 key 用就改不动了。
 func EngineBadge(t config.ProfileType) string {

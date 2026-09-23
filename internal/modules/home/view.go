@@ -5,7 +5,6 @@ package home
 import (
 	"fmt"
 	"image/color"
-	"time"
 
 	gio "gioui.org/layout"
 	"gioui.org/unit"
@@ -31,9 +30,12 @@ type View struct {
 	OnOpenQueryProfile func(string)
 	OnGoSSH            func()
 	OnGoSettings       func()
-	OnGoTrace          func()
-	OnGoOracleTrace    func()
-	OnGoFormat         func()
+	// OnGoTrace / OnGoOracleTrace 的参数是要拨到哪个资产上（空串＝只切模块、不动选择）。
+	// 只有资产卡上那两个「跟踪」给得出这个名字；看板级的两枚图标按钮跨两个来源，
+	// 没有「这一条链属于哪台」可带，因此一律传空。
+	OnGoTrace       func(string)
+	OnGoOracleTrace func(string)
+	OnGoFormat      func()
 	// OnToggleFavorite 传资产 ID；收藏是「工作台置顶展示」的既有语义
 	// （config.AppSettings.Favorites），不是这一屏新造的概念。
 	OnToggleFavorite func(string)
@@ -49,13 +51,13 @@ type View struct {
 	launches   [4]*widget.Clickable
 	assets     map[string]*assetActions
 	snapshot   Snapshot
-	reloadNote string
 	invalidate func()
 }
 
 // assetActions 是一张卡上的收藏星与动作。按资产 ID 缓存而不是每帧新建：Clickable
 // 的手势状态按地址配对，帧帧换地址就点不动（见 3.12 的 themeCard 教训）。
-// 所以 OnClick 也在建好时一次写定，不在布局里逐帧改。
+// 缓存的只是控件身份，动作**目标**在点击时按当前快照现查——资产改名后，
+// 闭包里烘焙下来的旧名字会把「查询」送到一个已经不存在的资产上。
 type assetActions struct {
 	star     *widget.Clickable
 	query    *components.Button
@@ -79,13 +81,13 @@ func NewView() *View {
 	v.goMSSQL = components.NewIconButton(icons.IconNavTrace, "转至 SQL 跟踪")
 	v.goMSSQL.OnClick = func() {
 		if v.OnGoTrace != nil {
-			v.OnGoTrace()
+			v.OnGoTrace("")
 		}
 	}
 	v.goOracle = components.NewIconButton(icons.IconNavOracle, "进入 TNS 跟踪")
 	v.goOracle.OnClick = func() {
 		if v.OnGoOracleTrace != nil {
-			v.OnGoOracleTrace()
+			v.OnGoOracleTrace("")
 		}
 	}
 	for i := range v.launches {
@@ -112,6 +114,28 @@ func (v *View) StatusText() string {
 		len(s.Assets), monitored, idle, s.Sessions)
 }
 
+// MemoryReport 供 Shell 的运行期内存取证采样调用，只在 UI 线程跑，且只读自己的字段。
+// 工作台每 2 秒重折一份快照（资产上百个时含整份 Profile 列表重扫），这件事在日志里
+// 原本是隐身的：归属只收实现了 MemoryView 的模块，而 home 恰好没实现。
+// 文本量按字节近似，切片的头（每格 24 字节那类）不在这里报——那是 3.17 的活儿。
+func (v *View) MemoryReport() string {
+	s := v.snapshot
+	var text int
+	for _, c := range s.Assets {
+		text += len(c.Name) + len(c.Address) + len(c.Engine) + len(c.Status) + len(c.ID)
+	}
+	for _, c := range s.Chains {
+		text += len(c.Instance) + len(c.Root) + len(c.WaitText)
+		for _, victim := range c.Victims {
+			text += len(victim)
+		}
+	}
+	for _, e := range s.Feed {
+		text += len(e.Text) + len(e.Detail) + len(e.Badge)
+	}
+	return fmt.Sprintf("快照资产%d 链%d 事件%d 文本%db", len(s.Assets), len(s.Chains), len(s.Feed), text)
+}
+
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
 		return v.body.Layout(gtx, 1, func(gtx gio.Context, _ int) gio.Dimensions {
@@ -131,10 +155,9 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	})
 }
 
-// reload 记一次刷新动作并留一句可核对的结果。
+// reload 让 Shell 重折一份快照。它的反馈就是态势栏那句「快照 HH:MM:SS」往前走，
+// 所以这里不再另留一句话——顶掉常驻摘要的代价是资产数与收藏数看不见。
 func (v *View) reload() {
-	at := time.Now()
-	v.reloadNote = "快照已刷新 " + at.Format("15:04:05")
 	if v.OnReload != nil {
 		v.OnReload()
 	}
@@ -163,12 +186,6 @@ func (v *View) layoutPosture(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 func (v *View) layoutPills(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	s := v.snapshot
 	monitored, idle := healthCounts(s.Assets)
-	favorites := 0
-	for _, a := range s.Assets {
-		if a.Favorite {
-			favorites++
-		}
-	}
 	pills := []components.Badge{
 		{Text: fmt.Sprintf("%d 监控中", monitored), Kind: components.BadgeSuccess},
 		{Text: fmt.Sprintf("%d 未监控", idle), Kind: components.BadgeNone},
@@ -193,15 +210,29 @@ func (v *View) layoutPills(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		// 不留这道缝，最后一枚徽章会和右侧摘要粘成一句「0 终端会话资产 3 个」。
 		gio.Rigid(gio.Spacer{Width: theme.Pad12}.Layout),
 		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
-			note := v.reloadNote
-			if note == "" {
-				note = fmt.Sprintf("资产 %d 个 · 收藏 %d 个", len(s.Assets), favorites)
-			}
-			return v.label(gtx, th, note, theme.FontCaption, theme.ColorOutline)
+			return v.label(gtx, th, postureNote(s), theme.FontCaption, theme.ColorOutline)
 		}),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.refresh.Layout(gtx, th) }),
 	)
 	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx, children...)
+}
+
+// postureNote 是态势栏右端那句常驻摘要。快照时刻必须常态显示：限流是两秒一次，
+// 站在这屏前看到的本来就不是「此刻」，把时刻藏起来才会让人以为它在实时跳。
+// 「刷新」按钮的反馈也因此不需要单独一句话——点下去这串时刻就会往前走。
+func postureNote(s Snapshot) string {
+	favorites := 0
+	for _, a := range s.Assets {
+		if a.Favorite {
+			favorites++
+		}
+	}
+	// 零值时刻不能印成「快照 00:00:00」：那既不像没折过快照，又像折过一次午夜的老快照。
+	taken := "时刻未知"
+	if !s.TakenAt.IsZero() {
+		taken = s.TakenAt.Format("15:04:05")
+	}
+	return fmt.Sprintf("资产 %d 个 · 收藏 %d 个 · 快照 %s", len(s.Assets), favorites, taken)
 }
 
 // metricSpec 是一张指标卡的内容。Value 为空即「未采集」——本期没有任何
@@ -381,10 +412,16 @@ func (v *View) chainRow(gtx gio.Context, th *theme.Theme, chain Chain) gio.Dimen
 										return components.Badge{Text: source, Kind: kind}.Layout(gtx, th)
 									}),
 									gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
-									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+									// 实例名走 Flexed：Oracle 那条拼的是「SID · 程序名 · 机器名」，
+									// 程序名一长就上百像素。让步的必须是它（自带省略号），红色
+									// 等待时长只能待在 Rigid 里独占自然宽度——它排在名字后面时
+									// 拿到的 Max.X 已被前面吃光，Gio 把字形整串丢掉却照样回报自然
+									// 宽度，于是这一行什么都不画，界面看起来就是「这条链没有等待
+									// 时长」。themecheck 的 chain-wait 用红像素的最右列盯这件事。
+									gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 										return v.label(gtx, th, chain.Instance, theme.FontSmall, theme.ColorOnSurface)
 									}),
-									gio.Flexed(1, gio.Spacer{}.Layout),
+									gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
 									gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 										return v.label(gtx, th, chain.WaitText, theme.FontSmall, theme.ColorError)
 									}),
@@ -487,7 +524,10 @@ func (v *View) assetGrid(gtx gio.Context, th *theme.Theme, cards []AssetCard) gi
 					card := row[i]
 					cells = append(cells, gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.assetCard(gtx, th, card) }))
 				} else {
-					cells = append(cells, gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return gio.Dimensions{} }))
+					// 补位格也要回报整份宽度：这一处它排在行尾，回报 0 暂时不出事，
+					// 但「Flexed 里 return 空 Dimensions」正是上面那颗按钮跑偏的写法，
+					// 别在同一份代码里留两种弹簧。
+					cells = append(cells, gio.Flexed(1, gio.Spacer{}.Layout))
 				}
 				if i < assetCols-1 {
 					cells = append(cells, gio.Rigid(gio.Spacer{Width: theme.Pad12}.Layout))
@@ -525,15 +565,26 @@ func (v *View) assetCard(gtx gio.Context, th *theme.Theme, card AssetCard) gio.D
 	})
 }
 
+// starTier 是收藏星的墨色与底色三档（普通 / 悬停 / 已收藏）。抽成纯函数是为了让
+// 闸门能直接断「悬停档非空、且与卡底和收藏档都不同」——只断「底色非空」的话，
+// 顺手取一个容器色也能过，而用户要的「划过就有背景」恰恰是那一档得看得见。
+// 悬停档与 DataGrid 行、启动格、页签浮层同用 ColorHoverControl，全页一个手势语言。
+func starTier(hovered, favorite bool) (bg, ink color.NRGBA) {
+	ink = theme.ColorOutline
+	if favorite {
+		ink = theme.ColorPrimary
+	}
+	if hovered {
+		bg = theme.ColorHoverControl
+	}
+	return bg, ink
+}
+
 func (v *View) assetHead(gtx gio.Context, th *theme.Theme, card AssetCard, actions *assetActions) gio.Dimensions {
 	if actions.star.Clicked(gtx) {
 		if v.OnToggleFavorite != nil {
 			v.OnToggleFavorite(card.ID)
 		}
-	}
-	starCol := theme.ColorOutline
-	if card.Favorite {
-		starCol = theme.ColorPrimary
 	}
 	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -541,11 +592,10 @@ func (v *View) assetHead(gtx gio.Context, th *theme.Theme, card AssetCard, actio
 				// 内衬撑出 22dp 见方：14dp 的星贴在名字左边，指头落在两像素缝里
 				// 就不算点它，收藏成了整页最难点中的动作。悬停底色同时补上
 				// 「这颗星是可以点的」这条反馈。
-				bg := color.NRGBA{}
-				if actions.star.Hovered() {
-					bg = theme.ColorHoverControl
-				}
-				return components.RoundedBordered(gtx, bg, color.NRGBA{}, gtx.Dp(theme.RadiusSm),
+				// Hovered() 必须在绘制闭包里读：Clickable.layout 先排空本帧事件再调闭包，
+				// 在闭包外读到的是上一帧的真值，底色就会慢一帧。
+				starBG, starCol := starTier(actions.star.Hovered(), card.Favorite)
+				return components.RoundedBordered(gtx, starBG, color.NRGBA{}, gtx.Dp(theme.RadiusSm),
 					func(gtx gio.Context) gio.Dimensions {
 						return gio.Inset{Left: unit.Dp(4), Right: unit.Dp(4), Top: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx,
 							func(gtx gio.Context) gio.Dimensions {
@@ -628,13 +678,14 @@ func assetFootNote(card AssetCard) string {
 	return "未监控"
 }
 
-// assetWidgets 按资产 ID 建一次卡片动作。OnClick 在建好时就写定：卡片身份在缓存
-// 生命周期内不变，逐帧重新赋值会让按钮看起来「点了没反应」。
+// assetWidgets 按资产 ID 建一次卡片动作。建好时就写定 OnClick，但**目标**留到点击
+// 那一刻才按当前快照现查：缓存的是控件身份，不是资产身份。改名或换类型后 ID 不变，
+// 把 Name/Type 烘焙进闭包就等于让「查询」一直送到那个已经不存在的名字上。
 func (v *View) assetWidgets(card AssetCard) *assetActions {
 	if a, ok := v.assets[card.ID]; ok {
 		return a
 	}
-	name := card.Name
+	id := card.ID
 	a := &assetActions{
 		star:     &widget.Clickable{},
 		query:    components.NewButton("查询", "", components.ButtonText),
@@ -642,19 +693,25 @@ func (v *View) assetWidgets(card AssetCard) *assetActions {
 		terminal: components.NewButton("终端", "", components.ButtonText),
 	}
 	a.query.OnClick = func() {
-		if v.OnOpenQueryProfile != nil {
-			v.OnOpenQueryProfile(name)
+		current, ok := v.assetByID(id)
+		if !ok || v.OnOpenQueryProfile == nil {
+			return
 		}
+		v.OnOpenQueryProfile(current.Name)
 	}
 	a.trace.OnClick = func() {
-		if card.Type == config.ProfileOracle {
+		current, ok := v.assetByID(id)
+		if !ok {
+			return
+		}
+		if current.Type == config.ProfileOracle {
 			if v.OnGoOracleTrace != nil {
-				v.OnGoOracleTrace()
+				v.OnGoOracleTrace(current.Name)
 			}
 			return
 		}
 		if v.OnGoTrace != nil {
-			v.OnGoTrace()
+			v.OnGoTrace(current.Name)
 		}
 	}
 	a.terminal.OnClick = func() {
@@ -665,8 +722,19 @@ func (v *View) assetWidgets(card AssetCard) *assetActions {
 	if v.assets == nil {
 		v.assets = map[string]*assetActions{}
 	}
-	v.assets[card.ID] = a
+	v.assets[id] = a
 	return a
+}
+
+// assetByID 从当前快照里按 ID 取一张卡。点击回调只认 ID：快照每两秒重折一次，
+// 名字、类型、监控态都可能已经变了。
+func (v *View) assetByID(id string) (AssetCard, bool) {
+	for _, card := range v.snapshot.Assets {
+		if card.ID == id {
+			return card, true
+		}
+	}
+	return AssetCard{}, false
 }
 
 // ---------------------------------------------------------------------------
@@ -691,7 +759,13 @@ type launchSpec struct {
 func (v *View) layoutLaunchpad(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	launches := []launchSpec{
 		{icon: icons.IconPlus, title: "新建 SQL 查询", sub: "打开空白查询编辑器", run: v.OnNewQuery},
-		{icon: icons.IconNavOracle, title: "打开 TNS 跟踪", sub: "Oracle 会话与等待事件", run: v.OnGoOracleTrace},
+		// 发射台这一格和看板级的图标按钮都不带资产名：用户点的是「去打跟踪」，
+		// 不是「去看这一台」，替他改下拉里的选择属于越权。
+		{icon: icons.IconNavOracle, title: "打开 TNS 跟踪", sub: "Oracle 会话与等待事件", run: func() {
+			if v.OnGoOracleTrace != nil {
+				v.OnGoOracleTrace("")
+			}
+		}},
 		{icon: icons.IconNavSsh, title: "SSH 终端", sub: "多标签会话与 SFTP", run: v.OnGoSSH},
 		{icon: icons.IconSparkles, title: "文本 / JSON 格式化", sub: "整理 SQL、JSON 或 XML", run: v.OnGoFormat},
 	}
@@ -797,19 +871,16 @@ func (v *View) layoutFeed(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 							theme.FontSmall, theme.ColorOutline)
 					}))
 				}
-				shown := len(feed)
-				if shown > feedRows {
-					shown = feedRows
-				}
+				shown, hidden := feedWindow(len(feed), feedRows)
 				for i := 0; i < shown; i++ {
 					i := i
 					children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 						return v.feedRow(gtx, th, feed[i])
 					}))
 				}
-				if len(feed) > shown {
+				if hidden > 0 {
 					children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-						return v.label(gtx, th, fmt.Sprintf("另有 %d 条更早的事件", len(feed)-shown),
+						return v.label(gtx, th, fmt.Sprintf("另有 %d 条更早的事件", hidden),
 							theme.FontCaption, theme.ColorOutline)
 					}))
 				}

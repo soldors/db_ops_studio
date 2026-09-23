@@ -348,8 +348,10 @@ func orDefault(value, fallback string) string {
 	return fallback
 }
 
-// clipRunes 按 rune 截断并补省略号。Gio v0.6 的标签只会把超出部分裁掉、不会自己
-// 加「…」，整条 SQL 或者长 URL 混在六行事件里时会把后面几列挤出屏。
+// clipRunes 按 rune 截断并补省略号。不是为了「让 Gio 会截」——vendored
+// widget/label.go 的 MaxLines=1 本来就带默认 Truncator「…」——而是为了**决定留哪一头**：
+// 整条 SQL 或者长 URL 混在六行事件里时，Gio 的省略号留尾、把方法名和主机一起抹掉，
+// 而这六行要读的正是开头那一截。
 func clipRunes(text string, max int) string {
 	runes := []rune(text)
 	if max <= 0 || len(runes) <= max {

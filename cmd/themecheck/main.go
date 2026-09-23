@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gioui.org/app"
 	"gioui.org/f32"
@@ -24,6 +25,7 @@ import (
 	"gioui.org/unit"
 
 	"db_ops_studio/internal/config"
+	"db_ops_studio/internal/modules/home"
 	"db_ops_studio/internal/ui/components"
 	applayout "db_ops_studio/internal/ui/layout"
 	"db_ops_studio/internal/ui/theme"
@@ -189,6 +191,19 @@ func checkDistinct(a, b *image.RGBA, name string, x, ya, yb int) {
 	fmt.Printf("[%s] %-10s (%4d,%3d|%3d) a=%s b=%s want 不同\n", status, name, x, ya, yb, ca, cb)
 }
 
+// checkTierDiffers 断言同一张截图里两个坐标画的不是同一个颜色。逐点 check 钉的是
+// 「这一处是它那一档的 token」，两档 token 万一收敛成同一个值，三处照样全过——
+// 而用户说的「层次感」恰恰是靠不相等成立的，所以这里比的是画出来的像素本身。
+func checkTierDiffers(img *image.RGBA, name string, ax, ay, bx, by int) {
+	ca, cb := hexAt(img, ax, ay), hexAt(img, bx, by)
+	status := "PASS"
+	if ca == cb {
+		status = "FAIL"
+		failures++
+	}
+	fmt.Printf("[%s] %-10s (%4d,%3d)=%s vs (%4d,%3d)=%s want 不同\n", status, name, ax, ay, ca, bx, by, cb)
+}
+
 // renderGrid 用原型样例数据单独渲染一张跟踪表，验证行内热力条、
 // 选中行 3px 品牌条与等宽数值列的真实渲染结果。
 func renderGrid(w *headless.Window, th *theme.Theme) *image.RGBA {
@@ -263,6 +278,74 @@ func renderAutoGrid(w *headless.Window, th *theme.Theme) *image.RGBA {
 		os.Exit(1)
 	}
 	return img
+}
+
+// benchChainColW 是 bench-chain 那一屏给工作台留的列宽。刻意比整窗窄得多：
+// 这一屏只回答一个问题——实例名长到放不下时，让步的是不是它。
+const benchChainColW = 620
+
+// benchChainTextY0/Y1 是探测窗的纵界，圈住链条第一行的文字带。定标过程见调用处。
+const (
+	benchChainTextY0 = 196
+	benchChainTextY1 = 244
+)
+
+// renderBenchChains 单独渲染工作台，并把链的实例名与根会话拉到很长。
+// 红色等待时长一旦被挤进 Max.X=0 就一个字都不画（Gio 把标签夹进约束后仍然回报
+// 自然宽度，位置于是落到卡片裁剪区之外），界面看起来就像「这条链没有等待时长」——
+// 而整窗截图里名字没那么长，永远看不见这件事。
+func renderBenchChains(w *headless.Window, th *theme.Theme) *image.RGBA {
+	theme.SetMode(theme.ModeDark)
+	theme.SetAccent(config.AccentBlue)
+	view := home.NewView()
+	view.SetSnapshot(home.Snapshot{
+		TakenAt:       time.Now(),
+		MSSQLRunning:  true,
+		OracleRunning: true,
+		Chains: []home.Chain{{
+			Source:   home.ChainOracle,
+			Instance: "PROD-CLUSTER-01 · " + strings.Repeat("账务核心实例", 12),
+			Root:     "SID 54 · " + strings.Repeat("OrderSyncService", 10),
+			Wait:     90,
+			WaitText: "最长挂起 90 s",
+			Victims:  []string{"SID 8 等待 enq: TX · 90 s"},
+		}},
+	})
+	var ops op.Ops
+	e := app.FrameEvent{Size: image.Pt(screenW, screenH), Metric: unit.Metric{}}
+	gtx := app.NewContext(&ops, e)
+	components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: unit.Dp(10), Right: unit.Dp(screenW - benchChainColW)}.Layout(gtx,
+			func(gtx gio.Context) gio.Dimensions { return view.Layout(gtx, th) })
+	})
+	if err := w.Frame(&ops); err != nil {
+		fmt.Println("FATAL: headless Frame(bench-chain):", err)
+		os.Exit(1)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, screenW, screenH))
+	if err := w.Screenshot(img); err != nil {
+		fmt.Println("FATAL: headless Screenshot(bench-chain):", err)
+		os.Exit(1)
+	}
+	return img
+}
+
+// rightmostErrorInk 报告 [0,x1)×[y0,y1) 里最靠右的红色主导笔画落在哪一列，
+// 找不到返回 -1。判据与 hasPrimaryInk 同理：小字号抗锯齿后达不到 ColorError 的
+// ±2 容差，只能按色相主导。x1 由调用方卡在卡片右边框之内——那一道边框是主色
+// 0x66 蒙色，逐行都能过 +40 这道闸，不设上界就永远返回边框自己的列号。
+func rightmostErrorInk(img *image.RGBA, x1, y0, y1 int) int {
+	best := -1
+	for y := y0; y < y1; y++ {
+		for x := x1 - 1; x > best; x-- {
+			c := img.RGBAAt(x, y)
+			if int(c.R) > int(c.G)+40 && int(c.R) > int(c.B)+40 {
+				best = x
+				break
+			}
+		}
+	}
+	return best
 }
 
 // hasPrimaryInk 报告矩形 [x0,x1)×[y0,y1) 内是否存在主色笔画。
@@ -542,6 +625,19 @@ func main() {
 	check(light, "card", 250, 160, hx(lp.SurfaceContainer))
 	save(outDir, "themecheck-light.png", light)
 
+	// ---- 分层的可见性：导航条 / 工作区 / 卡片，三层两两不能同色 ----
+	// 上面那 18 条逐点比对钉住的是「每一处画的是它那一档的 token」。可两档 token 一旦
+	// 收敛成同一个值，三处照样全过，而「分层」这件事从头到尾就是靠不相等成立的。
+	// 坐标沿用上面已经定过标的三处，亮暗各 3 对。
+	for _, shot := range []struct {
+		mode string
+		img  *image.RGBA
+	}{{"dark", dark}, {"light", light}} {
+		checkTierDiffers(shot.img, shot.mode+":low-work", 295, 18, 1172, 266)
+		checkTierDiffers(shot.img, shot.mode+":work-card", 1172, 266, 250, 160)
+		checkTierDiffers(shot.img, shot.mode+":low-card", 295, 18, 250, 160)
+	}
+
 	// ---- 行内热力条 / 选中行样式 ----
 	grid := renderGrid(w, th)
 	gp := theme.DarkPalette()
@@ -709,6 +805,23 @@ func main() {
 		}
 		save(outDir, "module-"+m.name+".png", img)
 	}
+
+	// ---- 工作台阻塞链：长实例名不许把红色等待时长顶出卡片 ----
+	// 探测窗按实测定：卡片体内过得了色相判据的只有两处——左侧的 Oracle 徽标
+	// （右缘 x=89）与「最长挂起 90 s」（x∈[515,581]，y∈[211,222]）。x 上界取 600
+	// 把 x=603 的右边框关在外面（那道框是主色 0x66 蒙色，逐行都红），y∈[196,244)
+	// 把 y=164/y=279 两道横边框关在外面。
+	// 于是「最靠右的红像素」就是这一行的健康度：修复态 581，实例名退回 Rigid 的
+	// 回归态整串红字一个像素都不画，探测值退回徽标的 89。阈值 560 两侧都有余量。
+	chainShot := renderBenchChains(w, th)
+	save(outDir, "bench-chain.png", chainShot)
+	chainInk := rightmostErrorInk(chainShot, benchChainColW-20, benchChainTextY0, benchChainTextY1)
+	chainStatus := "PASS"
+	if chainInk < benchChainColW-60 {
+		chainStatus = "FAIL"
+		failures++
+	}
+	fmt.Printf("[%s] %-10s 红字右缘=%4d want∈[%d,%d)\n", chainStatus, "chain-wait", chainInk, benchChainColW-60, benchChainColW-20)
 
 	if failures > 0 {
 		fmt.Printf("FAILED: %d 项像素采样不符\n", failures)

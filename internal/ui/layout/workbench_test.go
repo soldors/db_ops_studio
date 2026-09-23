@@ -73,6 +73,36 @@ func TestAssetCardsCarryFavoriteAndMonitoredSource(t *testing.T) {
 	}
 }
 
+// TestOrphanFavoriteProducesNoCard 守的是「收藏 ID 先于资产存在」这一格：删掉一个
+// profile 不会去清理 AppSettings.Favorites，于是收藏表里会留下孤儿。卡列表以 profile
+// 为准，孤儿连一张卡都换不出来，也就不会被「收藏 N 个」报出去——反过来，如果哪天
+// 有人为了让星号亮而按收藏表造卡，界面上就会多出一张点开哪都无效的资产。
+func TestOrphanFavoriteProducesNoCard(t *testing.T) {
+	in := workbenchInputs{
+		Profiles: []config.ConnectionProfile{
+			{ID: "m1", Name: "核心账务库", Type: config.ProfileMSSQL},
+		},
+		Prefs: config.AppSettings{Favorites: []string{"gone", "m1"}},
+	}
+	cards := assetCards(in)
+	if len(cards) != 1 {
+		t.Fatalf("卡片数 = %d，孤儿收藏也造了卡：%+v", len(cards), cards)
+	}
+	if !cards[0].Favorite || cards[0].ID != "m1" {
+		t.Fatalf("在世的收藏没被标出来：%+v", cards[0])
+	}
+	// 「收藏 N 个」是按卡列表数出来的，所以这里数一遍就等于数了那句文案。
+	favorites := 0
+	for _, c := range buildWorkbenchSnapshot(in, time.Now()).Assets {
+		if c.Favorite {
+			favorites++
+		}
+	}
+	if favorites != 1 {
+		t.Fatalf("快照里有 %d 张收藏卡，孤儿也跟着亮了", favorites)
+	}
+}
+
 func TestOracleChainShowsRootAndVictims(t *testing.T) {
 	rows := []oracle_profiler.SessionRow{
 		{InstID: 1, SID: 5, Serial: 1, Username: "ORDER_APP", Program: "jdbc@APP-01"},

@@ -138,6 +138,54 @@ func TestCardFromProfileAddress(t *testing.T) {
 	}
 }
 
+// TestFeedWindowAccounting 盯的是事件流那句「另有 N 条」的算术。
+// 外层已经整页滚动，这一带刻意不做内滚，所以画不完的那部分只能报数——报少了就是
+// 把事件吞了，报多了就是虚报。shown+hidden 恒等于 total 是这一条的唯一不变量。
+func TestFeedWindowAccounting(t *testing.T) {
+	for _, tc := range []struct{ total, rows, shown, hidden int }{
+		{total: 0, rows: 6, shown: 0, hidden: 0},
+		{total: -3, rows: 6, shown: 0, hidden: 0},
+		{total: 6, rows: 6, shown: 6, hidden: 0},
+		{total: 7, rows: 6, shown: 6, hidden: 1},
+		{total: 50, rows: 6, shown: 6, hidden: 44},
+		{total: 3, rows: 0, shown: 3, hidden: 0}, // 屏高没配出来也要画，不能一条不剩
+		{total: 3, rows: -1, shown: 3, hidden: 0},
+	} {
+		shown, hidden := feedWindow(tc.total, tc.rows)
+		if shown != tc.shown || hidden != tc.hidden {
+			t.Fatalf("feedWindow(%d,%d) = %d/%d，期望 %d/%d",
+				tc.total, tc.rows, shown, hidden, tc.shown, tc.hidden)
+		}
+		if tc.total > 0 {
+			if shown+hidden != tc.total {
+				t.Fatalf("feedWindow(%d,%d) 画 %d 报 %d，对不上总数 %d", tc.total, tc.rows, shown, hidden, tc.total)
+			}
+			if shown > tc.total {
+				t.Fatalf("feedWindow(%d,%d) 画得比有的还多", tc.total, tc.rows)
+			}
+		}
+	}
+}
+
+// TestPostureNoteAlwaysCarriesSnapshotTime 回归的是「快照时刻只在点过刷新之后才有」：
+// 旧写法把时刻塞进一个只有 reload 才写的字符串字段，于是刚进工作台的那一屏没有时间。
+// 现在时刻与计数同源同一次求值，所以这里不需要任何「先点一下」的前置。
+func TestPostureNoteAlwaysCarriesSnapshotTime(t *testing.T) {
+	taken := time.Date(2026, 9, 23, 13, 41, 7, 0, time.UTC)
+	note := postureNote(Snapshot{
+		TakenAt: taken,
+		Assets:  []AssetCard{{ID: "a", Favorite: true}, {ID: "b", Favorite: true}, {ID: "c"}},
+	})
+	want := "资产 3 个 · 收藏 2 个 · 快照 13:41:07"
+	if note != want {
+		t.Fatalf("态势注 = %q，期望 %q", note, want)
+	}
+	// 零值时刻印成「00:00:00」会被读成「折过一次午夜的老快照」，那是假证据。
+	if empty := postureNote(Snapshot{}); empty != "资产 0 个 · 收藏 0 个 · 快照 时刻未知" {
+		t.Fatalf("空快照的态势注 = %q", empty)
+	}
+}
+
 func names(cards []AssetCard) []string {
 	out := make([]string, 0, len(cards))
 	for _, c := range cards {

@@ -3,6 +3,7 @@ package home
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"sort"
 	"strings"
 	"testing"
@@ -48,8 +49,8 @@ func newBenchHarness(t *testing.T, snap Snapshot, size image.Point) *benchHarnes
 	h.v.OnOpenQueryProfile = func(name string) { h.hit("query:" + name) }
 	h.v.OnGoSSH = func() { h.hit("ssh") }
 	h.v.OnGoSettings = func() { h.hit("settings") }
-	h.v.OnGoTrace = func() { h.hit("mssql_trace") }
-	h.v.OnGoOracleTrace = func() { h.hit("oracle_trace") }
+	h.v.OnGoTrace = func(name string) { h.hit("mssql_trace:" + name) }
+	h.v.OnGoOracleTrace = func(name string) { h.hit("oracle_trace:" + name) }
 	h.v.OnGoFormat = func() { h.hit("format") }
 	h.v.OnToggleFavorite = func(id string) { h.hit("favorite:" + id) }
 	h.v.OnReload = func() { h.hit("reload") }
@@ -83,19 +84,29 @@ func (h *benchHarness) hit(key string) {
 	h.hits[key] = append(h.hits[key], h.at)
 }
 
-// click 走两帧：路由器要到 r.Frame 才把队列里的事件派发进本帧注册的输入区，
-// Clicked 得在下一帧才读得到。只走一帧会把每一击都记到上一个坐标上。
+// click 把按下与抬起分派到两个帧周期里，各自前后都要走一次 Frame。
+//
+// 两件事都得靠帧来交代，缺一件就有假故障：
+//
+// 其一，路由器要到 r.Frame 才把队列里的事件派发进本帧注册的输入区，Clicked 得在
+// 下一帧才读得到；只走一帧会把每一击都记到上一个坐标上。
+//
+// 其二，按下与抬起**不能挤在同一次 Queue 里**。同帧排队时两者是对着同一份区域快照
+// 派发的，指头从上一个可点区挪过来时，抬起事件找不到落点，目标 Clickable 就停在
+// pressed=true 上出不来：下一次按下被 `if c.pressed { break }` 吞掉，用户看到的是
+// 「点第一下没反应，第二下才 toggle」。真机不会走到这条路上——app 的事件循环是一条
+// 事件一次 Queue，抬起总在下一个渲染周期到。窄窗口那条格距闸门就是这么被假故障绊住的：
+// 整片扫描时每个星带会撞上好几个采样点，毒害只废掉第一个，扫别的地方也就察觉不到。
 func (h *benchHarness) click(x, y int) {
 	h.at = image.Pt(x, y)
 	pt := f32.Pt(float32(x), float32(y))
 	// 事件时间必须是单调递增的时长，手势靠它判双击；每次试击推一格。
-	h.tick += 2 * time.Millisecond
-	h.r.Queue(
-		pointer.Event{Kind: pointer.Press, Time: h.tick, Position: pt,
-			Source: pointer.Mouse, Buttons: pointer.ButtonPrimary},
-		pointer.Event{Kind: pointer.Release, Time: h.tick + time.Millisecond, Position: pt,
-			Source: pointer.Mouse},
-	)
+	h.tick += 30 * time.Millisecond
+	h.r.Queue(pointer.Event{Kind: pointer.Press, Time: h.tick, Position: pt,
+		Source: pointer.Mouse, Buttons: pointer.ButtonPrimary})
+	h.frame()
+	h.r.Queue(pointer.Event{Kind: pointer.Release, Time: h.tick + 30*time.Millisecond, Position: pt,
+		Source: pointer.Mouse})
 	h.frame()
 	h.frame()
 }
@@ -277,40 +288,94 @@ func benchViewWith(snap Snapshot) *View {
 func TestAssetActionsAreCachedAndRoutedByType(t *testing.T) {
 	v := NewView()
 	var routed []string
-	v.OnGoTrace = func() { routed = append(routed, "mssql") }
-	v.OnGoOracleTrace = func() { routed = append(routed, "oracle") }
+	v.OnGoTrace = func(name string) { routed = append(routed, "mssql:"+name) }
+	v.OnGoOracleTrace = func(name string) { routed = append(routed, "oracle:"+name) }
 	v.OnGoSSH = func() { routed = append(routed, "ssh") }
 	v.OnOpenQueryProfile = func(name string) { routed = append(routed, "query:"+name) }
 
-	oracle := v.assetWidgets(AssetCard{ID: "o1", Name: "Oracle-账务", Type: config.ProfileOracle})
-	if again := v.assetWidgets(AssetCard{ID: "o1", Name: "同一张卡改了显示名", Type: config.ProfileOracle}); again != oracle {
+	oracle := AssetCard{ID: "o1", Name: "Oracle-账务", Type: config.ProfileOracle}
+	mssql := AssetCard{ID: "m1", Name: "核心账务库", Type: config.ProfileMSSQL}
+	ssh := AssetCard{ID: "s1", Name: "跳板机", Type: config.ProfileSSH}
+	v.SetSnapshot(Snapshot{Assets: []AssetCard{oracle, mssql, ssh}})
+
+	o := v.assetWidgets(oracle)
+	if again := v.assetWidgets(AssetCard{ID: "o1", Name: "同一张卡改了显示名", Type: config.ProfileOracle}); again != o {
 		t.Fatal("同一资产 ID 每帧拿到的是新控件：点击会点不动")
 	}
-	oracle.trace.OnClick()
-	oracle.terminal.OnClick()
-	// 名字在建好时绑定，之后不逐帧重赋：逐帧重新赋值正是 themeCard 点不动的成因。
-	oracle.query.OnClick()
+	o.trace.OnClick()
+	v.assetWidgets(ssh).terminal.OnClick()
+	o.query.OnClick()
+	m := v.assetWidgets(mssql)
+	m.trace.OnClick()
+	m.query.OnClick()
 
-	mssql := v.assetWidgets(AssetCard{ID: "m1", Name: "核心账务库", Type: config.ProfileMSSQL})
-	mssql.trace.OnClick()
-	mssql.query.OnClick()
-
-	want := []string{"oracle", "ssh", "query:Oracle-账务", "mssql", "query:核心账务库"}
+	want := []string{"oracle:Oracle-账务", "ssh", "query:Oracle-账务", "mssql:核心账务库", "query:核心账务库"}
 	if fmt.Sprint(routed) != fmt.Sprint(want) {
 		t.Fatalf("动作路由 = %v，期望 %v", routed, want)
 	}
-	if oracle.star == mssql.star {
+	if o.star == m.star {
 		t.Fatal("两张卡共用同一个收藏星：星号会串到别人身上")
 	}
-	if oracle.query == mssql.query {
+	if o.query == m.query {
 		t.Fatal("两张卡共用同一个查询按钮：跳转会把查询开在别的库上")
+	}
+
+	// 改名之后 ID 不变、控件也不变，但动作必须跟着新名字走：把名字烘焙进闭包的
+	// 写法在这里会红。
+	v.SetSnapshot(Snapshot{Assets: []AssetCard{
+		{ID: "o1", Name: "Oracle-账务二库", Type: config.ProfileOracle}, mssql, ssh,
+	}})
+	if again := v.assetWidgets(oracle); again != o {
+		t.Fatal("改名把控件换掉了：手势状态会丢")
+	}
+	routed = routed[:0]
+	o.query.OnClick()
+	o.trace.OnClick()
+	if want := []string{"query:Oracle-账务二库", "oracle:Oracle-账务二库"}; fmt.Sprint(routed) != fmt.Sprint(want) {
+		t.Fatalf("改名后动作还送到旧名字：%v，期望 %v", routed, want)
+	}
+
+	// 资产被删掉之后（快照里已经没有它），缓存里那颗控件点下去不该再送任何东西：
+	// 送出去就是一个指向不存在资产的页签。
+	v.SetSnapshot(Snapshot{Assets: []AssetCard{mssql}})
+	routed = routed[:0]
+	o.query.OnClick()
+	o.trace.OnClick()
+	if len(routed) != 0 {
+		t.Fatalf("已删除的资产还能跳出去：%v", routed)
+	}
+}
+
+// TestStarTierKeepsTheTwoAxesIndependent 钉住收藏星的四档：悬停只加底、收藏只换墨。
+// 合在一起的写法（用同一个 if/else 链决定 bg 和 ink）会漏掉「悬停未收藏」那一档，
+// 于是鼠标划过一颗空星什么反应都没有——正是被点过名要统一修的那类不一致。
+// 底走 ColorHoverControl 而不是自造一档，是为了和列表行、标题栏按钮同一深浅。
+func TestStarTierKeepsTheTwoAxesIndependent(t *testing.T) {
+	var none color.NRGBA
+	for _, tc := range []struct{ hovered, favorite bool }{
+		{false, false}, {true, false}, {false, true}, {true, true},
+	} {
+		bg, ink := starTier(tc.hovered, tc.favorite)
+		wantBg, wantInk := none, theme.ColorOutline
+		if tc.hovered {
+			wantBg = theme.ColorHoverControl
+		}
+		if tc.favorite {
+			wantInk = theme.ColorPrimary
+		}
+		if bg != wantBg || ink != wantInk {
+			t.Fatalf("starTier(hovered=%v, favorite=%v) = bg%v ink%v，期望 bg%v ink%v",
+				tc.hovered, tc.favorite, bg, ink, wantBg, wantInk)
+		}
+	}
+	if theme.ColorPrimary == theme.ColorOutline {
+		t.Fatal("主色与占位墨同色，这一档分不出收藏与否")
 	}
 }
 
 // ---------------------------------------------------------------------------
 // 全窗可点性扫描
 // ---------------------------------------------------------------------------
-
 // TestEveryWorkbenchActionIsClickable 在 1180x900 的离屏窗口里逐点合成真按下/抬起，
 // 要求工作台每一个动作都能被点着。回归的是 themeCard 那一类事故：Clickable 按值
 // 传递或逐帧重建，输入 tag 帧帧变化，界面看着正常但整片点不动。
@@ -319,7 +384,10 @@ func TestEveryWorkbenchActionIsClickable(t *testing.T) {
 	h.frame() // 第一帧只注册输入区
 	want := []string{
 		"new_query", "format", "ssh", "settings", "reload",
-		"mssql_trace", "oracle_trace",
+		// 看板级那两枚图标按钮跨两个来源，没有「这一条链属于哪台」可带，因此带空名；
+		// 卡上的「跟踪」必须各自带上自己那张卡的名字，否则「跳转带上下文」就是空话。
+		"mssql_trace:", "oracle_trace:",
+		"mssql_trace:核心账务库", "mssql_trace:归档库", "oracle_trace:Oracle-账务",
 		"query:核心账务库", "query:归档库", "query:Oracle-账务", "query:跳板机",
 		"favorite:a1", "favorite:a2", "favorite:a3", "favorite:a4",
 	}
@@ -345,6 +413,68 @@ func TestEveryWorkbenchActionIsClickable(t *testing.T) {
 			t.Fatalf("%s 与 %s 的收藏星是同一个坐标 %v：星号命中区重叠", id, other, hits[0])
 		}
 		seen[hits[0]] = id
+	}
+}
+
+func absDiff(a, b int) int {
+	if a < b {
+		return b - a
+	}
+	return a - b
+}
+
+// TestNarrowWindowKeepsAssetColumnsEqual 在 880 宽的窄窗口里量资产矩阵的格距。
+// 一行四张是原型的 grid-cols-4；末行不足四张时靠补位弹簧撑住格宽，抽掉弹簧的那一张
+// 会被 Flexed 摊成整行宽。量的仍是命中区坐标而不是 Dimensions：Flex 把自己的回报夹进
+// 约束，外层 Dimensions 对这种走形完全无感（见 3.12 起的那几条 Flex 记录）。
+// 容差 42 ≈ 扫描步长 20 的两倍：命中点落在格子的哪一格像素是不确定的，而弹簧缺失带来
+// 的偏差是一整张卡的宽度（>150 像素），不会埋进噪声里。
+func TestNarrowWindowKeepsAssetColumnsEqual(t *testing.T) {
+	cards := make([]AssetCard, 0, 5)
+	for i := 1; i <= 5; i++ {
+		cards = append(cards, AssetCard{
+			ID: fmt.Sprintf("n%d", i), Name: fmt.Sprintf("库-%d", i),
+			Type: config.ProfileMSSQL, Engine: EngineBadge(config.ProfileMSSQL),
+			Address: "10.0.0.5:1433 · ERP",
+		})
+	}
+	// 不给链也不给事件流：这一屏只测格距，别的带子留出自己的高度。
+	h := newBenchHarness(t, Snapshot{Assets: cards, TakenAt: time.Now()}, image.Pt(880, 1200))
+	h.frame()
+	ordered := assetOrder(cards) // 行序由生产代码排，测试只负责量它落点的位置
+	want := make([]string, 0, 10)
+	for _, c := range ordered {
+		want = append(want, "favorite:"+c.ID, "mssql_trace:"+c.Name)
+	}
+	h.scan(want)
+	if missing := h.missing(want); len(missing) > 0 {
+		t.Fatalf("窄窗口里有动作点不着：%v（%s）", missing, h.inventory())
+	}
+	starX := func(c AssetCard) int { return h.hits["favorite:"+c.ID][0].X }
+	footX := func(c AssetCard) int { return h.hits["mssql_trace:"+c.Name][0].X }
+
+	row1 := ordered[:assetCols]
+	pitch := starX(row1[1]) - starX(row1[0])
+	if pitch < 60 {
+		t.Fatalf("相邻两张卡的星号只差 %d 像素，四列根本没摊开", pitch)
+	}
+	for i := 1; i < assetCols-1; i++ {
+		got := starX(row1[i+1]) - starX(row1[i])
+		if absDiff(got, pitch) > 42 {
+			t.Fatalf("第一行第 %d、%d 列间距 = %d，与首间距 %d 不符：四列不等宽", i, i+1, got, pitch)
+		}
+	}
+	// 末行那张必须和满行的一样宽：这正是补位弹簧的存在理由。卡宽用「星号到右侧动作」
+	// 这段内跨来量，两者之差比的是同一张卡内部的同一段，不用去猜列间距与内缩。
+	last := ordered[assetCols]
+	if got := starX(last); absDiff(got, starX(row1[0])) > 42 {
+		t.Fatalf("末行卡片没落在第一列：星号 x=%d，满行首卡 x=%d", got, starX(row1[0]))
+	}
+	inner := footX(row1[0]) - starX(row1[0])
+	for i, c := range ordered {
+		if got := absDiff(footX(c)-starX(c), inner); got > 42 {
+			t.Fatalf("第 %d 张卡的内跨 = %d，与首卡 %d 相差 %d：格宽不等", i, footX(c)-starX(c), inner, got)
+		}
 	}
 }
 
