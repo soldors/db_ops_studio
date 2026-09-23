@@ -2265,10 +2265,10 @@ func (v *View) drainXferTicks() {
 
 // ---------- SFTP 绘制 ----------
 
-// layoutSFTPDrawer 把面板分成两层：顶部只放导航（路径、过滤），底部放传输与
-// 操作（本地路径 + 上传、选中项的动作）。列表在中间吃掉剩余高度。
-// 动作栏挪到底部是用户明确要求；顺带把「上传到哪 / 下载到哪」的本地路径行也带下来，
-// 免得一个传输动作被拆在面板两头。
+// layoutSFTPDrawer 把面板分成三层：顶部是导航与上传（远端路径、本地路径 + 上传），
+// 中间是浏览区（过滤、表头、列表），底部是传输进度与选中项的动作栏。
+// 只有「作用于选中行」的动作栏挪到底部（用户明确要求）；上传那一行留在顶上，
+// 它和远端路径同为「这一趟传输的来处」，跟下面的列表配对反而读不顺。
 func (v *View) layoutSFTPDrawer(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	width := gtx.Dp(sftpDrawerW)
 	if v.sftpOpen && v.sftpMax {
@@ -2283,12 +2283,12 @@ func (v *View) layoutSFTPDrawer(gtx gio.Context, th *theme.Theme) gio.Dimensions
 	return components.Card(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpHeader(gtx, th) }),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpLocalPathRow(gtx, th) }),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpFilterRow(gtx, th) }),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpInfoStrip(gtx, th) }),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpListHeader(gtx, th) }),
 			gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return v.sftpFileList(gtx, th) }),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpTransferStrip(gtx, th) }),
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpLocalPathRow(gtx, th) }),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.sftpActionBar(gtx, th) }),
 		)
 	})
@@ -2692,8 +2692,8 @@ func (v *View) sftpLocalPathRow(gtx gio.Context, th *theme.Theme) gio.Dimensions
 }
 
 // sftpActionBar 是面板底部的动作栏：左侧一句「选了什么」，右侧一排动作。
-// 用户明确要求这一行挪到最下面——上传/下载的目标路径就在它上面一行，
-// 动作和它的落点因此挨在一起。
+// 用户要求的是这一行挪到最下面（紧挨着它作用的列表）。上传那一行不跟着挪：
+// 它和远端路径同属「这一趟的来处」，留在面板顶部。
 func (v *View) sftpActionBar(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	if v.sftpClient == nil {
 		return gio.Dimensions{}

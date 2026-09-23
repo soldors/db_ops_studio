@@ -20,7 +20,8 @@ import (
 )
 
 // 这一批闸门覆盖 SFTP 浏览的模型层（排序 / 过滤 / 多选 / 面包屑 / 传输读数），
-// 以及三个必须跨帧注入事件的交互：底部操作栏的位置、Ctrl 加选、点列头换排序。
+// 以及四个必须跨帧注入事件的交互：底部操作栏的位置、上传行留在列表上方、
+// Ctrl 加选、点列头换排序。
 
 // testWinW / testWinH 是夹具窗口尺寸。Metric 用 PxPerDp=1，因此 1dp==1px，
 // 下面的扫描坐标可以直接当作 dp 读。
@@ -746,17 +747,19 @@ func TestSFTPHeaderClickResorts(t *testing.T) {
 	}
 }
 
-// TestSFTPLocalPathClickFocusesEditor 本地路径行跟着动作栏一起挪到了列表下方，
-// 点它仍要落在编辑器上并吃到键入。扫描从列表下沿开始：这一格 ABOVE 的命中区
-// （行、传输条）都归别的控件，焦点不会过去。
-func TestSFTPLocalPathClickFocusesEditor(t *testing.T) {
+// TestSFTPLocalPathStaysAboveList 上传那一行（本地路径 + 选择文件 / 选择目录 + 上传）
+// 留在列表上方，只有作用于选中行的动作栏挪到底部。扫描区间刻意取「列表上沿之上」：
+// 这一行要是被挪回底部，区间里就再也扫不到能聚焦编辑器的坐标，闸门随即变红——
+// 区间本身就是一条反向断言，不必再补一次全窗口扫描。
+// 判据用焦点而不是「点开了什么」：面板里只有这一格是文本编辑器。
+func TestSFTPLocalPathStaysAboveList(t *testing.T) {
 	h := newSFTPHarness(t)
 	h.v.localPath.Editor.SetText("")
-	_, bottom := rowsBand(h.rowHits())
+	top, bottom := rowsBand(h.rowHits())
 	if bottom == 0 {
 		t.Fatal("面板里扫不到可选中的文件行：列表没有渲染出来")
 	}
-	for y := bottom + 1; y <= testWinH-2; y += 4 {
+	for y := 2; y < top; y += 4 {
 		for x := drawerX0; x <= drawerX1; x += 6 {
 			h.resetChrome()
 			h.frame()
@@ -769,11 +772,11 @@ func TestSFTPLocalPathClickFocusesEditor(t *testing.T) {
 			if got := h.v.localPath.Editor.Text(); got != "x" {
 				t.Fatalf("本地路径输入框拿到焦点却没吃到文本，内容=%q（命中于 %d,%d）", got, x, y)
 			}
-			t.Logf("本地路径输入框命中于 (%d,%d)", x, y)
+			t.Logf("列表行占 y=%d..%d，本地路径输入框命中于 (%d,%d)", top, bottom, x, y)
 			return
 		}
 	}
-	t.Fatal("点击列表下方的本地路径输入框后未获得编辑器焦点")
+	t.Fatalf("列表上方（y<%d）扫不到本地路径输入框：上传行又被挪到列表下面了", top)
 }
 
 // ---------- 夹具用的扫描与坐标工具 ----------
