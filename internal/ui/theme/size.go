@@ -69,7 +69,9 @@ const (
 	RadiusXl unit.Dp = 12
 
 	// ---- 描边 ----
-	BorderWidth    unit.Dp = 1
+	// 细线一律 1 物理像素：components.RoundedBordered 用的是 clip.Stroke{Width: 1}，
+	// 不随 DPI 加粗。这里刻意不设 BorderWidth 一档——接成 gtx.Dp(BorderWidth) 会让
+	// 200% 缩放下所有卡框变成 2px，而 hairline 正是这套界面要的效果。
 	ActiveBarWidth unit.Dp = 3 // 选中行左侧 3px 品牌条
 )
 

@@ -182,7 +182,9 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
 - 表格列宽：`ColumnMinWidth 56`（拖动下限，也是自适应列的最窄宽度）、`ColumnMaxWidth 280`（自适应列默认
   上限，超出显示省略号）、`FlexMinWidth 140`（弹性列保底）——后两个值原先是散落在 `DataGrid` 里的裸字面量
 - 圆角：`RadiusSm 4`（热力条、徽章）、`RadiusMd 6`、`RadiusLg 8`（卡片）、`RadiusXl 12`（模态）
-- 描边：`BorderWidth 1`、`ActiveBarWidth 3`（选中行左侧品牌条）
+- 描边：`ActiveBarWidth 3`（选中行左侧品牌条）。**细线刻意不设 token**：`components.RoundedBordered` 用
+  `clip.Stroke{Width: 1}` 画 1 物理像素、不随 DPI 加粗（原先并列的 `BorderWidth 1` 全仓库零引用，2026-09-23
+  删除；接成 `gtx.Dp(BorderWidth)` 会让 200% 缩放下所有卡框变成 2px，而 hairline 正是这套界面要的效果）
 - 字号：`FontNavLabel 9`、`FontCaption 10`、`FontLabel 10.5`、`FontSmall 11`、`FontTable 11.5`、
   `FontBody 12`、`FontSubtitle 13`、`FontTitle 16`、`FontMetric 20`
 
