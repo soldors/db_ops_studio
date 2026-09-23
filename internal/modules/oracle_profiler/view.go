@@ -522,6 +522,7 @@ func (v *View) layoutDetailBody(gtx gio.Context, th *theme.Theme) gio.Dimensions
 		return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			lbl := material.Body1(th.Theme, "选择一条捕获记录查看详情")
 			lbl.Color = theme.ColorOutline
+			lbl.TextSize = theme.FontSmall // material 的 Body1 是 16sp，比详情正文还大一档
 			return lbl.Layout(gtx)
 		})
 	}

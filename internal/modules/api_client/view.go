@@ -829,9 +829,6 @@ func (v *View) layoutBody(gtx gio.Context, th *theme.Theme, page *requestTab) gi
 					page.Body.WrapPolicy = theme.CurrentEditorWrapPolicy()
 					page.Body.HorizontalScroll = !theme.CurrentEditorWordWrap()
 					ed := apiEditorStyle(th, &page.Body, "请求体")
-					ed.Font = theme.CurrentEditorFont()
-					ed.TextSize = theme.CurrentEditorTextSize()
-					ed.LineHeight = theme.CurrentEditorLineHeight()
 					return ed.Layout(gtx)
 				})
 			})
@@ -995,9 +992,6 @@ func (v *View) layoutResponseContent(gtx gio.Context, th *theme.Theme, page *req
 	page.responseEditor.WrapPolicy = theme.CurrentEditorWrapPolicy()
 	page.responseEditor.HorizontalScroll = !theme.CurrentEditorWordWrap()
 	ed := apiEditorStyle(th, &page.responseEditor, "发送请求后显示响应")
-	ed.Font = theme.CurrentEditorFont()
-	ed.TextSize = theme.CurrentEditorTextSize()
-	ed.LineHeight = theme.CurrentEditorLineHeight()
 	return ed.Layout(gtx)
 }
 
@@ -1044,11 +1038,6 @@ func (v *View) layoutEditorBox(gtx gio.Context, th *theme.Theme, editor *widget.
 				editor.LineHeight = theme.CurrentEditorLineHeight()
 			}
 			ed := apiEditorStyle(th, editor, hint)
-			ed.Font = theme.CurrentEditorFont()
-			ed.TextSize = theme.CurrentEditorTextSize()
-			ed.LineHeight = theme.CurrentEditorLineHeight()
-			ed.Color = theme.ColorOnSurface
-			ed.HintColor = theme.ColorOutline
 			return ed.Layout(gtx)
 		})
 	})
@@ -1057,11 +1046,20 @@ func (v *View) layoutEditorBox(gtx gio.Context, th *theme.Theme, editor *widget.
 // apiEditorStyle keeps all API editors readable on the editor surface in both
 // themes. Gio's material editor defaults to black text and a saturated blue
 // selection, which is unsuitable when the style is created directly.
+//
+// 字号也在这里一次定掉（调用方再覆写 TextSize 就会把占位档盖回去）：编辑器字号是用户
+// 设置、只管真正的内容，而空着的时候屏上只有占位文案这一行，所以降到 FontSmall。
 func apiEditorStyle(th *theme.Theme, editor *widget.Editor, hint string) material.EditorStyle {
 	ed := material.Editor(th.Theme, editor, hint)
 	ed.Color = theme.ColorOnSurface
 	ed.HintColor = theme.ColorOutline
 	ed.SelectionColor = theme.ColorTextSelection
+	ed.Font = theme.CurrentEditorFont()
+	ed.TextSize = theme.CurrentEditorTextSize()
+	ed.LineHeight = theme.CurrentEditorLineHeight()
+	if editor.Text() == "" {
+		ed.TextSize = theme.FontSmall
+	}
 	return ed
 }
 

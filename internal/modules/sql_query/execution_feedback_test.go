@@ -1,6 +1,7 @@
 package sql_query
 
 import (
+	"gioui.org/f32"
 	"os"
 	"path/filepath"
 	"strings"
@@ -412,4 +413,84 @@ func TestResultTabsSelectionFollowsShowMessage(t *testing.T) {
 	if h.v.ResultTab.Selected || !h.v.MessageTab.Selected {
 		t.Fatalf("切到执行消息后选中态 = (结果集 %v, 消息 %v)，期望 (false, true)", h.v.ResultTab.Selected, h.v.MessageTab.Selected)
 	}
+}
+
+// TestExportClickLeavesVisiblePath 把「点导出」整条链钉住：真实点击 → 落盘 →
+// 反馈写进页内状态 → 有结果行时仍排在页脚左端，并且第二次点击同样有反应。
+//
+// 这一族原有的两条闸门各管一段，中间那一段没人站岗：footer 那条用手写的 page.Status
+// 测纯函数，导出那两条直接调 exportResultCSV/exportTargetPath。于是「点导出没反应」这条
+// 实机报回来的缺陷，两套单测全绿——真实链路缺的是「点击把状态写进去」这一段，
+// 而用户跑的那版恰好又被 D7 的互斥吃掉（有结果行时只画统计，见 resultFooterText 注释）。
+// 所以这条闸门必须走 pointer 事件，也必须走排版后的 footer。
+func TestExportClickLeavesVisiblePath(t *testing.T) {
+	// Windows 上 os.UserHomeDir() 读的是 USERPROFILE，导出目录就是它下面的 Downloads。
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	h := newQueryHarness(t, 1)
+	h.runQuery()
+	if h.page.ResultRows == 0 {
+		t.Fatal("夹具没有结果行，D7 的互斥条件不成立，这条闸门会假绿")
+	}
+
+	pt, ok := h.reveal(h.v.ExportResult.Clicked())
+	if !ok {
+		t.Fatal("结果框条带上扫不到导出按钮的命中点")
+	}
+	first := waitForExportStatus(t, h, pt)
+
+	// 页脚报的那个路径必须真的存在——「提示成功但文件不在」比不提示更糟。
+	if _, err := os.Stat(first); err != nil {
+		t.Fatalf("页脚报的路径落不了地: %v", err)
+	}
+	raw, err := os.ReadFile(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "ID,NAME") {
+		t.Fatalf("导出内容没有表头: %q", raw)
+	}
+
+	// 有结果行时，反馈与统计必须同时给出来（D7 那个互斥就是在这里被打破的）。
+	left, right := resultFooterText(h.page)
+	if !strings.Contains(left, "已导出: ") {
+		t.Fatalf("有结果行时页脚左端没给导出反馈: left=%q", left)
+	}
+	if !strings.Contains(right, "共 2 行") {
+		t.Fatalf("导出反馈把行数统计挤掉了: right=%q", right)
+	}
+
+	// 第二次点击：exportRunning 只在 drainExportResults 里复位，漏掉一次就会永远
+	// 走函数开头那句静默 return——那才是字面意义上的「点导出没反应」。
+	second := waitForExportStatus(t, h, pt)
+	if second == first {
+		t.Fatalf("第二次点击仍指向同一份文件 %q，导出状态没有复位", second)
+	}
+	matches, err := filepath.Glob(filepath.Join(home, "Downloads", "query_*.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 2 {
+		t.Fatalf("Downloads 里的导出文件 = %v，期望两份", matches)
+	}
+}
+
+// waitForExportStatus 在真实排版下点一次导出，等反馈落地并回报页脚给出的路径。
+// 导出是后台协程，完成时点不确定，所以按截止时间内反复落帧（drainExportResults
+// 只在 View.Layout 里跑，不落帧就永远读不到结果）。
+func waitForExportStatus(t *testing.T, h *resultPanelHarness, pt f32.Point) string {
+	t.Helper()
+	before := h.page.Status
+	h.clickAt(pt)
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		h.frame()
+		status := h.page.Status
+		if !h.v.exportRunning && strings.HasPrefix(status, "已导出: ") && status != before {
+			return strings.TrimPrefix(status, "已导出: ")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("点击导出后没有等到导出反馈：exportRunning=%v status=%q", h.v.exportRunning, h.page.Status)
+	return ""
 }
