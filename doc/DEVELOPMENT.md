@@ -4,7 +4,7 @@
 > 更新日期：2026-09-23
 > 关联文档：`/doc/AGENT.md`（唯一权威开发规范）、`/doc/db_ops_studio_complete_suite.html`（UI 一比一复刻原型）、`/doc/index.html`（早期 MD3 原型，仅作参考不再对齐）
 
-> 本文对应副本版本 **`1.9.0+ui`**（语义化版本，规则见 8.4；2026-09-23 起弃用 `20260903a-ui` 这类日期标记）。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
+> 本文对应副本版本 **`1.9.2+ui`**（语义化版本，规则见 8.4；2026-09-23 起弃用 `20260903a-ui` 这类日期标记）。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
 
 ---
 
@@ -111,9 +111,10 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
 | 导航激活前景 | `ColorOnPrimaryContainer` | `#60A5FA` | 图标 + 文字 |
 | 1px 细线边框 | `ColorOutlineVariant` | `#202636` | 所有 `border-b`/`border-r` |
 | 聚焦/分隔加强线 | `ColorBorderLight` | `#2A3247` | 输入框、卡片描边 |
-| 弱化文字/占位符 | `ColorOutline` | `#475569` | 原型 `text-darkops-muted` |
+| 弱化文字/占位符（第三级文字） | `ColorOutline` | `#8291A7` | 原型 `text-darkops-muted` 为 `#64748B`；2026-09-23 抬档，见 3.21 |
 | 主要文字 | `ColorOnSurface` | `#F1F5F9` | 正文、单元格 |
 | 次要文字/表头 | `ColorOnSurfaceVariant` | `#94A3B8` | 面板小标题、标签 |
+| 禁用态文字/图标（第四级） | `ColorDisabled` | `#475569` | 只给禁用控件；比弱化档更暗，见 3.22 |
 | 成功/监听中 | `ColorSuccess` | `#10B981` | 状态徽章 |
 | 慢查询/高等待 | `ColorWarning` | `#F59E0B` | 热力告警档 |
 | 错误/死锁/高危 | `ColorError` | `#EF4444` | 错误文本、关闭按钮 |
@@ -135,8 +136,8 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
 与原型 `slatepro` 色阶一致：`ColorSurface` `#F8FAFC`、`ColorSurfaceContainerLow` `#FFFFFF`、
 `ColorSurfaceContainer` `#F1F5F9`、`ColorSurfaceContainerHigh` `#E8EDF3`、
 `ColorSurfaceContainerHighest` `#DFE7EF`、`ColorPrimary`/`ColorPrimarySolid` `#2563EB`、
-`ColorOutlineVariant` `#E2E8F0`、`ColorBorderLight` `#CBD5E1`、`ColorOutline` `#94A3B8`、
-`ColorOnSurface` `#0F172A`、`ColorOnSurfaceVariant` `#475569`、
+`ColorOutlineVariant` `#E2E8F0`、`ColorBorderLight` `#CBD5E1`、`ColorOutline` `#556377`（2026-09-23 抬档，见 3.21）、
+`ColorOnSurface` `#0F172A`、`ColorOnSurfaceVariant` `#475569`、`ColorDisabled` `#94A3B8`（禁用态，见 3.22）、
 `Success` `#059669` / `Warning` `#B45309` / `Error` `#DC2626` / `Info` `#0284C7`、
 `ColorTerminalSurface` `#EFF2F7`（浅色终端刻意避开纯白）、`ColorEditorSurface` `#FFFFFF`。
 浅底上的叠加透明度整体下调一档（`PrimaryHeat` 20%、`WarningHeat` 24%、`TextSelection` 35%），
@@ -151,7 +152,7 @@ DB & Ops Studio 2026 是一个面向 Windows 7 SP1 ~ Windows 11 的数据库与�
 | `bg-darkops-card`（卡片/表头/执行条） | `ColorSurfaceContainer` | 原型 `#151923`，Go 取任务书 `#12141C` |
 | `bg-darkops-hover` | `ColorSurfaceContainerHigh` / `ColorHoverControl` | 一致 `#1A202E` |
 | `border-darkops-border` | `ColorOutlineVariant` | 一致 `#202636` |
-| `text-darkops-muted` | `ColorOutline` | 原型 `#64748B`，Go 取任务书 `#475569` |
+| `text-darkops-muted` | `ColorOutline` | 原型 `#64748B`、任务书 `#475569` 都太淡（3.86:1 / 2.43:1），2026-09-23 抬到 `#8291A7`，见 3.21 |
 | 正文前景 | `ColorOnSurface` | 原型 `#E2E8F0`，Go 取任务书 `#F1F5F9` |
 | `bg-blue-500/30`（热力条正常档） | `ColorPrimaryHeat` | 一致 |
 | `bg-amber-500/35`（热力条告警档） | `ColorWarningHeat` | 一致 |
@@ -449,7 +450,7 @@ vendored `gesture/gesture.go` 的 `Click.Update` 在 Release 时只要指针仍�
 | HeatCell / Heat / DurationHeat | `components/heat_cell.go` | 数值 + 行内热力条 |
 | Button | `components/button.go` | Filled / Tonal / Outlined / Ghost，28dp，带 Lucide 图标；点击后键盘焦点归还见 3.13 |
 | NaturalWidths / PackRows | `components/wrap.go` | 无界约束量自然宽度 + 贪心折行装箱，见 3.14 |
-| SelectBox | `components/select_box.go` | 图标 + 名称 + 下拉箭头，覆盖层菜单点击外部关闭，键盘导航见 3.10.1 |
+| SelectBox | `components/select_box.go` | 图标 + 名称 + 下拉箭头，覆盖层菜单点击外部关闭（收起命中区必须与弹层同批次 defer，见 3.23），键盘导航见 3.10.1 |
 | Chip | `components/chip.go` | 过滤条件 / Tab / 快捷命令 |
 | Badge | `components/badge.go` | Success / Warning / Error / Info 徽章 |
 | DataGrid | `components/datagrid.go`、`datagrid_sort.go` | 虚拟滚动表格，固定/弹性/自适应列宽、行点击、横向滚动、表头拖动列宽、表头点击排序、单元格/整行复制 |
@@ -866,7 +867,10 @@ for rows.Next() {
 读 `page.Grid.Rows`），上限因此同时是导出的上限——要导全量就把档位调到「不限」再执行。这也是没有顺手把
 导出改成流式的原因：那会悄悄改变「导出内容 = 屏幕内容」的既有口径。② 截断标记落在两处：状态栏
 「（已达行数上限 N，后续行未读取；可在设置中心调整「默认行数上限」）」会被后续操作冲掉，页签标题
-「结果集 1 (N 行·已截断)」不会。③ 这一行设置**不在 1:1 原型里**（`doc/db_ops_studio_complete_suite.html`
+「结果集 1 (N 行·已截断)」不会。
+⚠ **订正（2026-09-24）**：上面这句后半段在写下时是**假的**——`layoutResultBand` 每帧把页签文案重写成
+不带后缀的版本，而当时那条单测只调 `applyResult` 不排版，于是假绿。真行为是「两处都看不到」，已修并补了
+走一帧真实排版的闸门，详见 6.3.6 的 D1。③ 这一行设置**不在 1:1 原型里**（`doc/db_ops_studio_complete_suite.html`
 的全局设置树没有该分组），属于按用户当日要求新增的产品能力，不计入换肤偏差。
 
 **没有做翻页式懒取**（「默认只查 1000 行，按上下页续取」）。两条机制都不划算：保留 `*sql.Rows` 与连接
@@ -925,6 +929,123 @@ XLS 由 `strings.Builder` 改为直接写文件）。
 **与原型的关系**：`doc/db_ops_studio_complete_suite.html` 里搜不到任何分页条、每页行数或跳页控件，
 所以撤掉之后结果区反而更贴 1:1；§10.2 原先那条「分页只做上一页/下一页，没给跳页输入框和每页行数选择器——
 原型里没有这两处控件」的欠账描述随之作废。
+
+### 3.21 三级文字墨色的对比度下限（`palette_test.go`）
+
+用户 2026-09-23 报「文字颜色看起来比较淡不够清晰」，根因是**第三级文字墨色的对比度**，不是渲染、不是字号、
+也不是字重：`ColorOutline` 当时是深色 `#475569` / 浅色 `#94A3B8`，在卡片底（深 `#12141C` / 浅 `#F1F5F9`）上
+只有 **2.43:1 / 2.34:1**——不到 WCAG AA 正文要求 4.5:1 的一半。三级阶梯原本是 `16.8 : 7.2 : 2.4`，
+第三档掉得太狠，读起来就是「看不清」。
+
+**这一档承载的是真话，不是装饰**：资产地址、连接状态、KPI 卡标签与副行、空态原因、事件时间戳、页脚注释、
+输入框占位符、图标与滑块手柄——全仓 **53 处引用**（含 2 处测试断言；50 处落在 `internal/` 交付代码里，
+另 1 处在开发探针 `cmd/editorprobe`），`home` 一个模块 19 处。用户截图取证：资产卡文字列里
+只有两种墨色，主文字与这一档；KPI 卡上除大数字外全部走这一档。
+
+| 板 | token | 旧值 | 新值 | 卡片底对比度 | 9 种不透明承载面里的最差档 | 主色选区蒙色底 |
+|---|---|---|---|---|---|---|
+| 深 | `ColorOutline` | `#475569` | **`#8291A7`** | 2.43 → **5.74** | **4.85**（`SurfaceContainerHighest` `#1F2430`） | 4.37（orange，**不承诺**，见下） |
+| 浅 | `ColorOutline` | `#94A3B8` | **`#556377`** | 2.34 → **5.58** | **4.89**（`SurfaceContainerHighest` `#DFE7EF`） | 4.53（rose，**不承诺**，见下） |
+
+- **只改色值，不动使用点**（口径已订正）：53 处引用在**闸门覆盖的 9 种不透明承载面**上一次性达标，含此前不在
+  视野里的 `sql_query` / `ssh_terminal` / `settings`。**「全承载面达标」是不成立的**——半透明的主色选区底
+  （`PrimaryHighlight`，主色 16%/12% 蒙色）上的弱化档在 6 个强调色里有 4 个不到 4.5（orange 4.37 最差），
+  已另立一条测试覆盖，并把全仓**唯一**一处落在那种底上的弱化档（SFTP 修改时间列）改走次要档；从那以后
+  「弱化档不得落在半透明主色选区上」就是一条硬约束。曾考虑「新增 `ColorTextTertiary` 再逐处判定真话与装饰」，
+  被否——工程量最大而收益只是让未来的 hint 能更淡，当前没有这样的需求。
+- **闸门：4 条色板断言 + 1 条源码扫描**，全在 `internal/ui/theme/`：
+  1. `palette_test.go: TestTextTiersMeetContrastFloor` —— 判据三条：主文字 ≥ 7:1、次要与弱化档 ≥ 4.5:1、三级**对
+     卡片底的对比度**严格递减。第三条不能写成比亮度——深色板越弱越暗、浅色板越弱越亮，两板方向相反，只有对比度
+     是同向的尺子；严格递减同时拦下「把三档抬成同一个颜色」这种把层次做没了的改法。表面清单 9 种：`Surface`
+     + 四级容器 + 悬停底 + 编辑器表面 + 终端表面 + 告警卡的 `ErrorContainer`（终端表面是保守项——实际没有弱化档
+     文字落在它上面；编辑器表面确有：API 客户端的 hint）。带防空过兜底 `len(surfaces) >= 9`。
+  2. `TestStateContainerPairsKeepReadableInk` —— 6 对 `On*Container`/`*Container` × 2 板 ≥ 4.5。**全仓最脆的一处**：
+     深色 blue 是 4.52，余量 0.020，已在注释里写明改色前先代算。
+  3. `TestTextTiersHoldOnPrimaryTintedSelection` —— 6 强调色 × 2 板 × 2 种底（`PrimaryHighlight` 蒙在
+     `SurfaceContainer` / `SurfaceContainerLow` 上）断主文字 ≥ 7、次要 ≥ 4.5。**刻意不对称**：弱化档在这里不承诺，
+     理由与代价写在测试注释里（要达标得把 Outline 再抬 ~4%，与次要档的层次会进一步收窄）。
+  4. `TestPrimaryInkOutranksPlainInk` + `TestDisabledInkStaysVisiblyWeakerThanTertiary` —— 两条**层次不变量**：
+     主色墨在任何承载面上都必须比弱化灰与 `Primary` 本身更醒目；禁用墨必须比弱化档更弱、又不低于 2.0。
+  5. `primary_ink_gate_test.go: TestTextInkNeverUsesFillColor` —— **扫源码**：`lbl/label/arrow.Color` 与
+     `textCol/titleCol` 不得取 `ColorPrimary`。色板闸门只看取值、看不见「哪个 token 用在哪」，语义错而取值全达标
+     正是这个盲区；新写的视图不会登记进任何清单，只有全量扫描拦得住（同一教条见
+     `components/dialog_button_gate_test.go`）。带两条防哑兜底（扫到 < 40 个 .go 文件、匹配 < 30 处赋值即 Fatal）。
+  **负对照实测**：把两个色值还原成旧值 → 18 条断言全红（9 表面 × 2 板）；把排序表头改回 `ColorPrimary` →
+  源码扫描闸门报出该行。
+- **抬这一档连带修掉的三个副作用**（都是抬完才显形的，由同日独立审查逐条取证）：
+  ① **禁用态被一起抬亮**：`ColorOutline` 原本兼任 Button / IconButton 的禁用墨色，抬档后禁用图标 6.10 对上启用
+     态 6.05——几乎相等，「图标变暗」这个禁用信号没了（测试对禁用态外观零断言，是闸门盲区）。修法见 3.22。
+  ② **主色当文字比灰档还淡（层次反转）**：`ColorPrimary` 是**填充色**（#3B82F6 给实心按钮配白字，5.17），当文字
+     在深色底上只有 4.67~5.00、浅色 4.39~4.72，抬完灰档之后反而更淡。DataGrid 排序表头（4.67 vs 5.36）、
+     设置选中项、SFTP 目录名、连接面包屑、API 历史的状态标签共 13 处文字改用 `ColorOnPrimaryContainer`；
+     图标 / 边框 / 滑块 / 光标继续用 `Primary`——这个分工是 `settings/view.go:802` 早就写下的先例。
+  ③ **收藏星状态反转**：同一个 `IconStar` 字形下未收藏 5.74 亮于已收藏 5.00，收藏与否读反；已收藏档改
+     `ColorOnPrimaryContainer`（7.23/7.96）。三条都由 `TestPrimaryInkOutranksPlainInk` 一类不变量与源码扫描闸门守住。
+- **`Outline` 是文字 token，不是描边 token**：真正的 1px 细线走 `OutlineVariant`。这次的病理根源就是
+  MD3 语义里「描边色」被顺手当成了第三级文字色，已在 `palette.go` 的结构体注释里写明，避免下一个人再走回去。
+- **没有动的两处**：`OnSurfaceVariant`（深 7.17 / 浅 6.92，本就达标）与字号阶梯。三级阶梯因此收窄到
+  `16.8 : 7.2 : 5.7`（深）/ `16.3 : 6.9 : 5.6`（浅）；若日后觉得次要与弱化档拉不开，要抬的是**次要档**
+  （深 `#94A3B8` → `#A5B2C4`），不是把弱化档压回去。
+- **与既有结论的关系**：第十一节 09-22 那笔已经证伪过两个杠杆——`.5sp` 字号整数化对 100% 屏零作用、
+  `font.Medium` 在系统字体集里没有对应字面；那次修的是**密度导致字号掉档**（「发虚/边缘糊」），
+  本次是**对比度**轴，两者不是同一件事，可以叠加。
+- **偏离原型**：原型 `text-darkops-muted` 是 `#64748B`，本轮取值比它更亮（深板）。3.3 节那条
+  「以任务书 token 为准」的约定在字色这一档让位于「可读性优先」，属用户明确要求的偏离。
+
+### 3.22 四级墨色阶梯，以及「文字墨色不得用填充色」
+
+3.21 抬档之后，本工程的墨色阶正式定为四级，选档只看这张表；四条闸门在 3.21 已列，这里只写**怎么选**：
+
+| 级别 | token | 深 / 浅 | 下限 | 用在哪 |
+|---|---|---|---|---|
+| 一级 主文字 | `ColorOnSurface` | `#F1F5F9` / `#0F172A` | ≥7:1 | 正文、表格单元格、标题 |
+| 二级 次要 | `ColorOnSurfaceVariant` | `#94A3B8` / `#475569` | ≥4.5:1 | 面板小标题、标签、表头、元数据列 |
+| 三级 弱化 | `ColorOutline` | `#8291A7` / `#556377` | ≥4.5:1（仅不透明面） | 占位符、hint、空态原因、时间戳、页脚 |
+| 四级 禁用 | `ColorDisabled` | `#475569` / `#94A3B8` | 无 AA 要求（WCAG 1.4.3 豁免），但必须**明显弱于三级**且 ≥2.0 | 只给禁用控件 |
+
+- **四级为什么必须独立存在**：三级与四级是**相反**的诉求——三级要「读得清」，四级要「显得不可用」。2026-09-23
+  之前两者共用 `ColorOutline`，抬三级时禁用态被一起抬亮，禁用图标与启用图标对比度几乎相等（6.10 vs 6.05）。
+  新增 `ColorDisabled` 取三级抬档**之前**的旧值，禁用态外观一字未变。
+- **「主色墨」与「主色」是两件事**：`ColorPrimary`（深 `#3B82F6` / 浅 `#2563EB`）是**填充色**——它的设计目标是
+  让白字落在上面达标（实心按钮 5.17）。**拿它当文字墨色会不达 AA**：深色底 4.67~5.00、浅色底 4.39~4.72，
+  在选中行的半透明主色底上更是只有 4.11/4.00（默认蓝色）。文字的「主色强调」一律走 `ColorOnPrimaryContainer`
+  （深 `#60A5FA` / 浅 `#1E40AF`；6 强调色 × 2 板 × 3 种底上最小 5.50，且恒定比弱化灰更醒目）。
+  **图标 / 边框 / 滑块手柄 / 光标继续用 `ColorPrimary`**——它们按 WCAG 1.4.11 只要 3:1。
+  这条由源码扫描闸门 `TestTextInkNeverUsesFillColor` 守（判定口径与覆盖边界写在该测试注释里）。
+  该分工不是新发明：`settings/view.go:802`（选中项 `titleCol`）与各处 `Indicator.HoverColor` 早就是这么写的。
+
+### 3.23 弹层的「点外面收起」命中区会被容器裁剪：dismiss 必须和弹层同批次 `op.Defer`
+
+实机报回（2026-09-24，SQL Server 实时跟踪页）：实例下拉展开后把鼠标移出选择框、点界面别处，
+下拉**不收起**；只有点在工具栏那一条带子里才收。Oracle 跟踪同构。根因不在跟踪模块，而在
+`components.SelectBox`——所有住在 `Band` / `Card` 里的下拉都中这条，只是数它两处最显眼。
+
+- **命中区是按重放时那道裁剪量出来的**。`Band` / `Card` / `RoundedBordered`
+  （`internal/ui/components/background.go:46-56`、`:74-88`）都是同一个形状：先把内容
+  `op.Record` 进宏，再 `clip.Rect{Max: dims.Size}.Push` 之后重放。`Router.collect` 把
+  `TypeClip` 交给 `pointerCollector.clip` → `pushArea(kind, op.Bounds)`
+  （`third_party/gioui/io/input/router.go:788-791`），而 `hit()` 沿 `a.parent` 链逐层求交
+  （`pointer.go:583-597`）。于是 `layoutDropdownOverlay` 里那次 `event.Op(&dismissTag)` 只剩
+  工具栏那 44dp 高的一条——`mssql_profiler/view.go:395-399` 把整行包进了
+  `Band(gtx, theme.ToolbarHeight, …)`。带子以下的按下**根本不产生 Press**，不是「产生了没处理」。
+- **弹层自己是画得出去、也点得着的**：它走 `op.Defer`（`select_box.go:491-500`）。defer 的宏在帧末
+  执行，`op.Defer` 只保存变换栈、其余状态清零（`third_party/gioui/op/op.go:117-139`），因此逃过了
+  那道录制宏之外的裁剪。**光把矩形铺大没用**：铺到 ±1e6 照样被求交回 44dp。这是本笔的第一次误判，
+  探针实测（读同一 tag 的事件流）看到的正是 `Leave pos=(548,50)`——局部坐标已经出了带子。
+- **收起区要 defer，但必须是单独一次、且排在弹层之前**。defer 的宏靠 `TypeLoad` 把命中链起点重置回
+  根区域（`router.go:782-786` + `pointer.go:145-152`）：同一次宏里后登记的节点是前一个的**后代**，
+  按下会从后代一路跳回祖先，于是点行、点卡片都会顺手收起。`op.Defer` 先进先出，dismiss 单独一次
+  宏登记在前＝更下层，弹层登记在后＝更上层（`select_box.go:476-478`）。
+- **挡回来的那一块**：卡片上下 4dp 内衬与圆角缺口不落在任何行上，按下会越过收起区一路落到根区域，
+  表现为「点下拉自己的边也把它收了」。所以 `layoutDropdown` 在 `Card` 之前铺一块**不透传**的
+  `cardTag` 命中区（`select_box.go:346-356`，只登记不读事件），与列筛选面板
+  `layoutFilterPanel` 的 `cardTag`（`datagrid_filter.go:406-413`）同一手法。
+- **同一条裁剪还吃掉了弹层下半部的行命中区**：落在带子以下的那些行画得出、点不动。用户没报这一条，
+  因为要弹层垂进正文区才看得见，而跟踪页两个选项就足够垂出去。
+- **闸门**：`select_box_dismiss_test.go` 5 条。夹具必须复刻「工具栏 Band + 下面正文区」——裸 Flex
+  复现不出来（本笔第一次就用了裸夹具，三条收起用例全绿，据此一度判错方向）。按钮要挪到弹层覆盖范围
+  以外（夹具里前置 400dp 空档），否则「点弹层外的空白」和「点按钮」会撞成同一个落点。两条负对照：
+  把 dismiss 改回不 defer ⇒ 带子以下那两条红；注释掉 `cardTag` ⇒ 内衬那条红。
 
 ---
 
@@ -1127,9 +1248,17 @@ db_ops_studio_ui/
 |---|---|---|
 | SQL Server 跟踪 | ✅ 核心链路完成 | XEvent 配置与 RingBuffer、死锁解析、自身程序过滤、高级主机/程序/数据库过滤、自动滚屏、JSON/CSV/TRC 导出、详情复制；待真实 XEvent 会话完整联调 |
 | Oracle 跟踪 | ✅ 核心链路完成 | V$SESSION/V$SQL 轮询、最近 SQL 补采、内部会话排除、本机别名匹配、阻塞树、Kill Session、DBMS_MONITOR Trace、DBMS_XPLAN、导出与诊断日志；待远程环境完整验证 |
-| SQL 查询 | ✅ 核心链路完成 | 每 Tab 独占 `*sql.Conn`、异步执行/取消、多语句执行、Schema 树筛选与懒加载、MSSQL/Oracle/MySQL 作用域、结果集横向滚动/列宽调整/复制、SQL 补全/格式化/JSON 美化/真彩语法高亮 |
+| SQL 查询 | ✅ 核心链路完成 | 异步执行/取消、多语句执行、**每次执行独占一条新连接**（见下注）、Schema 树筛选与懒加载、MSSQL/Oracle/MySQL 作用域、结果集横向滚动/列宽调整/排序/列筛选/复制、SQL 补全/格式化/JSON 美化/真彩语法高亮 |
 | API 调试 | ✅ 核心功能完成 | 多请求 Tab、API Profile 环境、Params/Headers、JSON/XML/Text/Form/Multipart Body、继承 Token/Bearer/Basic/API Key、变量替换、发送/停止、超时、重定向、响应 Pretty/Raw/Headers/Cookies/Timing/Request、复制、最近 50 条会话历史、请求收藏 AES-GCM 加密持久化 |
 | SSH 终端 | ✅ 对标原型 | 真实 SSH 连接（密码认证）、VT/xterm 终端仿真、键盘翻译、划词复制/右键粘贴、宏命令栏、SFTP 抽屉实数据导航、选中下载、递归目录下载、文件上传；待真实主机联调 |
+
+> **注（2026-09-24 订正）**：本表 SQL 查询一栏原写「每 Tab 独占 `*sql.Conn`」，**与代码不符**。
+> `executor.go` 里那套 `QueryTab`（含 `NewQueryTab`）**没有任何调用者**，是死代码；真实执行路径是
+> `view.go` 的 `executeQuery`：**每次执行 `sql.Open` + `SetMaxOpenConns(1)` 取一条连接，跑完
+> `defer` 关掉**。副作用是跨语句的会话状态（`#temp` 表、会话变量、`SET` 选项）**不保证保留**——
+> 用户写「先建临时表再查」的多语句脚本时，这层语义与「一个页签一条长连接」的直觉不同。
+> 死代码与 `internal/db/history.go` 一样留着未清理（删它要连 `executor_test.go` 一起动），
+> 但**文档不得再按「每 Tab 独占连接」描述行为**。
 
 ### 6.3.1 SQL 查询的 MySQL / MariaDB 支持
 
@@ -1278,6 +1407,30 @@ db_ops_studio_ui/
   本来就拿不到实参值，赋初值只会让脚本看起来能做实际做不到的事。
   两处都由 `exec_procedure_live_test.go` 补了闸门（见 8.3），并且验证了「过程体内先 SELECT 若干次」时
   主结果与 OUT 表仍分得对、`回写''中文` 的转义在真实服务端往返一致。
+
+### 6.3.6 SQL 查询的六条「反馈与刷新」缺陷（2026-09-24）
+
+一次针对 SQL 查询模块的只读对账（设计文档 × 原型 × 代码）翻出六条问题，全部**不碰数据库写路径**，
+一轮修完。这个批次的共性是：**文档以为已经做对了**，所以既有的单测与像素闸门都报不出来——四条是
+「算错的东西没人看」，两条是「算了但没画出来」。
+
+| # | 缺陷 | 根因 | 落点与闸门 |
+|---|---|---|---|
+| **D1** | **「·已截断」标记从来没在屏幕上出现过** | `applyResult` 写一次带后缀的页签文案，`layoutResultBand` **每帧无条件重写**成不带后缀的版本；旧单测只调 `applyResult` 不排版，于是假绿。用户把前 1000 行当全量结果 | 文案收口到 `resultTabLabel(page)` 唯一来源，`Truncated` 留在 `page.Result` 上；闸门 `TestTruncatedMarkerSurvivesLayoutFrame` **必须走一帧真实排版**（第一版夹具没写 `page.Status`，结果框整块不排版，负对照当场戳穿假绿） |
+| **D2** | **DML 影响行数被丢掉** | `executeQuery` 里 `rs, hasResult, _, err := executeSQLStatement(...)` 用 `_` 接掉 `RowsAffected`；UPDATE 之后只有「执行成功: 耗时 N ms」 | 新增 `executionSummary{Statements, DML, RowsAffected}` 聚合 + 纯函数 `executionStatusText`；闸门 `TestExecutionStatusTextReportsRowsAffected`（5 档文案）与 `TestExecuteQueryRunsEveryStatementAndReturnsLastResult` 的 DML 断言 |
+| **D3** | **`EXEC`/`CALL`/`GO` 三种常用写法失效** | `isQueryStatement` 只认 7 个首关键字，`EXEC`/`CALL` 走 `ExecContext` → **过程返回的结果集被丢弃**；切分器完全不认 `GO` 批分隔符，`USE [db];\nGO\nSELECT 1` 会把 `GO\nSELECT 1` 整段发出去 | **本轮未修**（要改语句切分与执行分派，需单独回归批执行），欠账见 10.2 |
+| **D4** | **多语句只留最后一个结果集** | 页签文案「结果集 1」**写死**；`view.go` 的批执行用「最后一个有结果的语句」覆盖 `lastResult`，前几个静默消失 | **本轮未修**（产品语义未定，见 10.2 与 6.10 的同类欠账） |
+| **D5** | **对象树「刷新」把整棵树重置回连接列表** | `startRefresh` 直接 `schemaRoot = newConnectionSchemaRoot()`，用户每次刷新都要从连接一路点回目标表 | 改成**原地刷新**：先按路径记下展开分支，重建连接列表（新增/删除的资产立刻反映）后**逐层**恢复——恢复动作挂在每次加载完成的回调上，因为父节点的子节点是加载完成那一刻才被整体替换的。分类文件夹名里带计数（`表 (Tables - 12)`），路径比对走 `normalizeSchemaPath` 归一化。实现与纯逻辑在新增的 `schema_refresh.go`，四条闸门（归一化、收集口径、恢复清单、失效收尾） |
+| **D6** | **MySQL 连接的执行条显示「T-SQL」** | `dialectLabel(sqlText)` 只看文本里有没有 `PL/SQL`，其余一律 `T-SQL`——方言由**连接**决定，不由用户写的字决定 | 改 `dialectLabelForProfile(v.profileForPage(page))`，未连接显式画成「未连接」；闸门 `TestDialectLabelFollowsConnectionNotText` |
+| **D7** | **有结果行时状态反馈全部看不见** | 底部状态带让「最近一次动作」与「行数耗时统计」**互斥**（`page.Status != "" && page.ResultRows == 0` 才画状态），而这个模块没有 toast；同时 `MessageTab.Selected` 只在 `applyResult` 里被置 `false`、**从未置 true**，点「执行消息」页签看不出切没切过去 | 状态带改成左右两端同时给（左＝动作反馈，右＝行数统计，`resultFooterText` 纯函数）；两个页签的选中态改为**由 `page.ShowMessage` 派生**；闸门 `TestResultFooterKeepsStatusVisibleWithRows` 与 `TestResultTabsSelectionFollowsShowMessage` |
+| **D12** | **XLS 导出是 HTML 表格且不转义** | `"<td>" + cell + "</td>"` 直接拼——结果集文本来自数据库，是不可信输入，一个含 `</td>` 的值就破表、`<script>` 能注入标签 | 列名与单元格统一走 `html.EscapeString`；顺带把导出文件名改成**重名追加编号**（同 SFTP 下载的规矩，同秒连导两次不再互相覆盖）；闸门 `TestExportXLEscapesUntrustedCells` 与 `TestExportTargetPathAvoidsOverwrite` |
+
+**没有做的两件事**（本轮刻意留下，见 10.2）：导出目录仍是 `~/Downloads` + 时间戳命名、没有文件选择框——
+原生目录选择器现在住在 `ssh_terminal`（`ChooseLocalFolder`），复用要跨模块引用并新增一个持久化设置项
+（按 8.4 那是 MINOR 档），值得单独一笔做完；D3/D4 分别是执行分派与结果集语义，都要先定产品口径。
+
+**闸门纪律**：六项各自都做了「改坏即红」的负对照（D1 还因为第一版闸门假绿而重写过一次），
+`themecheck` 未受影响（93 项断言、19 张截图条数不变——本轮只改文案与元数据加载，没有像素级改动）。
 
 ### 6.4 API 调试器核心实现
 
@@ -2370,17 +2523,28 @@ go run ./cmd/themecheck                      # UI 像素回归闸门，见 6.7
 DBOPS_LIVE=mssql go test ./internal/modules/sql_query -run TestLive -count=1 -v
 ```
 
+**在沙箱/受限环境里跑闸门（2026-09-23 实测）**：`theme.New()` 把字体索引缓存建在
+`%APPDATA%\DBOpsStudio2026\font-cache`，`config` 也读写同一个目录。该目录不可写时 Gio 的字体扫描会退化，
+症状是**文字仍参与排版、但字宽测量塌成 0**：`datagrid_autofit_test.go` 一批断言报「列宽卡在下限 56」、
+`wrap_test.go` 报「宽度不随文本增长: [31 31]」、`themecheck` 的 `af-edge` / `sort-ink` / `chain-wait`
+三项 FAIL、`home` 的点击扫描找不到动作。**这不是产品缺陷**——把 `%APPDATA%` 指到一个可写目录再跑，
+同一批用例立刻全绿，也是本轮闸门结论的取证方式。
+
 当前结果（2026-09-23，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发
 + DataGrid 列排序 + SelectBox 下拉键盘导航 + 列表行三态统一 + 查询默认行数上限 + 撤掉结果集分页条
 + 结果框收起按钮图标化 + 标签浮层行内关闭 + 执行存储过程图形弹窗 + 排序箭头预留 + 结果集选中格并入主题选中档
 + SSH 终端多会话标签页 + SSH 终端 ANSI 配色分档 + SFTP 面板重排与批量传输 + 终端本地着色
 + 工作台按原型 `view-bench` 重构 + 工作台七项验收里可代码化的一半 + 网格单元格悬停档与逻辑读热力条
-+ DataGrid 列筛选）：
++ DataGrid 列筛选 + 第三级文字墨色抬档 + 抬档副作用的连带修复与四级墨色阶梯）：
 `go1.20` 下 `gofmt -l` 无输出；
 `go test ./internal/... -count=1`
 全部 `ok`（config / api_client / home / mssql_profiler / oracle_profiler / settings / sql_query /
 ssh_terminal / textformat / components / layout / theme / version）；amd64 与 386 的 `go vet` 零告警；
-`cmd/themecheck` 93 项像素断言全 PASS、0 FAIL，输出 19 张截图。其中结果网格的 24 项（`*-cell-sel`/`*-cell-right`/
+`cmd/themecheck` 93 项像素断言全 PASS、0 FAIL，输出 19 张截图（本轮只改文字墨色，断言条数与截图数都不变，
+`af-edge` 那几条采的是线色、`sort-ink` 走色相主导判据，都不受墨色档影响）。`internal/ui/theme` 里另有一组
+**色板级闸门**（4 条断言 + 1 条源码扫描，清单与判据见 3.21/3.22）：除取值对比度外还覆盖半透明主色选区底、
+「主色墨必须比灰档更醒目」与「禁用墨必须明显更弱」两条层次不变量，并用源码扫描禁止文字墨色取 `ColorPrimary`
+——色板闸门只看取值、看不见「哪个 token 用在哪」，那正是本轮语义错而取值全达标的盲区。其中结果网格的 24 项（`*-cell-sel`/`*-cell-right`/
 `*-cell-rest` + `*-cell-hover`/`*-cell-hover-right`/`*-cell-hover-below` × 深浅两板 × 蓝绿两强调色）用进程内
 `input.Router` 真的把指针停到格上、再点一格，逐档采样，页签胶囊的 10 项
 （`tab-<板>:sel`/`:hover`/`:idle`/`:tiers` + `:sel-accent`）同样先登记命中区再停指针，见 3.12；
@@ -2402,7 +2566,11 @@ SQL 查询侧由 `TestNewPageHandsFocusToEditor` 锁住「新建页签后焦点�
 `focus_home_test.go`（2 条）锁住 3.13 的归还语义：点过动作控件后焦点要回到**最近**持焦的输入框且不再留在按钮上，
 从不持焦的输入框即便排在持焦者之后也不得成为归还目标。
 `internal/ui/components/router_harness_test.go` 是上述交互用例与列宽拖动用例共用的逐帧事件夹具（`frame`/`click`/
-`dragHorizontal`/`rightClick`/`waitFocus`/`typeText`）。自适应列宽的闸门在 `datagrid_autofit_test.go`（15 条）：测量、上下限夹取、指纹重算、
+`dragHorizontal`/`rightClick`/`waitFocus`/`typeText`）。**SQL 查询的「反馈与刷新」六条闸门**落在两处：
+`internal/modules/sql_query/execution_feedback_test.go`（7 条：截断标记走一帧排版、影响行数文案 5 档、
+方言标签跟随连接、状态带左右两段、两个结果页签的选中态派生、XLS 转义、导出重名追加编号）与
+`schema_refresh.go` 的四条纯逻辑闸门（路径归一化、展开清单口径、原地刷新记下展开分支、失效分支收尾），
+逐条负对照见 6.3.6。自适应列宽的闸门在 `datagrid_autofit_test.go`（15 条）：测量、上下限夹取、指纹重算、
 等长但字形宽窄不同的内容必须重测、热力条列、内容宽度、采样预算分摊与拖拽钉死宽度各一条，
 `TestSortableAutoColumnReservesSortArrow` 锁住 3.7 的箭头预留——断「列宽 − 内缩 − 箭头 ≥ 标题实测宽」，
 并断可排序列恰比同标题的不可排序列宽出一格箭头（多留少留都算失败），另加 `cmd/themecheck` 的 `af-edge`——按表头分隔线右端像素
@@ -2596,10 +2764,39 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
 
 | 版本 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|---|
+| `1.9.2+ui` | `bin/DbOpsStudio.exe` | x64 | 31,704,064 字节 | `B526330D06C6EE6F863BB393D151E05973F89396AA74FC62A4F6B69465366420` |
+| `1.9.2+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 24,105,984 字节 | `EFABD443A83FD743C6BE8F6DEB21202C64BE1207FA09F3202CA2C708F695D6DB` |
+| `1.9.1+ui` | `bin/DbOpsStudio.exe` | x64 | 31,703,552 字节 | `290371BF8AB6DCF1916992D945CF8EB6DB44597E1140A9403EF26857C00EA3D3` |
+| `1.9.1+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 24,105,984 字节 | `0ADF8CE4D529890FDCF5F8FF85F50D3FFE603CC25F4C6950F578C0C260CAA352` |
 | `1.9.0+ui` | `bin/DbOpsStudio.exe` | x64 | 31,703,552 字节 | `BB6A4AF5BB4C2B8867DA794D1871E5239DE60F63EFAA909A64C6DA20686730E6` |
 | `1.9.0+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 24,105,984 字节 | `8ADD5385DA5C40E6F3470A865FE2DCDBCFE9B07F4473A7C21F8C6B97C490DBE0` |
 
-> 2026-09-23 随「DataGrid 列筛选」重建（八条口径与五处偏离见 6.10 第 8 小节，规范见 3.4/3.7，使用说明见 §七 第 13 条，
+> 2026-09-23 随「抬档改动的独立审查 + 三个副作用的连带修复」重建（发现与结论见 3.21 与 3.22，实机项见 10.2 末条）。
+> 按 8.4 走 **PATCH 一档**（`1.9.1+ui` → `1.9.2+ui`）：新增 `ColorDisabled` 一个色板 token、13 处文字墨色改
+> `ColorOnPrimaryContainer`、1 处元数据列由弱化档提到次要档，全部是修错与配色调整，**没有新增用户可见能力**。
+> **字节数这次能当范围读**：x64 +512（新增一个 token 与一处分支注释进常量区），x86 尺寸不变、哈希变。
+> 上一份 `1.9.1+ui` 的哈希记在这里备查：x64 `290371BF…65366420` / x86 `0ADF8CE4…C260CAA352`。
+> **`themecheck` 仍是 93 项像素断言 + 19 张截图**：本轮改的都是文字墨色，而像素断言采的是容器色与线色
+> （`af-edge`、`*-border`、`cell-sel` 等），排序表头那条 `sort-ink` 走的是色相主导判据，换色后仍 PASS。
+> 本表的号必须与 `version.Current` 一致——`internal/version` 的第三条闸门就是查这件事。
+
+> **2026-09-24：本轮未刷新产物**，`version.Current` 仍是 `1.9.2+ui`、上表两行仍是最新交付。
+> 原因见第十一节 09-24 那两笔：SQL 查询的六条修复只改只读路径、不新增能力。同日另一笔
+> `internal/ui/components/select_box.go`（实机报回的「下拉点别处不收起」，机制见新增的 3.23）
+> **已落地转绿**——写下「其 3 条新用例当前是红的」那一刻之后，用例扩到 5 条且全绿，
+> `go test ./internal/... ./cmd/studio`、gofmt、vet(amd64+386)、`themecheck` 93 项全部通过，
+> **全量闸门不再是不出产物的理由**。不出产物是因为这两笔都还没提交、重建与递增尚未拍板；
+> 拍板后按 8.4 走 **PATCH** 递增到 `1.9.3+ui` 并回填本表（两笔都是修错，无新增用户可见能力）。
+
+> 上一份 `1.9.1+ui`：2026-09-23 随「第三级文字墨色抬档」重建（根因、取值与闸门见 3.21）。按 8.4 走 **PATCH 一档**
+> （`1.9.0+ui` → `1.9.1+ui`）：只改了 2 个色值，没有新增用户可见能力，也没改任何文案口径。
+> **字节数与上一份逐字节相同**（x64 31,703,552 / x86 24,105,984），哈希不同——改的是 `image/color` 常量，
+> 代码布局没动，PE 尺寸由节对齐决定。这又是一条「字节数不能当改动范围读」的实例（本表已记过五次）；
+> 其中 x86 那份的**旧产物被留在 `bin/DbOpsStudio-x86.exe~`**（哈希即下表 `8ADD5385…`），不是我方脚本产出，未清理。
+> `themecheck` 的 93 项像素断言与 19 张截图条数都没变，也说明这是一次纯色值改动。
+> 本表的号必须与 `version.Current` 一致——`internal/version` 的第三条闸门就是查这件事。
+
+> 上一份 `1.9.0+ui`：2026-09-23 随「DataGrid 列筛选」重建（八条口径与五处偏离见 6.10 第 8 小节，规范见 3.4/3.7，使用说明见 §七 第 13 条，
 > 实机核对见 10.3 末条）。按 8.4 走 **MINOR 一档**（`1.8.0+ui` → `1.9.0+ui`）：表头右键弹筛选面板、结果带改报
 > 「共 M 行 · 命中 N」、生效列表头底边多一条主色短带，三条都是用户看得见的新能力，不是纯样式。
 > 上一份 `1.8.0+ui` 的哈希记在这里备查：x64 `8E96BF41…687415C7` / x86 `13DE9FA1…0CA78FA0`。
@@ -2705,6 +2902,8 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
 - SelectBox 已支持点击展开的覆盖层下拉菜单，点击外部区域时自动关闭；展开期间接管键盘焦点（避免输入法把字写回上一个编辑器）。
   真实中文输入法下的组合/候选行为已于 2026-09-21 实机验收通过（含游离字符残留与下拉框吞字两类），A/B/C 三项修复关闭。
   下拉的键盘导航（方向键/Home/End/回车/空格/Esc）、鼠标移入跟随与按视口收口的行内滚动已于 2026-09-22 实现（见 3.10.1）。
+  「点击外部区域时自动关闭」那句在写下时**只在工具栏那条带子里成立**：2026-09-24 实机报回带子以下点不动，
+  根因是收起命中区被容器的重放裁剪吃掉，机制与两条负对照见 3.23。
   **仍未做**：贴近窗口下沿时把菜单翻到主框上方——Gio 不给组件绝对窗口坐标，只能像 3.10.1 那样按整窗高度收口，
   真要翻转得在 vendored `app` 层把窗口原点透出，属于改第三方分支，暂不列入换肤阶段。实机手感（连点、拖出菜单边界、
   高 DPI 缩放下的行高）仍待验收。
@@ -2727,6 +2926,25 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
   分页曾按「上一页/下一页 + 页码摘要」实现过，2026-09-22 经决定整体删除（原型里没有分页条，也没有跳页
   输入框和每页行数选择器，按约定不在换肤阶段造，见 3.20）。
 - SQL 编辑器已支持真彩语法高亮、补全、SQL/JSON 格式化和上下/左右滚动条；后续可继续优化大文本渲染和异步元数据刷新。
+  **2026-09-24 订正三条实情**：① 高亮的关键字是**单一合并表**（T-SQL + Oracle + 通用混在一起），
+  **不区分方言**；② 补全同样不区方言（`autocomplete.go` 里搜不到任何 `Profile*` 判断）；③ 高亮与格式化
+  都按「一份通用规则」处理，`dialectLabel` 以前还是按文本猜的（该条已修，见 6.3.6 的 D6）。
+  执行条也没有服务器版本号与 SPID（原型 `view-query` 画了「MSSQL 15.0」「会话 SPID: 59」）。
+- **SQL 查询的六条「反馈与刷新」缺陷已于 2026-09-24 修完**（逐条机制与闸门见 6.3.6）。这一轮**没有新增欠账**，
+  但刻意留下四笔，都写了理由：
+  ① **`EXEC`/`CALL`/`GO` 失效**（D3）——`EXEC dbo.p` / `CALL p()` 的结果集被丢弃、`GO` 批分隔符会直接报语法错。
+  修它要动 `isQueryStatement` 的语句分派与切分器，必须单独回归批执行，不属于「不碰执行路径」那一批。
+  ② **多结果集只留最后一个**（D4）——页签文案写死「结果集 1」，跑 3 条 SELECT 只看到最后一条且前两条静默消失。
+  做成「结果集 1/2/3 多页签」还是「只显示最后一条 + 明确提示前面还有 N 个」，成本差一倍，属产品决策。
+  ③ **导出没有文件选择框**——仍是 `~/Downloads` + 时间戳命名（重名追加编号已补）。原生目录选择器现在住在
+  `ssh_terminal`（`ChooseLocalFolder`），复用要跨模块引用并新增持久化设置项，按 8.4 属 MINOR 档，单独一笔做。
+  ④ **`executeQuery` 的死代码与 `internal/db/history.go`**——`executor.go` 的整套 `QueryTab` 无调用者；
+  `internal/db` 全仓零引用（含测试），`modernc.org/sqlite` 只被它导入。删死代码要连 `executor_test.go` 一起动，
+  且**没有体积红利**（`go list -deps ./cmd/studio` 里既没有 `internal/db` 也没有 sqlite，根本没链进产物），
+  故只订正文档、不删代码（见 6.3 表下的注）。
+- **对象树的搜索口径**：`maybeStartGlobalSchemaSearch` 在用户开始筛选时会把**未加载分支也后台索引**，
+  所以「跨库搜索」是可用的；代价是大库上会逐个节点走 5s 超时的元数据查询，
+  输入即全库索引这件事本身还没有代价上限或「只搜已加载分支」的开关（见 6.3.6 的说明）。
 - 内置 JetBrains Mono / Segoe UI / CJK 字体资源尚未嵌入，当前依赖 Gio 系统字体扫描。
 - SSH 终端：选区列宽按 rune 数近似（CJK 双宽字符选区边界有偏差）；终端暂无 256 色以外的真彩降级策略；SFTP 目录选择器仍需在 Windows 7 SP1 裸机验证显示层级与取消行为。
 
@@ -2760,6 +2978,14 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
   API 工具栏的 `USER-2026123A…` 与「0 bytes」提前省略。它们都只在非最大化窗口显形，且都在自己的盒模型里
   按 `MaxLines=1` 省略号截断，容器完好，故按「设计如此」处理而不逐项加宽度特例——真机验收若认为不可接受，
   再按 3.14 的原语改这几处（同一套 `NaturalWidths`/`PackRows` 就能用）。
+- **第三级文字「太淡看不清」已于 2026-09-23 修掉**（根因、取值与闸门见 3.21，四级墨色阶梯与「文字不得用填充色」
+  见 3.22）：`ColorOutline` 抬到深 `#8291A7` / 浅 `#556377`，闸门覆盖的 9 种不透明承载面上 ≥4.5:1；连带新增
+  `ColorDisabled`（四级）、13 处主色文字改 `ColorOnPrimaryContainer`。这一条上**没有新增欠账**，但留下三条
+  明确约束：① 三级阶梯收窄到 `16.8 : 7.2 : 5.7`，若要重新拉开，抬的是次要档而不是压回弱化档；② **弱化档
+  不得落在半透明主色选区底（`PrimaryHighlight`）上**——那上面的弱化档在 6 个强调色里有 4 个不到 4.5，闸门
+  刻意不承诺（要承诺得把 Outline 再抬 ~4%）；③ 文字墨色一律不取 `ColorPrimary`，由源码扫描闸门守。
+  真机待验收的是「同一屏里三级是否仍分得清」「四种墨色阶梯在 125%/150% 缩放下的观感」「禁用态是否仍明显
+  弱于启用态」三条，属肉眼项。
 
 ### 10.3 待验证
 
@@ -2774,6 +3000,11 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
 - Windows 7 SP1 裸机上复核 Desktop Compact 密度：26dp 表格行与 28dp 按钮在 100%/125%/150% DPI 下是否仍可读、可点。
 - 19 张 `cmd/themecheck` 截图与原型逐分区人工比对（尤其结果区 24dp 状态带、执行条 40dp、对象树 `border-r`；清单见 6.7）。
 - `skinVersion` 从 1 升到 2 的真实迁移：用基线跑过的 `%APPDATA%\DBOpsStudio2026\app_settings.json` 启动副本，确认只重置主题/强调色/密度，字体、下载目录、收藏不动。
+- 下拉「点外面收起」与弹层行命中（2026-09-24 修，机制见 3.23）：SQL 跟踪 / Oracle 跟踪的实例下拉展开后，
+  分别点①工具栏带子里的空白、②正文区空白、③正文区那颗真按钮（要同时确认它自己被点着了）、
+  ④垂到带子以下的那一行选项（要落定，且**不**顺带点着它下面那颗按钮）、⑤卡片自己的 4dp 内衬
+  （不该收起）；再验高 DPI 下 150%/175% 时弹层行高与实际可点范围是否还一致——进程内闸门按 1px/dp 量，
+  那道裁剪在真实缩放下量的正是同一件事，只是比例变了。
 - 回并基线前确认两份产物不同时写 `history.db`（见第〇节）。
 - SelectBox 下拉的实机手感（2026-09-22 新增，见 3.10.1）：展开后连续按方向键到端点、回车/空格提交、
   Esc 收起后输入法是否仍写不回编辑器；鼠标从主框移入菜单行时高亮是否跟上、在行内按方向键后是否被鼠标抢回；
@@ -3146,6 +3377,10 @@ CJK 混排的列号守恒一条（按字节拼回必须逐字节等于原行，�
 | 09-23 | **【副本】** 按用户「都认可，开始写代码」把 6.10 那版 **DataGrid 列筛选**方案落地（token 进 3.4，规范进 3.7，落地结果与五处偏离进 6.10 第 8 小节，使用说明进 §七 第 13 条，实机项进 10.3）。落点全在视图层：新增 `components/datagrid_filter.go`（566 行）＋两份测试，宿主侧只改了五张表的列定义（`Column.Filterable`）、`applyResult` 并排加一句 `ClearFilters()`、结果带文案在筛选生效时改读 `VisibleRows()`；`database/sql`、`executor.go`、任何 channel 与 `go.mod` 一行未动，vendored `widget`/`gesture`/`list` 也没动。**筛选复用排序那层置换**，所以「筛完不改写 `Rows`、导出拿到的还是整份结果集」是零改动的既有结果。<br>**三处真缺陷全部由闸门当场抓出，都不是「测试写错了」**：① `visibleCount()`/`dataIndex()` 拿 `len(order)==0` 当恒等哨兵，而命中 0 行的筛选合法地产出空置换，于是**「一行都不该画」被渲染成「全画」**——判据改成 `order == nil`，并让断言直接钉住哨兵本身；② `widget.Editor.Submit` 是零值 `false`，关掉它的后果不是「Enter 没反应」而是 **Enter 往筛选条件里塞了一个空格**（vendored `editor.go` 的 command 分支把 `"\n"` 换成 `" "` 插入，`SubmitEvent` 永远不来），显式开 `Submit` 才对；③ 浮层只在宏外登记了「点外面收起」那块，而**录制宏把命中链重置回根区域**——面板内没有控件的 `Pad8` 内缩与带间距会让顶层命中落回 dismiss 区，用户视角是「点一下面板它自己就没了」，补一块宏内的 `cardTag` 不透传命中区。<br>**过板那八条一条没走样**（右键触发、只有「子串包含」、匹配器忽略千分位逗号、导出不跟随、生效标记＝该列表头底边 2dp 主色短带且标题不改色、`Filterable` 显式开且 `#` 列不开、结果带 `共 M 行 · 命中 N` 而页签标题不动、版本走 MINOR）。两条本轮才确认的事实值得记下：**「先收后开」成立**——`processFilterDismiss` 排在 `Layout` 开头，同一次右键既命中「面板外」又命中另一列表头时落在「面板换列」上而不是刚弹出就自杀（此前只能靠推断，现在 `TestFilterHeaderRightClickOpensPanel` 补 4 个空闲帧坐实）；**右键既不会翻排序也不会调列宽**，因为 vendored `gesture.Click.Update` 忽略非主键按下（`gesture/gesture.go:234`）、`gesture.Drag` 只认 `ButtonPrimary`（`:408`）。<br>计数：新增 25 条单测（`datagrid_filter_test.go` 12 条纯函数与状态、`datagrid_filter_click_test.go` 13 条走进程内 `input.Router` 的交互，夹具新增 `rightClick`/`waitFocus`/`typeText`）、`themecheck` 像素断言 84→**93**、截图 18→**19**（新增 `grid-filter.png`，同一夹具跑静止帧与「右键 → 逐字打 `wal`」帧两帧，九条里四条是负对照）；**七处「改坏即红」的负对照逐条做过**（跳逗号删掉 → `TestMatchCellFold` 红、多列「与」退化成「或」→ 2 条红、`cardTag` 撤走 → 面板空白点击那条红、`Submit` 改回 `false` → Enter 那条红、nil 哨兵保护撤走 → 0 命中那条红、短带不画 → `filter-band`+`filter-w` 红、置换不重建 → `filter-row1-gone` 红）。第 5 小节原文写「像素层两列带条件」，实际按**一列生效 + 右邻列对照**收口——两列同时生效会让「短带只属于生效列」失去对照物。gofmt、全量 test（14 包）、vet(amd64+386)、`themecheck` 93 项全绿，回归侧 `datagrid_autofit_test.go`（15 条）/`TestSortableAutoColumnReservesSortArrow`/`TestDataGridHoverTracksVisualRowWhenSorted`/`shell_nav_test.go`/`dialog_button_gate_test.go` 全绿。**按 8.4 递增 MINOR 到 `1.9.0+ui`**：表头右键可筛、结果带报命中数、生效列多一条主色短带，都是用户看得见的新能力，不是纯样式。两份产物重建见第九节 |
 
 | 09-23 | **【副本】** 按用户「开始按照原型图重构工作台界面」把首页从「三张 KPI 卡 + 快捷入口 + 一句空态」重建为原型 `view-bench` 的**四带工作台**（方案与四条口径见 6.8 第 1-5 小节，落点与闸门见其第 6 小节，验收项见 10.3）。**四条口径逐条拍定**：数字只画真拿得到的，无源处显示「未采集 · 原因」；阻塞链只读 + 跳转，不给 KILL；审计流走内存版「本次会话」，`history.db` 不接线；⌘K 命令面板与环境/集群实体都不做。落点：`home/snapshot.go`（199 行纯数据层）、`home/view.go`（865 行四带）、`ui/layout/workbench.go`（359 行跨模块装配，收口为纯函数 `buildWorkbenchSnapshot(in, at)`）、四个模块侧 `workbench.go` 只读访问器、`shell.go` 接线；「`home` 不 import 任何业务模块」这条依赖方向没有松动。**顺带修掉一处既有缺陷**：`oracle_profiler/blocker.go` 的 `BuildBlockerTree` 曾按 `SessionRow.Key()`（含 `Serial`）配对父子，而 `GV$SESSION.BLOCKING_SESSION` 只给 SID 不给 Serial——父节点永远找不到，整棵阻塞树退化成一群没有孩子的根；该函数此前没有调用方，所以一直没人在界面上撞上，现改按 `blockerID{inst, sid}` 构链并补 6 条回归（含互指死锁恰好断一条边、乱序输入孩子序恒定）。**限流**：`workbenchReloadGap = 2s` 且只在 `Active == ModuleHome` 时重算（`config.LoadAppSettings()` 每次调用都读盘），切页签/「刷新」/收藏写盘走 `force`。**四处靠 `cmd/themecheck` 的 `module-home.png` 实拍才发现、闸门报不出来**：① 指标卡把「未采集」在大数字位和副行各写一遍，读起来像布局坏掉而不是没数据，现副行只留原因；② ★ 收藏星只有 14dp 且紧贴资产名，是整页最难点中的动作，扩成 22dp 见方并补悬停底色（同时也是交互扫描步长能落在它里面的前提）；③ 态势栏三枚胶囊与右侧摘要之间没留缝，实渲染粘成「0 终端会话资产 3 个 · 收藏 1 个」一句（`Badge` 只有内衬），补一道 `Pad12`；④ 「管理全部资产」和阻塞链右侧的红色等待时长都用 `gio.Flexed(1, … return gio.Dimensions{})` 当弹簧，而 Gio 的 `Flex` 按子件**回报**的宽度推进，回报 0 就白拿宽度，按钮于是静默贴回左边那句「(3 个资产 · 0 个已接入监控)」后面（实测首个命中点 x=262 / 窗宽 1180）；换成仓库既有惯用法 `gio.Flexed(1, gio.Spacer{}.Layout)`，并给该按钮补一条 x ≥ 900 的坐标闸门（换回空占位必失败，已实测）。这一条 3.9 与项目 Gio 不变量记忆里早就记过，本次仍在新代码里复发——所以它同时是「要靠闸门而不是记忆」的一条实证。闸门 27 条（`home/snapshot_test.go` 6、`home/view_test.go` 5（原 2 条重写）、`ui/layout/workbench_test.go` 10、`oracle_profiler/blocker_test.go` 6），含 1180×900 全窗逐点合成点击要求 15 个动作全部可点、一次试击走两帧；`TestShellLayoutSmoke` 的模块表补上 `ModuleHome`。§6.7 的分区映射表与「刻意未做」清单、§10.2 那条「`view-bench` 整块搁置」一起更正 |
+| 09-23 | **【副本】** 按用户「文字颜色看起来比较淡不够清晰，有没有什么方案能够优化」抬**第三级文字墨色**（规范进 3.21，取值进 3.1/3.2/3.3，可选欠账进 10.2 末条）。**先算账再动手**：`ColorOutline` 深 `#475569` / 浅 `#94A3B8` 在卡片底上只有 **2.43:1 / 2.34:1**，不到 AA 正文 4.5:1 的一半，而三级阶梯是 `16.8 : 7.2 : 2.4`——第三档掉得太狠。**用户截图取证**：把两张图裁到资产卡文字列做直方图，那一列只有两种墨色（主文字 + 这一档），KPI 卡上除大数字外全部走这一档；也就是说这一档承载的是**真话**（资产地址、连接状态、KPI 标签与副行、空态原因、时间戳、页脚、输入框占位符、图标与文本光标），全仓 53 处引用（含 2 处测试断言；50 处落在 `internal/` 交付代码里，另 1 处在开发探针 `cmd/editorprobe`），`home` 一个模块 19 处，实机读起来就是「看不清」。**修法只改 2 个色值、不动任何使用点**：深 `#475569` → `#8291A7`、浅 `#94A3B8` → `#556377`；9 种承载面（四级容器 + 悬停底 + 编辑器/终端表面 + 告警卡 `ErrorContainer`）上的最小值由 2.05 → **4.85**（深）、2.05 → **4.89**（浅），卡片底上 2.43 → **5.74** / 2.34 → **5.58**。改完在 `themecheck` 实拍的 PNG 上复核过：新档色值确实出现在渲染结果里（精确等于色值的**锚点像素**深 90 / 浅 70 个；小字号抗锯齿下多数笔画落在混合色上，所以按区间匹配数会高一个数量级），不是只改了常量。<br>**闸门 2 条 13 项**（`palette_test.go` 的 `TestTextTiersMeetContrastFloor` + `TestStateContainerPairsKeepReadableInk`）：主文字 ≥7:1、次要与弱化档 ≥4.5:1、三级**对卡片底的对比度**严格递减。第三条不能写成比亮度——深色板越弱越暗、浅色板越弱越亮，两板方向相反；严格递减同时拦下「把三档抬成同一个颜色」这种把层次做没了的改法。**负对照实测**：把两个色值还原成旧值 → 18 条断言全红（9 表面 × 2 板）。<br>**途中挖出一条「闸门假红」并记进 8.3**：在禁止写 `%APPDATA%` 的沙箱里跑闸门时，`theme.New()` 的字体索引缓存建不起来，Gio 字体扫描退化成「文字仍参与排版、字宽测量塌成 0」，一次报出 12 处红（`datagrid_autofit_test.go` 6 条、`wrap_test.go` 1 条、`filter_layout_test.go` 2 条、`home` 2 条、`layout` 1 条，外带 `themecheck` 的 `af-edge`/`sort-ink`/`chain-wait` 三项），看着像「配色把布局改坏了」；把 `%APPDATA%` 指到一个可写目录后同一批用例立刻全绿。**先分类再动手**是这一轮最省时间的一步。<br>**三处刻意不动**：`OnSurfaceVariant`（深 7.17 / 浅 6.92 本就达标）、字号阶梯（09-22 那笔已证伪 `.5sp` 整数化与 `font.Medium` 两个杠杆）、使用点（曾考虑新增 `ColorTextTertiary` 再逐处判定真话与装饰，工程量最大而收益只是让未来的 hint 能更淡，当前没有这样的需求）。三级阶梯因此收窄到 `16.8 : 7.2 : 5.7`（深）/ `16.3 : 6.9 : 5.6`（浅），日后要拉开就抬次要档、不是把弱化档压回去。**偏离原型**：原型 `text-darkops-muted` 是 `#64748B`，本轮取值比它更亮，3.3 节「以任务书 token 为准」在字色这一档让位于可读性，属用户明确要求的偏离。`themecheck` 93 项像素断言与 19 张截图**条数不变**（`af-edge` 采的是线色，不受文字档影响）。**按 8.4 递增 PATCH 到 `1.9.1+ui`**（修可读性缺陷，没有新增用户可见能力），两份产物重建见第九节。**基线同源同缺**（同一份 `palette.go` 与同一批 `ColorOutline` 使用点），回补需另行授权 |
+| 09-23 | **【副本】** 按用户「review 代码」对本轮抬档做**独立对抗性审查**，抓出 1 条事实错误 + 4 条副作用并全部修掉（规范进 3.21/3.22，产物见第九节）。**必须修的事实错误是我自己写错的**：文档与 `palette.go` 注释里「最差档落在成功容器 `#0F2E23` 的 4.57」既不成立——那个色**不在闸门实际使用的 9 种表面清单里**，也不是弱化档的真实承载面（`BadgeSuccess` 的墨色是 `OnSuccessContainer`）；按闸门口径复算，深色最差是 **4.85 @ `#1F2430`**。同批订正两处口径：引用计数「53 处」含 2 处测试断言与 1 处开发探针（`internal/` 交付代码里是 50 处）；实拍像素「深 1127/浅 138」是**区间匹配**（把抗锯齿混合色也算进去）而非精确值，精确锚点像素是 90/70。<br>**四条副作用逐条取证并修复**：① **禁用态被一起抬亮**——`ColorOutline` 原本兼任 Button/IconButton 的禁用墨色，抬完禁用图标 6.10 对上启用态 6.05，几乎相等，「图标变暗」这个禁用信号消失（且测试对禁用态外观**零断言**，是闸门盲区）。新增第四级 token `ColorDisabled`（取抬档**之前**的旧值，禁用态外观一字未变），2 处调用点改掉。② **主色当文字比灰档还淡**——`ColorPrimary` 是填充色（设计给实心按钮配白字 5.17），当文字深色底只有 4.67~5.00、浅色 4.39~4.72，抬完灰档之后排序表头（4.67 vs 5.36）、设置选中项、SFTP 目录名、连接面包屑、API 历史状态标签共 13 处**读反**；另一处更严重的事实是**选中行的半透明主色底上它只有 4.11/4.00**（默认蓝，浅色下 6 个强调色里 5 个不到 4.5）。13 处文字改 `ColorOnPrimaryContainer`（6 强调色 × 2 板 × 3 种底最小 **5.50**），**图标/边框/滑块/光标保持 `Primary`**——这个分工是 `settings/view.go:802` 与各处 `Indicator.HoverColor` 早就写下的先例，不是新发明。③ **收藏星反转**——同一个 `IconStar` 字形下未收藏 5.74 亮于已收藏 5.00，已收藏档改 `ColorOnPrimaryContainer`（7.23/7.96）。④ **弱化档落在半透明主色选区上**——SFTP 修改时间列在 6 个强调色里有 4 个不到 4.5（orange 4.37 最差），改走次要档；此后「弱化档不得落在半透明主色选区上」是硬约束。<br>**闸门从 2 条加厚到 4 条断言 + 1 条源码扫描**（3.21/3.22）：补**防空过兜底**（`len(surfaces) >= 9`，此前把清单削空即全绿——违反本仓 `dialog_button_gate_test.go:48` 自己立的规矩）；补**半透明合成面**覆盖（6 强调色 × 2 板 × 2 底，主文字 ≥7 / 次要 ≥4.5，弱化档刻意不承诺并写明代价）；补两条**层次不变量**（主色墨在任何承载面上都要比弱化灰与 `ColorPrimary` 更醒目；禁用墨要明显弱于弱化档且 ≥2.0）；新增 `primary_ink_gate_test.go` **扫源码**禁止 `lbl/label/arrow.Color` 与 `textCol/titleCol` 取 `ColorPrimary`（带两条防哑兜底），把「语义错而取值全达标」这类盲区变成一次失败。**四道新闸门逐条做过负对照**：禁用墨取弱化档值 → 红（报「6.10 不比 6.10 更弱」）；`OnPrimaryContainer` 取 `Primary` 值 → 红（逐底报「没有比弱化灰更醒目」）；选区蒙色改橙色 80% → 红（报主文字 2.88、次要 1.23）；排序表头改回 `ColorPrimary` → 源码闸门点名 `datagrid.go`。深色 `OnPrimaryContainer`/`PrimaryContainer` 的 4.52 余量只有 0.020，已把「改色前先代算」写进测试注释。**按 8.4 递增 PATCH 到 `1.9.2+ui`**（新增一个 token + 15 处墨色调整，全是修错与配色，无新能力）。gofmt、全量 test（14 包）、vet(amd64+386) 零告警、`themecheck` 93 项全绿，两份产物重建见第九节。**基线同源**（同一份 `palette.go` 与同一批使用点），回补需另行授权 |
+| 09-24 | **【副本】** 按用户「sql查询功能是否还有需要增加的」先做**只读对账**（设计文档 × 原型 `view-query` × 代码三方比对），再按用户选定的范围修掉六条**不碰数据库写路径**的缺陷（逐条机制、根因与闸门见新增的 6.3.6）。**对账本身推翻了一条文档结论**：`DEVELOPMENT.md` 原写「每 Tab 独占 `*sql.Conn`」，实测 `executor.go` 的整套 `QueryTab`（含 `NewQueryTab`）**无任何调用者**，真实路径是 `view.go` 的 `executeQuery`——**每次执行新开一条连接、跑完关掉**，副作用是跨语句的会话状态（`#temp`、会话变量、`SET` 选项）不保证保留；已在 6.3 表下加注订正。同一轮还订正了 §6.3.2 关于截断标记的那句（见下 D1，文档与实现同时错）。<br>**六条缺陷的共性是「文档以为已经做对了」**，所以既有单测与像素闸门全报不出来：**D1 截断标记从来没在屏幕上出现过**——`applyResult` 写一次带后缀的页签文案，`layoutResultBand` **每帧无条件重写**成不带后缀的版本，而旧单测只调 `applyResult` 不排版所以假绿（用户会把前 1000 行当全量）；修法是文案收口到 `resultTabLabel` 唯一来源，闸门**必须走一帧真实排版**——**第一版闸门就是假绿的**（夹具没写 `page.Status`，`resultActivated()` 为假时结果框整块不排版），是负对照把它戳穿的，这条已写进测试注释当教训。**D2 影响行数被 `_` 接掉**：`executeQuery` 里 `RowsAffected` 丢弃，UPDATE 后只报「耗时 N ms」；新增 `executionSummary` 聚合与纯函数 `executionStatusText`（5 档文案闸门）。**D5 对象树刷新把整棵树重置回连接列表**：改成**原地刷新**——记下展开路径、重建连接列表（新增资产立刻反映）、**逐层**恢复（恢复动作挂在每次加载完成的回调上，因为父节点的子节点在那一刻才被整体替换）；分类文件夹名里带计数（`表 (Tables - 12)`），路径比对必须归一化，否则表数一变就认不出原先展开的那一支；纯逻辑独立成 `schema_refresh.go` 并配四条闸门（归一化、清单口径、恢复、失效收尾——最后一条防的是「连接被删/加载失败时刷新状态永远悬着」，是写闸门时才发现的设计漏洞）。**D6 MySQL 连接显示「T-SQL」**：`dialectLabel` 按文本里有没有 `PL/SQL` 猜，改成读连接类型。**D7 有结果行时反馈全部看不见**：底部状态带让「动作反馈」与「行数统计」互斥，而这个模块没有 toast；改成左右两端同时给，并把两个结果页签的选中态由 `page.ShowMessage` **派生**（原先 `MessageTab.Selected` 只在 `applyResult` 里被置 `false`、**从未置 true**）。**D12 XLS 导出不转义**：`"<td>" + cell + "</td>"` 直接拼，数据库文本是不可信输入，一个含 `</td>` 的值就破表；改走 `html.EscapeString`，顺带把导出文件名改成重名追加编号（同 SFTP 下载的规矩）。<br>**刻意没修两条**并写进 10.2：D3（`EXEC`/`CALL` 的结果集被丢弃、`GO` 批分隔符直接报语法错——要动语句分派与切分器）、D4（多语句只留最后一个结果集，产品语义未定）；导出目录选择器也留待单独一笔（原生选择器住在 `ssh_terminal`，复用要新增持久化设置项，按 8.4 属 MINOR）。**闸门纪律**：六项逐条做过「改坏即红」的负对照，`themecheck` 93 项断言、19 张截图条数不变（只改文案与元数据加载，无像素级改动）；`go vet` amd64/386 零告警；**本轮未出交付产物**——工作区里同时有**另一个会话**正在改 `internal/ui/components/select_box.go` 并新增 `select_box_dismiss_test.go`（实机报回的「下拉点别处不收起」，其 3 条新用例当前是红的），全量 test 因此不是全绿，按 8.3 的纪律不刷新 `bin/`（产物仍是 `1.9.2+ui`）。六条改动全部只读路径，无新增能力，属 PATCH 档但**号不动**（8.4：不出产物就不递增） |
+| 09-24 | **【副本】** 实机报回（附 SQL Server 实时跟踪页截图）：**「sql跟踪和orcale跟踪，下拉选择框，移出选择框点击其他部分，选择框不会收起」**。根因与取证过程见新增的 **3.23**，这里只记结论与两处反直觉。<br>**报回的是两个模块，缺陷在共用组件里**：`components.SelectBox` 的「点外面收起」那块透传命中区登记在 `layoutDropdownOverlay` 里，而选择框住在工具栏 `Band` 内——`Band`/`Card` 先 `op.Record` 再套 `clip.Rect{Max: 容器尺寸}` 重放（`background.go:46-56`），Gio 的命中区是按**重放时**那道裁剪量的（`router.go:788-791` → `pointerCollector.clip`，`hit()` 沿 `a.parent` 逐层求交），于是整块收起区只剩工具栏那 44dp 一条：带子以下的按下**从来没产生过 Press**。弹层自己早就靠 `op.Defer` 逃出了这道裁剪（所以它画得比工具栏高），dismiss 没跟着逃。<br>**两次误判都记进文档**：① 先猜「别的控件把命中截断了」，写了个裸 Flex 夹具，三条用例全绿，据此以为不复现——**夹具必须复刻「工具栏 Band + 下面正文区」**，裸 Flex 没有那道裁剪；② 再猜「矩形铺大就行」，铺到 ±1e6 仍不灵，用一个读同一 tag 事件流的探针看到 `Leave pos=(548,50)`（局部坐标已出带子）才确认是被求交裁掉的。**修法**：dismiss 单独一次 `op.Defer`、登记在弹层**之前**（FIFO ⇒ 弹层更上层），不能再合并进同一次宏——同一次宏里后登记的节点是前一个的后代，点行会一路跳回收起区；另在 `Card` 之前铺一块不透传的 `cardTag` 命中区，接住卡片自己那 4dp 内衬与圆角缺口，与列筛选面板同一手法（`datagrid_filter.go:406-413`）。<br>**顺带发现的第二条症状用户没报**：同一条裁剪把弹层落在带子以下的那些**选项行命中区**也吃掉了——画得出、点不动，跟踪页两个选项就足够垂出去。<br>**闸门**：`select_box_dismiss_test.go` 5 条（带子内空白＝对照、带子下空白、带子下不透明按钮、垂出带子的行仍能落定且不穿透到下面那颗按钮、点卡片内衬不收起）。夹具里按钮前置 400dp 空档，否则「点弹层外空白」与「点按钮」撞成同一落点。两条负对照：dismiss 改回不 defer ⇒ 带子以下两条红；注释掉 `cardTag` ⇒ 内衬那条红。`go test ./internal/... ./cmd/studio` 14 包全绿、gofmt 干净、vet amd64/386 零告警、`themecheck` 93 项/19 张不变（纯命中区改动，无像素变化）。**未提交、未出产物**，与上面那笔一起等拍板重建（PATCH → `1.9.3+ui`） |
 
 ---
 

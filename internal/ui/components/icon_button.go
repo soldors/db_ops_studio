@@ -64,7 +64,7 @@ func (b *IconButton) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 					} else {
 						bg = theme.ColorSurfaceContainerLow
 					}
-					fg = theme.ColorOutline
+					fg = theme.ColorDisabled
 				} else if b.Ghost {
 					bg = color.NRGBA{}
 					if b.click.Hovered() {

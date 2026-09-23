@@ -590,7 +590,7 @@ func (v *View) layoutFormHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions
 	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			lbl := material.Body1(th.Theme, v.formTitle())
-			lbl.Color = theme.ColorPrimary
+			lbl.Color = theme.ColorOnPrimaryContainer
 			lbl.TextSize = unit.Sp(14)
 			lbl.Font.Weight = font.SemiBold
 			return lbl.Layout(gtx)

@@ -30,11 +30,20 @@ type Palette struct {
 	SecondaryContainer   color.NRGBA
 	OnSecondaryContainer color.NRGBA
 
+	// Outline 名义上是「描边色」，但在本工程里它承担的是第三级**文字**墨色
+	// （弱化文字/占位符/hint/图标）；真正的 1px 细线走 OutlineVariant。
+	// 因此它的对比度下限与正文同级，由 TestTextTiersMeetContrastFloor 守门。
 	Outline          color.NRGBA
 	OutlineVariant   color.NRGBA
 	BorderLight      color.NRGBA // 聚焦/激活边框（深 #2A3247 / 浅 #CBD5E1）
 	OnSurface        color.NRGBA
 	OnSurfaceVariant color.NRGBA
+	// Disabled 是第四级、也是最暗的一档墨色，专供禁用控件（Button / IconButton）。
+	// 它必须明显弱于 Outline，否则禁用态会看起来像可用——2026-09-23 抬 Outline 时
+	// 差点踩进去：那之前禁用态与弱化档共用 ColorOutline，抬完两者对比度几乎相等
+	// （6.10 : 6.05），「图标变暗」这个禁用信号就没了。
+	// 对比度按 WCAG 1.4.3 豁免（禁用控件不要求），故闸门只守「明显更弱」这一条。
+	Disabled color.NRGBA
 
 	Success            color.NRGBA
 	SuccessContainer   color.NRGBA
@@ -100,11 +109,17 @@ func DarkPalette() Palette {
 		SecondaryContainer:   color.NRGBA{R: 0x20, G: 0x26, B: 0x36, A: 0xFF}, // #202636 次级容器/边框调
 		OnSecondaryContainer: color.NRGBA{R: 0x94, G: 0xA3, B: 0xB8, A: 0xFF},
 
-		Outline:          color.NRGBA{R: 0x47, G: 0x55, B: 0x69, A: 0xFF}, // #475569 占位/弱化文字
+		// #8291A7 弱化文字/占位符。原任务书取值 #475569 在卡片底（#12141C）上只有
+		// 2.43:1，连 WCAG AA 的一半都不到，实机读起来就是「太淡看不清」；本档承载的
+		// 是地址、连接状态、KPI 副行、空态原因这类真话而不是装饰，所以抬到闸门那 9 种
+		// 承载面上全部 ≥4.5:1（最差 4.85，落在最亮的一级容器 SurfaceContainerHighest
+		// #1F2430 上）。判据见 palette_test.go 的 TestTextTiersMeetContrastFloor。
+		Outline:          color.NRGBA{R: 0x82, G: 0x91, B: 0xA7, A: 0xFF},
 		OutlineVariant:   color.NRGBA{R: 0x20, G: 0x26, B: 0x36, A: 0xFF}, // #202636 1px 细线边框
 		BorderLight:      color.NRGBA{R: 0x2A, G: 0x32, B: 0x47, A: 0xFF}, // #2A3247 聚焦/激活边框
 		OnSurface:        color.NRGBA{R: 0xF1, G: 0xF5, B: 0xF9, A: 0xFF}, // #F1F5F9 主要文字
 		OnSurfaceVariant: color.NRGBA{R: 0x94, G: 0xA3, B: 0xB8, A: 0xFF}, // #94A3B8 次要文字/表头
+		Disabled:         color.NRGBA{R: 0x47, G: 0x55, B: 0x69, A: 0xFF}, // #475569 禁用态墨色（Outline 抬档前的旧值，见 Disabled 字段注释）
 
 		Success:            color.NRGBA{R: 0x10, G: 0xB9, B: 0x81, A: 0xFF}, // #10B981 正常/监听中
 		SuccessContainer:   color.NRGBA{R: 0x0F, G: 0x2E, B: 0x23, A: 0xFF},
@@ -158,11 +173,16 @@ func LightPalette() Palette {
 		SecondaryContainer:   color.NRGBA{R: 0xE2, G: 0xE8, B: 0xF0, A: 0xFF},
 		OnSecondaryContainer: color.NRGBA{R: 0x33, G: 0x41, B: 0x55, A: 0xFF},
 
-		Outline:          color.NRGBA{R: 0x94, G: 0xA3, B: 0xB8, A: 0xFF},
+		// #556377 弱化文字/占位符。原值 #94A3B8 在卡片底（#F1F5F9）上只有 2.34:1，
+		// 与深色档同一处病理；抬到闸门那 9 种承载面上全部 ≥4.5:1（最差 4.89，落在
+		// SurfaceContainerHighest #DFE7EF 上）。BorderLight #CBD5E1 只有当文字底时
+		// 才不够（4.11），而它在本工程里只作描边、不承载文字。
+		Outline:          color.NRGBA{R: 0x55, G: 0x63, B: 0x77, A: 0xFF},
 		OutlineVariant:   color.NRGBA{R: 0xE2, G: 0xE8, B: 0xF0, A: 0xFF}, // #E2E8F0
 		BorderLight:      color.NRGBA{R: 0xCB, G: 0xD5, B: 0xE1, A: 0xFF}, // #CBD5E1
 		OnSurface:        color.NRGBA{R: 0x0F, G: 0x17, B: 0x2A, A: 0xFF}, // #0F172A
 		OnSurfaceVariant: color.NRGBA{R: 0x47, G: 0x55, B: 0x69, A: 0xFF},
+		Disabled:         color.NRGBA{R: 0x94, G: 0xA3, B: 0xB8, A: 0xFF}, // #94A3B8 禁用态墨色（Outline 抬档前的旧值）
 
 		Success:            color.NRGBA{R: 0x05, G: 0x96, B: 0x69, A: 0xFF},
 		SuccessContainer:   color.NRGBA{R: 0xDC, G: 0xFC, B: 0xE7, A: 0xFF},
@@ -248,6 +268,7 @@ func applyPalette(p Palette) {
 	ColorBorderLight = p.BorderLight
 	ColorOnSurface = p.OnSurface
 	ColorOnSurfaceVariant = p.OnSurfaceVariant
+	ColorDisabled = p.Disabled
 
 	ColorSuccess = p.Success
 	ColorSuccessContainer = p.SuccessContainer

@@ -353,9 +353,14 @@ func rightmostErrorInk(img *image.RGBA, x1, y0, y1 int) int {
 }
 
 // hasPrimaryInk 报告矩形 [x0,x1)×[y0,y1) 内是否存在主色笔画。
-// 不能按 #3B82F6 精确比对：10sp 的表头字形笔画只有一两个像素宽，抗锯齿后最饱和的
-// 采样点大约是 #326fd4，永远碰不到容差 ±2。这里改用色相主导判据，而未排序表头的
-// Outline 灰 #475569 连同它向背景的淡出（蓝减红不超过 34）都进不来。
+// 不能按色值精确比对：10sp 的表头字形笔画只有一两个像素宽，抗锯齿后最饱和的
+// 采样点永远碰不到容差 ±2。这里改用色相主导判据，两侧的实际取值与余量是：
+// 已排序表头用 OnPrimaryContainer #60A5FA（蓝减红 154、蓝减绿 85，余量 104/55），
+// 未排序表头的弱化灰是 #8291A7（蓝减红 37、蓝减绿 22，余量 13/8）。
+//
+// ⚠ 未排序那一侧的余量只有 13/8：把弱化档再往亮里抬、或把它调得更偏蓝，都会让
+// 这条断言**静默翻转**成 unsorted_header_ink=true，而报错只说 want true/false。
+// 改 ColorOutline 之前请先按这两个差值代一遍，见 palette.go 的 Outline 注释。
 func hasPrimaryInk(img *image.RGBA, x0, x1, y0, y1 int) bool {
 	for y := y0; y < y1; y++ {
 		for x := x0; x < x1; x++ {

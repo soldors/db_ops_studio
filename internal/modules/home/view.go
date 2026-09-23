@@ -588,7 +588,10 @@ func (v *View) assetCard(gtx gio.Context, th *theme.Theme, card AssetCard) gio.D
 func starTier(hovered, favorite bool) (bg, ink color.NRGBA) {
 	ink = theme.ColorOutline
 	if favorite {
-		ink = theme.ColorPrimary
+		// 收藏档走主色**墨**档而不是 ColorPrimary：同一个 IconStar 字形下，
+		// Primary 在卡底上只有 5.00/4.72，比未收藏的 Outline 灰（5.74/5.58）还暗，
+		// 收藏与否就读反了。这是 2026-09-23 抬灰档带出来的反转，见 3.21。
+		ink = theme.ColorOnPrimaryContainer
 	}
 	if hovered {
 		bg = theme.ColorHoverControl

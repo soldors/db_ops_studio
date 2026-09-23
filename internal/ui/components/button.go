@@ -102,7 +102,9 @@ func (b *Button) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 					lbl := material.Body1(th.Theme, b.Label)
 					lbl.Color = theme.ColorOnSurfaceVariant
 					if !b.Disabled {
-						lbl.Color = theme.ColorPrimary
+						// 文字按钮的「这是可点的动作」只有颜色这一条线索，
+						// 所以走主色墨档而不是 Primary：Primary 当文字只有 5.0/4.72。
+						lbl.Color = theme.ColorOnPrimaryContainer
 					}
 					lbl.TextSize = theme.FontSmall
 					return lbl.Layout(gtx)
@@ -119,7 +121,8 @@ func (b *Button) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			fg = theme.ColorOnSurface
 		}
 		if b.Disabled {
-			fg = theme.ColorOutline
+			// 禁用态走第四级墨色：比弱化档更暗，才不会被读成「可用」。
+			fg = theme.ColorDisabled
 		}
 
 		content := func(gtx gio.Context) gio.Dimensions {

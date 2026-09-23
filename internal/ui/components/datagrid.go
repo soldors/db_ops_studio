@@ -589,8 +589,12 @@ func (g *DataGrid) layoutHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions
 			sorted := g.sorted && g.sortCol == i
 			lbl := material.Body1(th.Theme, g.Columns[i].Title)
 			if sorted {
-				// 排序列用主色标出方向，其余表头保持 Outline 灰。
-				lbl.Color = theme.ColorPrimary
+				// 排序列用「主色墨」标出方向，其余表头保持 Outline 灰。
+				// 这里必须走 OnPrimaryContainer 而不是 Primary：Primary 是**填充色**
+				// （#3B82F6 设计给实心按钮配白字），拿它当文字在表头底上只有 4.67:1，
+				// 比弱化档的灰还淡——2026-09-23 抬灰档之后出现的就是这个反转。
+				// OnPrimaryContainer 在表头底上 6.75（深）/ 7.41（浅），重新压过灰档。
+				lbl.Color = theme.ColorOnPrimaryContainer
 			} else {
 				lbl.Color = theme.ColorOutline
 			}
@@ -602,7 +606,7 @@ func (g *DataGrid) layoutHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions
 				// 箭头单独占一格：窄列（如 64dp 的 SPID）标题被截断时，
 				// 排序方向仍然看得见——把箭头并进标题文本会被省略号一起吃掉。
 				arrow := material.Body1(th.Theme, g.sortIndicator(i))
-				arrow.Color = theme.ColorPrimary
+				arrow.Color = theme.ColorOnPrimaryContainer
 				arrow.TextSize = theme.FontLabel
 				arrow.Font.Weight = font.SemiBold
 				arrow.MaxLines = 1

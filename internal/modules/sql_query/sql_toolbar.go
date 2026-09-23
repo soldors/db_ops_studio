@@ -2,12 +2,12 @@ package sql_query
 
 import (
 	"fmt"
-	"strings"
 
 	gio "gioui.org/layout"
 	"gioui.org/unit"
 	"gioui.org/widget/material"
 
+	"db_ops_studio/internal/config"
 	"db_ops_studio/internal/ui/components"
 	"db_ops_studio/internal/ui/theme"
 )
@@ -49,7 +49,7 @@ func (v *View) layoutSQLToolbarContent(gtx gio.Context, th *theme.Theme, page *Q
 				}),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					text := fmt.Sprintf("%s | UTF-8 | %s", cursorPosition(page), dialectLabel(page.Editor.Text()))
+					text := fmt.Sprintf("%s | UTF-8 | %s", cursorPosition(page), dialectLabelForProfile(v.profileForPage(page)))
 					lbl := material.Body1(th.Theme, text)
 					lbl.Color = theme.ColorOutline
 					lbl.TextSize = unit.Sp(10)
@@ -85,9 +85,23 @@ func cursorPosition(page *QueryPage) string {
 	return fmt.Sprintf("行 %d, 列 %d", line, column)
 }
 
-func dialectLabel(sqlText string) string {
-	if strings.Contains(strings.ToUpper(sqlText), "PL/SQL") {
-		return "PL/SQL"
+// dialectLabelForProfile 按**连接类型**给方言名。
+//
+// 旧实现是 dialectLabel(sqlText)：只看文本里有没有 "PL/SQL"，其余一律报 "T-SQL"，
+// 于是 MySQL 连接的工具栏显示「T-SQL」——方言由连接决定，不由用户写的字决定。
+// 顺带把「连接还没选」这一档显式画成占位符，而不是假装成 T-SQL。
+func dialectLabelForProfile(p *config.ConnectionProfile) string {
+	if p == nil {
+		return "未连接"
 	}
-	return "T-SQL"
+	switch p.Type {
+	case config.ProfileOracle:
+		return "PL/SQL"
+	case config.ProfileMySQL:
+		return "MySQL"
+	case config.ProfileMSSQL:
+		return "T-SQL"
+	default:
+		return "SQL"
+	}
 }

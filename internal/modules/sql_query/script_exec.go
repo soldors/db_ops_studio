@@ -151,6 +151,20 @@ func splitSQLStatements(text string) []string {
 	return stmts
 }
 
+// executionSummary 是一次执行留下的计数。
+//
+// RowsAffected 只累加**写语句**（非查询分派）的结果：DDL 在多数驱动上返回 0，
+// 对 CREATE TABLE 报「影响 0 行」是假话；DML 记的是条数，用来决定文案要不要提
+// 影响行数、以及混合脚本里「另有 N 条写语句」这句要不要出现。
+//
+// 2026-09-23 之前这里的影响行数在调用处被 `_` 接掉，执行 UPDATE 后用户只能看到
+// 「执行成功: 耗时 N ms」——改了几行是无从判断的。
+type executionSummary struct {
+	Statements   int
+	DML          int
+	RowsAffected int64
+}
+
 func isQueryStatement(stmt string) bool {
 	switch firstSQLKeyword(stmt) {
 	case "SELECT", "WITH", "VALUES", "SHOW", "DESCRIBE", "DESC", "EXPLAIN":

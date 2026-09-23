@@ -411,15 +411,18 @@ func TestStarTierKeepsTheTwoAxesIndependent(t *testing.T) {
 			wantBg = theme.ColorHoverControl
 		}
 		if tc.favorite {
-			wantInk = theme.ColorPrimary
+			wantInk = theme.ColorOnPrimaryContainer
 		}
 		if bg != wantBg || ink != wantInk {
 			t.Fatalf("starTier(hovered=%v, favorite=%v) = bg%v ink%v，期望 bg%v ink%v",
 				tc.hovered, tc.favorite, bg, ink, wantBg, wantInk)
 		}
 	}
-	if theme.ColorPrimary == theme.ColorOutline {
-		t.Fatal("主色与占位墨同色，这一档分不出收藏与否")
+	// 收藏档必须是**更醒目**的那一档，不能只是「颜色不同」：2026-09-23 抬弱化档之后
+	// 曾反转成「未收藏 5.74 > 已收藏 5.00」，同一个 IconStar 字形下收藏与否读反了。
+	// 对比度关系本身由 theme 包的 TestPrimaryInkOutranksPlainInk 守，这里只钉 token 选择。
+	if theme.ColorOnPrimaryContainer == theme.ColorOutline {
+		t.Fatal("主色墨与弱化墨同色，这一档分不出收藏与否")
 	}
 }
 

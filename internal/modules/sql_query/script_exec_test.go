@@ -61,12 +61,17 @@ func TestExecuteQueryRunsEveryStatementAndReturnsLastResult(t *testing.T) {
 		"UPDATE t SET x = 1": 3,
 	})
 
-	rs, count, err := v.executeQuery(context.Background(), driverName, "dsn", "SELECT 1; UPDATE t SET x = 1; SELECT 2;", &prof, "", 0)
+	rs, summary, err := v.executeQuery(context.Background(), driverName, "dsn", "SELECT 1; UPDATE t SET x = 1; SELECT 2;", &prof, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count != 3 {
-		t.Fatalf("statement count = %d, want 3", count)
+	if summary.Statements != 3 {
+		t.Fatalf("statement count = %d, want 3", summary.Statements)
+	}
+	// DML 的影响行数必须一路活着到调用方：它原先在 executeQuery 里被 `_` 丢掉，
+	// 于是 UPDATE 之后界面上永远看不到「影响 N 行」。
+	if summary.DML != 1 || summary.RowsAffected != 3 {
+		t.Fatalf("DML 计数 = (%d 条, %d 行), want (1, 3)", summary.DML, summary.RowsAffected)
 	}
 	if got := strings.Join(drv.calls(), " | "); got != "Q:SELECT 1 | E:UPDATE t SET x = 1 | Q:SELECT 2" {
 		t.Fatalf("calls = %q", got)

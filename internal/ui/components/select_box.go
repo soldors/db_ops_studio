@@ -5,6 +5,7 @@ import (
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/op"
+	"gioui.org/op/clip"
 	"image"
 
 	gio "gioui.org/layout"
@@ -49,6 +50,9 @@ type SelectBox struct {
 	reveal bool
 
 	dismissTag int
+	// cardTag 是弹层卡片自身的不透传命中区，只为挡住 dismissTag：卡片里没落在任何行上
+	// 的那几像素（上下 Pad4 内衬、圆角缺口）否则会一路落进整窗的收起区。
+	cardTag int
 	// focusTag 在下拉展开期间持有键盘焦点。不接管的话焦点会留在上一个编辑器
 	// 里，输入法也仍是中文模式，用户点着下拉框敲的字（含 IME 组合串和候选
 	// 提交）会全部落回那个编辑器，表现为「下拉框里打字，字跑到 SQL 文档里」。
@@ -339,6 +343,18 @@ func (s *SelectBox) layoutDropdown(gtx gio.Context, th *theme.Theme) gio.Dimensi
 	gtx.Constraints.Min.Y = height
 	gtx.Constraints.Max.Y = height
 
+	// 卡片自身先占一块不透传命中区：整窗的收起区登记在弹层之前（不是卡片的祖先），
+	// 但卡片里没有行的那几像素——上下 Pad4 内衬、圆角缺口——按下会越过收起区一路落到
+	// 根区域，于是「点下拉自己的内衬」也把它收起了。这里不读事件，只要挡住：
+	// 与列筛选面板的 cardTag 同一手法（datagrid_filter.go:406-413）。
+	width := gtx.Constraints.Max.X
+	if width <= 0 {
+		width = gtx.Constraints.Min.X
+	}
+	area := clip.Rect{Max: image.Pt(width, height)}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &s.cardTag)
+	area.Pop()
+
 	return Card(gtx, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -453,10 +469,13 @@ func (s *SelectBox) layoutDropdownOverlay(gtx gio.Context, th *theme.Theme, offs
 	}
 	// Register a pass-through full-area listener so a click elsewhere closes
 	// the menu without preventing the underlying button or editor from acting.
-	// 这块区域只覆盖弹层以外：录制宏（下面的 op.Record）会把命中链的起点重置回
-	// 根区域，弹层内的行因此不是它的后代，点在行上的按下不会走到这里把菜单收起。
-	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
-	event.Op(gtx.Ops, &s.dismissTag)
+	// 这块区域必须和弹层一样走 op.Defer：选择框住在工具栏的 Band 里，而 Band/Card 先把内容
+	// 录进宏、再套 clip.Rect{Max: 容器尺寸} 重放（background.go:46-56），命中区是按重放时
+	// 那道裁剪量出来的——光把矩形铺大没用，它照样被求交成工具栏那 44dp 一条。点在带子以下
+	// 的空白因此根本不产生 Press，表现为「移出选择框、点界面别处，下拉不收起」。
+	dismiss := op.Record(gtx.Ops)
+	s.layoutDismissArea(gtx)
+	op.Defer(gtx.Ops, dismiss.Stop())
 	// 下拉列表宽度与主选择框保持一致。
 	if mainWidth > 0 {
 		gtx.Constraints.Min.X = mainWidth
@@ -468,7 +487,8 @@ func (s *SelectBox) layoutDropdownOverlay(gtx gio.Context, th *theme.Theme, offs
 	dropdown := macro.Stop()
 
 	// 将“偏移后的下拉列表”再包一层宏，并通过 op.Defer 延迟到当前帧最后绘制，
-	// 这样它不会被后续表单字段覆盖。
+	// 这样它不会被后续表单字段覆盖。defer 先进先出，弹层因此排在收起区之后＝更上层，
+	// 点行上、点卡片内衬都先撞上卡片自己的命中区，不会掉进收起区。
 	var deferred op.CallOp
 	func() {
 		m := op.Record(gtx.Ops)
@@ -481,6 +501,18 @@ func (s *SelectBox) layoutDropdownOverlay(gtx gio.Context, th *theme.Theme, offs
 
 	// 下拉层不参与父级布局尺寸计算。
 	return gio.Dimensions{}
+}
+
+// layoutDismissArea 铺一块覆盖整窗的透传命中区，接住「落在弹层之外」的按下。
+// 矩形只能往大了铺：组件量不到自己相对窗口的位置（同 popupLimit），而这块区域的原点
+// 在选择框左上角，往左上还有一段窗口是负坐标。多铺的部分纯透传，挡不到任何控件——
+// Gio 自己那块根区域用的同样是 ±1e6 的矩形。
+func (s *SelectBox) layoutDismissArea(gtx gio.Context) {
+	pass := pointer.PassOp{}.Push(gtx.Ops)
+	area := clip.Rect{Min: image.Pt(-1e6, -1e6), Max: image.Pt(1e6, 1e6)}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &s.dismissTag)
+	area.Pop()
+	pass.Pop()
 }
 
 func (s *SelectBox) ensureRows(n int) {

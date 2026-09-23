@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/csv"
+	"errors"
 	"fmt"
+	"html"
 	"io"
 	"math"
 	"net"
@@ -214,6 +216,7 @@ type View struct {
 	profileSig              string         // 资产列表指纹（名字+显示串），变化才重建对象浏览器
 	instanceReal            []string       // 与 Instance.Options 平行的真实资产名（菜单项带引擎类型后缀）
 	refreshing              bool
+	reexpand                map[string]struct{} // 原地刷新要恢复的展开路径，见 schema_refresh.go
 	queryRunning            bool
 	exportRunning           bool
 	queryRowLimit           int
@@ -604,20 +607,7 @@ func mysqlDSN(p *config.ConnectionProfile) string {
 	return cfg.FormatDSN()
 }
 
-func (v *View) startRefresh() {
-	if v.refreshing {
-		return
-	}
-	// Refresh resets the browser to the connection list. Connections remain
-	// closed until the user explicitly opens one by double-clicking it.
-	v.schemaRoot = v.newConnectionSchemaRoot()
-	v.invalidateSchemaRows()
-	v.closeSchemaDBs()
-	for path := range v.loading {
-		delete(v.loading, path)
-	}
-	v.syncDatabaseOptions()
-}
+// startRefresh 已改为原地刷新，见 schema_refresh.go。
 
 func (v *View) processButtons(gtx gio.Context) {
 	if v.closeCancel.Clicked().Clicked(gtx) {
@@ -732,7 +722,7 @@ func (v *View) runQuery() {
 	rowLimit := v.queryRowLimit
 
 	go func(page *QueryPage, profile *config.ConnectionProfile, databaseName string) {
-		rs, stmtCount, err := v.executeQuery(ctx, driver, dsn, sqlText, profile, databaseName, rowLimit)
+		rs, summary, err := v.executeQuery(ctx, driver, dsn, sqlText, profile, databaseName, rowLimit)
 		duration := time.Since(start)
 		v.enqueueLoadResult(func() {
 			v.queryRunning = false
@@ -743,17 +733,8 @@ func (v *View) runQuery() {
 				return
 			}
 			v.applyResult(page, rs)
-			if len(rs.Columns) == 0 {
-				if stmtCount > 1 {
-					v.setStatus(fmt.Sprintf("执行成功: %d 条语句，耗时 %d ms", stmtCount, duration.Milliseconds()))
-				} else {
-					v.setStatus(fmt.Sprintf("执行成功: 耗时 %d ms", duration.Milliseconds()))
-				}
-			} else if stmtCount > 1 {
-				v.setStatus(fmt.Sprintf("查询成功: %d 条语句，%d 行，%d 列，耗时 %d ms", stmtCount, len(rs.Rows), len(rs.Columns), duration.Milliseconds()))
-			} else {
-				v.setStatus(fmt.Sprintf("查询成功: %d 行，%d 列，耗时 %d ms", len(rs.Rows), len(rs.Columns), duration.Milliseconds()))
-			}
+			// 文案（含影响行数）由 executionStatusText 一处产出，见它的注释。
+			v.setStatus(executionStatusText(rs, summary, duration))
 			if rs.Truncated {
 				// 截断必须写在脸上：排序和导出都只覆盖已读到的行，
 				// 不说明就等于让用户把前 N 行当成全量结果。
@@ -770,16 +751,16 @@ func (v *View) cancelQuery() {
 	}
 }
 
-func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p *config.ConnectionProfile, databaseName string, rowLimit int) (ResultSet, int, error) {
+func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p *config.ConnectionProfile, databaseName string, rowLimit int) (ResultSet, executionSummary, error) {
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
-		return ResultSet{}, 0, err
+		return ResultSet{}, executionSummary{}, err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return ResultSet{}, 0, err
+		return ResultSet{}, executionSummary{}, err
 	}
 	defer conn.Close()
 
@@ -788,7 +769,7 @@ func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p 
 	// 避免登录阶段因目标库权限/默认库配置导致查询根本没有结果。
 	if p.Type == config.ProfileMSSQL && databaseName != "" {
 		if _, err := conn.ExecContext(ctx, mssqlUseDatabaseSQL(databaseName)); err != nil {
-			return ResultSet{}, 0, err
+			return ResultSet{}, executionSummary{}, err
 		}
 	}
 
@@ -796,34 +777,69 @@ func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p 
 	if p.Type == config.ProfileOracle && databaseName != "" {
 		schema := strings.ReplaceAll(databaseName, "\"", "\"\"")
 		if _, err := conn.ExecContext(ctx, "ALTER SESSION SET CURRENT_SCHEMA = \""+schema+"\""); err != nil {
-			return ResultSet{}, 0, err
+			return ResultSet{}, executionSummary{}, err
 		}
 	}
 	if p.Type == config.ProfileMySQL && databaseName != "" {
 		if _, err := conn.ExecContext(ctx, mysqlUseDatabaseSQL(databaseName)); err != nil {
-			return ResultSet{}, 0, err
+			return ResultSet{}, executionSummary{}, err
 		}
 	}
 
 	statements := splitSQLStatements(sqlText)
 	if len(statements) == 0 {
-		return ResultSet{}, 0, fmt.Errorf("未找到可执行的 SQL 语句")
+		return ResultSet{}, executionSummary{}, fmt.Errorf("未找到可执行的 SQL 语句")
 	}
 	var (
 		lastResult ResultSet
-		executed   int
+		summary    executionSummary
 	)
 	for _, stmt := range statements {
-		rs, hasResult, _, err := executeSQLStatement(ctx, conn, stmt, rowLimit)
+		rs, hasResult, affected, err := executeSQLStatement(ctx, conn, stmt, rowLimit)
 		if err != nil {
-			return ResultSet{}, executed, err
+			return ResultSet{}, summary, err
 		}
-		executed++
+		summary.Statements++
+		if !isQueryStatement(stmt) {
+			// 写语句的影响行数在这里收口；分派谓词与 executeSQLStatement 用的是同一个，
+			// 不另设布尔量，避免两处口径漂移。
+			summary.DML++
+			summary.RowsAffected += affected
+		}
 		if hasResult {
 			lastResult = rs
 		}
 	}
-	return lastResult, executed, nil
+	return lastResult, summary, nil
+}
+
+// executionStatusText 是一次执行的状态栏文案。抽成纯函数是为了让闸门能直接断
+// 「影响行数有没有被报出来」——这段文案原先就地拼在 runQuery 的闭包里，而
+// RowsAffected 在更上游就被丢掉了，所以错了也没人看得见。
+func executionStatusText(rs ResultSet, s executionSummary, d time.Duration) string {
+	elapsed := d.Milliseconds()
+	rows, cols := len(rs.Rows), len(rs.Columns)
+	if cols == 0 {
+		switch {
+		case s.DML > 0 && s.Statements > 1:
+			return fmt.Sprintf("执行成功: %d 条语句，影响 %d 行，耗时 %d ms", s.Statements, s.RowsAffected, elapsed)
+		case s.DML > 0:
+			return fmt.Sprintf("执行成功: 影响 %d 行，耗时 %d ms", s.RowsAffected, elapsed)
+		case s.Statements > 1:
+			return fmt.Sprintf("执行成功: %d 条语句，耗时 %d ms", s.Statements, elapsed)
+		default:
+			return fmt.Sprintf("执行成功: 耗时 %d ms", elapsed)
+		}
+	}
+	if s.DML > 0 {
+		// 混合脚本（先写后查）：结果集与影响行数都是真话，两个都要报。
+		return fmt.Sprintf("查询成功: %d 条语句，%d 行，%d 列（其中 %d 条写语句影响 %d 行），耗时 %d ms",
+			s.Statements, rows, cols, s.DML, s.RowsAffected, elapsed)
+	}
+	if s.Statements > 1 {
+		return fmt.Sprintf("查询成功: %d 条语句，%d 行，%d 列，耗时 %d ms", s.Statements, rows, cols, elapsed)
+	}
+	return fmt.Sprintf("查询成功: %d 行，%d 列，耗时 %d ms", rows, cols, elapsed)
 }
 
 func mssqlUseDatabaseSQL(databaseName string) string {
@@ -876,7 +892,10 @@ func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 		cells := append([]string{strconv.Itoa(i + 1)}, line...)
 		rows = append(rows, components.Row{Cells: cells})
 	}
-	page.Result = ResultSet{Columns: rs.Columns}
+	// Truncated 必须留在页上：「结果集 1」页签的文案每帧由 layoutResultBand 重算，
+	// 只在这里写一次带后缀的标签会被下一帧的无后缀版本冲掉。曾经就是这样——
+	// 「·已截断」从来没在屏幕上出现过，而 §6.3.2 以为已经做对了。
+	page.Result = ResultSet{Columns: rs.Columns, Truncated: rs.Truncated}
 	page.ResultRows = len(rs.Rows)
 	page.ResultBytes = textBytes
 	page.Grid.Columns = cols
@@ -887,9 +906,16 @@ func (v *View) applyResult(page *QueryPage, rs ResultSet) {
 	page.Grid.SetSort(-1, true)
 	page.Grid.ClearFilters()
 	page.ShowMessage = false
-	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行%s)", len(rs.Rows), truncatedSuffix(rs.Truncated))
-	v.MessageTab.Selected = false
-	v.ResultTab.Selected = true
+	v.ResultTab.Label = resultTabLabel(page)
+}
+
+// resultTabLabel 是「结果集 1」页签文案的**唯一**来源。applyResult 写一次、
+// layoutResultBand 每帧再重写一次，两处各算各的就会让「·已截断」活不过一帧。
+func resultTabLabel(page *QueryPage) string {
+	if page == nil {
+		return "结果集 1"
+	}
+	return fmt.Sprintf("结果集 1 (%d 行%s)", page.ResultRows, truncatedSuffix(page.Result.Truncated))
 }
 
 // truncatedSuffix 是结果被行数上限熔断时常驻在页签标题上的标记。
@@ -1137,11 +1163,16 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 				node.Online = false
 				node.Desc = "打开失败"
 				node.Expanded = false
+				// 这一支没加载起来，它下面的展开路径不可能再恢复：一并丢弃，
+				// 否则原地刷新的加载指示会一直转（见 schema_refresh.go）。
+				v.dropReexpandUnder(path)
 				// Loading does not add visible children on failure. The row itself
 				// reads the node state and will be repainted by the queued result.
 			}
 			delete(v.loading, path)
 			diagnostics.Schemaf("expand.ui.done path=%q type=%s ok=%t children=%d total_ms=%d", path, node.NodeType, ok, len(node.Children), time.Since(started).Milliseconds())
+			// 原地刷新是逐层恢复的：这一层挂上之后，才轮到「刷新前展开过的」下一层。
+			v.resumeSchemaReexpand()
 		})
 	}()
 }
@@ -2115,7 +2146,7 @@ func (v *View) exportResult() {
 	}
 	dir := filepath.Join(home, "Downloads")
 	_ = os.MkdirAll(dir, 0o700)
-	path := filepath.Join(dir, fmt.Sprintf("query_%d.%s", time.Now().Unix(), strings.ToLower(format)))
+	path := exportTargetPath(dir, format, time.Now())
 	exportPage := snapshotExportPage(page)
 	targetPage := page
 	v.exportRunning = true
@@ -2216,25 +2247,46 @@ func exportResultCSV(path string, page *QueryPage) error {
 	return w.Error()
 }
 
+// exportResultXLS 写的是 Excel 能直接打开的 HTML 表格（老 .xls 的常见替代做法）。
+//
+// 单元格与列名必须转义：结果集里的文本是**数据库里的不可信输入**，一个含
+// `</td>` 或 `<script>` 的值在不转义时会破表、甚至往文件里注入标签。旧实现
+// 直接拼 `"<td>" + cell + "</td>"`，一行 `a</td><td>b` 就能把表格结构拆掉。
 func exportResultXLS(path string, page *QueryPage) error {
 	var b strings.Builder
-	b.WriteString("<html><head><meta charset=\"utf-8\"></head><body><table border=\"1\">")
+	b.WriteString("<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\"></head><body><table border=\"1\">")
 	if len(page.Grid.Columns) > 0 {
 		b.WriteString("<tr>")
 		for _, c := range page.Grid.Columns {
-			b.WriteString("<th>" + c.Title + "</th>")
+			b.WriteString("<th>" + html.EscapeString(c.Title) + "</th>")
 		}
 		b.WriteString("</tr>")
 	}
 	for _, row := range page.Grid.Rows {
 		b.WriteString("<tr>")
 		for _, cell := range row.Cells {
-			b.WriteString("<td>" + cell + "</td>")
+			b.WriteString("<td>" + html.EscapeString(cell) + "</td>")
 		}
 		b.WriteString("</tr>")
 	}
 	b.WriteString("</table></body></html>")
 	return os.WriteFile(path, []byte(b.String()), 0o600)
+}
+
+// exportTargetPath 在 dir 下按 `query_<unix>.<ext>` 起名，**重名时追加编号**。
+// 与 SFTP 下载同一条规矩：不覆盖已有文件。文件名只到秒，同一秒里连续导出两次
+// 会撞名，而「再导一次」的语义偏偏就是「拿新数据」，静默盖掉前一份最不该发生。
+func exportTargetPath(dir, format string, now time.Time) string {
+	ext := strings.ToLower(format)
+	base := fmt.Sprintf("query_%d", now.Unix())
+	candidate := filepath.Join(dir, base+"."+ext)
+	for i := 1; i < 1000; i++ {
+		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		candidate = filepath.Join(dir, fmt.Sprintf("%s_%d.%s", base, i, ext))
+	}
+	return candidate
 }
 
 func (v *View) syncDatabaseOptions() {
@@ -4096,8 +4148,10 @@ func (v *View) schemaNode(gtx gio.Context, th *theme.Theme, expander, icon, name
 					iconCol := theme.ColorOnSurfaceVariant
 					textCol := theme.ColorOnSurfaceVariant
 					if active {
+						// 图标继续用 Primary（只需 3:1），文字改走主色墨档：
+						// Primary 当文字在卡片底上只有 5.0/4.72，比弱化灰还淡。
 						iconCol = theme.ColorPrimary
-						textCol = theme.ColorPrimary
+						textCol = theme.ColorOnPrimaryContainer
 					}
 					return components.IconText(gtx, th, icon, unit.Dp(13), iconCol, name, unit.Sp(11), textCol, unit.Dp(6))
 				}),
@@ -5023,8 +5077,34 @@ func (v *View) layoutEditorHorizontalScrollbar(gtx gio.Context, th *theme.Theme,
 	return dims
 }
 
+// resultFooterText 是结果框底部状态带的左、右两段文案。
+//
+// 左端是「最近一次动作」的反馈（查询完成 / 已导出 / 已复制 / 截断提示），右端是常驻的
+// 行数耗时统计。旧实现让两者互斥——**有结果行时整条状态带只画统计**，于是「已导出:
+// 路径」这类反馈在这个没有 toast 的模块里根本看不见；抽成纯函数是为了让闸门能断
+// 「两段同时给出来」这件事，而不是靠肉眼看屏幕。
+func resultFooterText(page *QueryPage) (left, right string) {
+	if page == nil {
+		return "", ""
+	}
+	summary := fmt.Sprintf("共 %d 行 | 耗时: %dms", page.ResultRows, page.Duration.Milliseconds())
+	if page.Grid.FilterActive() {
+		// 列筛选只影响视图，所以总数照旧报 M、另报命中 N：只报 N 会让人
+		// 以为结果集变小了，而导出拿到的仍然是 M 行。
+		summary = fmt.Sprintf("共 %d 行 · 命中 %d | 耗时: %dms", page.ResultRows, page.Grid.VisibleRows(), page.Duration.Milliseconds())
+	}
+	status := strings.TrimSpace(page.Status)
+	if status == "" {
+		return summary, ""
+	}
+	if page.ResultRows == 0 {
+		// 没有结果行时右端重复一句「共 0 行」只是噪音。
+		return status, ""
+	}
+	return status, summary
+}
+
 func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	// 垂直 Flex 默认会按子内容的自然宽度计算横向尺寸。
 	// 结果工具栏内容较窄时，结果卡片会被压缩到左侧，剩余区域无法显示结果表格。
 	// 强制使用父容器的可用宽度，让结果窗口与编辑器保持同宽。
 	if gtx.Constraints.Max.X > 0 {
@@ -5046,24 +5126,34 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 				return v.currentPage().Grid.Layout(gtx, th)
 			}),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				text := fmt.Sprintf("共 %d 行 | 耗时: %dms", page.ResultRows, page.Duration.Milliseconds())
-				if page.Grid.FilterActive() {
-					// 列筛选只影响视图，所以总数照旧报 M、另报命中 N：只报 N 会让人
-					// 以为结果集变小了，而导出拿到的仍然是 M 行。
-					text = fmt.Sprintf("共 %d 行 · 命中 %d | 耗时: %dms", page.ResultRows, page.Grid.VisibleRows(), page.Duration.Milliseconds())
-				}
-				if page.Status != "" && page.ResultRows == 0 {
-					text = page.Status
-				}
+				left, right := resultFooterText(page)
 				dims := components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
 					gtx.Constraints.Min.Y = gtx.Dp(theme.StatusBarHeight)
-					return components.VCenterLeft(gtx, func(gtx gio.Context) gio.Dimensions {
-						return gio.Inset{Left: theme.Pad8, Right: theme.Pad8}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-							lbl := material.Body1(th.Theme, text)
-							lbl.Color = theme.ColorOnSurfaceVariant
-							lbl.TextSize = theme.FontCaption
-							return lbl.Layout(gtx)
-						})
+					if gtx.Constraints.Max.X > 0 {
+						gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					}
+					return gio.Inset{Left: theme.Pad8, Right: theme.Pad8}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+						return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+							gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+								// 状态文案可能很长（截断提示带一整句怎么改设置），
+								// 让它独占弹性宽度并按单行省略，右端的统计不被顶掉。
+								lbl := material.Body1(th.Theme, left)
+								lbl.Color = theme.ColorOnSurfaceVariant
+								lbl.TextSize = theme.FontCaption
+								lbl.MaxLines = 1
+								return lbl.Layout(gtx)
+							}),
+							gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+								if right == "" {
+									return gio.Dimensions{}
+								}
+								lbl := material.Body1(th.Theme, right)
+								lbl.Color = theme.ColorOnSurfaceVariant
+								lbl.TextSize = theme.FontCaption
+								lbl.MaxLines = 1
+								return lbl.Layout(gtx)
+							}),
+						)
 					})
 				})
 				components.FillRect(gtx, theme.ColorOutlineVariant, image.Rect(0, 0, dims.Size.X, 1))
@@ -5079,7 +5169,15 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 // 行数标签也在这里刷新——收起态不走 layoutResult，放那边就会停在旧行数。
 func (v *View) layoutResultBand(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	page := v.currentPage()
-	v.ResultTab.Label = fmt.Sprintf("结果集 1 (%d 行)", page.ResultRows)
+	// 文案走唯一来源：这里每帧重写，绝不能自己拼一个不带截断标记的版本。
+	v.ResultTab.Label = resultTabLabel(page)
+	// 两个页签的选中态由 page.ShowMessage **派生**，不靠点击处各自记账：
+	// 原先 applyResult 只写一次（ResultTab=true / MessageTab=false），点「执行消息」
+	// 只翻 ShowMessage 不动这两个标志位，于是那个页签的选中态从来没亮过。
+	if page != nil {
+		v.ResultTab.Selected = !page.ShowMessage
+		v.MessageTab.Selected = page.ShowMessage
+	}
 	return components.Band(gtx, theme.PaneTabHeight, theme.ColorSurfaceContainer, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {

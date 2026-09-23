@@ -24,10 +24,14 @@ var (
 	ColorSecondaryContainer   = DarkPalette().SecondaryContainer   // #202636
 	ColorOnSecondaryContainer = DarkPalette().OnSecondaryContainer // #94A3B8
 
-	ColorOutline          = DarkPalette().Outline          // #475569
-	ColorOutlineVariant   = DarkPalette().OutlineVariant   // #202636
+	ColorOutline          = DarkPalette().Outline          // #8291A7 第三级文字（弱化/占位）
+	ColorOutlineVariant   = DarkPalette().OutlineVariant   // #202636 1px 细线
 	ColorOnSurface        = DarkPalette().OnSurface        // #F1F5F9
 	ColorOnSurfaceVariant = DarkPalette().OnSurfaceVariant // #94A3B8
+
+	// ColorDisabled 是第四级墨色，只给禁用控件用；它刻意比 ColorOutline 更弱，
+	// 「禁用」才不会看起来像「可用」（见 palette.go 的 Disabled 字段注释）。
+	ColorDisabled = DarkPalette().Disabled // #475569
 
 	// ColorBorderLight 聚焦/激活边框（比 OutlineVariant 更亮的一档）。
 	ColorBorderLight = DarkPalette().BorderLight // #2A3247

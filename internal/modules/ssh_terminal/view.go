@@ -2428,7 +2428,9 @@ func (v *View) layoutCrumb(gtx gio.Context, th *theme.Theme, c sftpCrumb, isCurr
 			lbl.Color = theme.ColorOnSurface
 			lbl.Font.Weight = fontpkg.SemiBold
 		} else {
-			lbl.Color = theme.ColorPrimary
+			// 非当前段走主色墨档：它与 isCurrent 的 OnSurface（16.8/16.3）并排，
+			// Primary 当文字只有 5.0/4.72，两档的轻重关系会读反。
+			lbl.Color = theme.ColorOnPrimaryContainer
 		}
 		return lbl.Layout(gtx)
 	}
@@ -2645,7 +2647,7 @@ func (v *View) sftpHeaderCell(gtx gio.Context, th *theme.Theme, key sftpSortKey,
 		lbl.Alignment = align
 		lbl.Color = theme.ColorOnSurfaceVariant
 		if active {
-			lbl.Color = theme.ColorPrimary
+			lbl.Color = theme.ColorOnPrimaryContainer
 			lbl.Font.Weight = fontpkg.SemiBold
 		}
 		return lbl.Layout(gtx)
@@ -2927,7 +2929,9 @@ func (v *View) sftpFileList(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 								lbl.TextSize = unit.Sp(11.5)
 								lbl.MaxLines = 1
 								if ui.entry.IsDir && !isParent {
-									lbl.Color = theme.ColorPrimary
+									// 目录名走主色墨档：它与普通文件名的 OnSurface 并排，
+									// Primary 当文字只有 5.0/4.72，比正文淡一截。
+									lbl.Color = theme.ColorOnPrimaryContainer
 								}
 								return lbl.Layout(gtx)
 							},
@@ -2949,7 +2953,11 @@ func (v *View) sftpFileList(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 									return gio.Dimensions{}
 								}
 								lbl := material.Body1(th.Theme, formatEntryTime(ui.entry.ModTime, now))
-								lbl.Color = theme.ColorOutline
+								// 修改时间与同行的 size 列同为「元数据」一档，走次要墨色。
+								// 原先它是弱化档 ColorOutline，而本行被选中时底是
+								// PrimaryHighlight（主色 16% 蒙色）——弱化档在 6 个强调色
+								// 里有 4 个掉到 4.5 以下（orange 4.37 最差），见 3.21。
+								lbl.Color = theme.ColorOnSurfaceVariant
 								lbl.TextSize = unit.Sp(10)
 								lbl.Alignment = text.End
 								lbl.MaxLines = 1

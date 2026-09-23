@@ -683,7 +683,7 @@ func (v *View) layoutRecentHistory(gtx gio.Context, th *theme.Theme) gio.Dimensi
 							return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 									lbl := material.Body1(th.Theme, entry.Method+"  "+strconv.Itoa(entry.StatusCode))
-									lbl.Color = theme.ColorPrimary
+									lbl.Color = theme.ColorOnPrimaryContainer
 									lbl.TextSize = unit.Sp(10.5)
 									return lbl.Layout(gtx)
 								}),

@@ -58,7 +58,7 @@ var ansiBase = [2][16]color.NRGBA{
 		hex(0x7C, 0x3A, 0xED), // 5  magenta(Purple)
 		hex(0x0E, 0x74, 0x90), // 6  cyan   (cyan-700)
 		hex(0x64, 0x74, 0x8B), // 7  white  (slate-500)
-		hex(0x94, 0xA3, 0xB8), // 8  bright black (Outline：注识字那档灰)
+		hex(0x94, 0xA3, 0xB8), // 8  bright black (固定 slate-400：终端 16 色是独立色表，此槽位有 ≥2.0 的显式豁免，不跟 theme.Outline 一起抬)
 		hex(0x99, 0x1B, 0x1B), // 9  bright red   (OnErrorContainer)
 		hex(0x06, 0x5F, 0x46), // 10 bright green (OnSuccessContainer)
 		hex(0x92, 0x40, 0x0E), // 11 bright yellow(OnWarningContainer)

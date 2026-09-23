@@ -621,7 +621,10 @@ func (v *View) layoutTreeGroup(gtx gio.Context, th *theme.Theme, id settingsNode
 	textCol := theme.ColorOnSurfaceVariant
 	iconCol := theme.ColorOnSurfaceVariant
 	if selected {
-		textCol = theme.ColorPrimary
+		// 文字走主色墨档：选中行的底是 PrimaryHighlight（主色 16% 蒙色），
+		// ColorPrimary 当文字在上面只有 4.11（深）/ 4.00（浅，默认蓝色），不达 AA。
+		// 图标保持 Primary——图标只要 3:1，且这是 settings/view.go 早已确立的分工。
+		textCol = theme.ColorOnPrimaryContainer
 		iconCol = theme.ColorPrimary
 	}
 	return click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
@@ -668,7 +671,7 @@ func (v *View) layoutTreeLeaf(gtx gio.Context, th *theme.Theme, id settingsNodeI
 	hovered := click.Hovered()
 	textCol := theme.ColorOnSurfaceVariant
 	if selected {
-		textCol = theme.ColorPrimary
+		textCol = theme.ColorOnPrimaryContainer
 	}
 	return click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
@@ -777,7 +780,7 @@ func (v *View) layoutSettingsBreadcrumb(gtx gio.Context, th *theme.Theme) gio.Di
 	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			lbl := material.Body1(th.Theme, title)
-			lbl.Color = theme.ColorPrimary
+			lbl.Color = theme.ColorOnPrimaryContainer
 			lbl.TextSize = unit.Sp(13)
 			lbl.Font.Weight = font.SemiBold
 			return lbl.Layout(gtx)
@@ -1169,7 +1172,7 @@ func (v *View) layoutSectionHeader(gtx gio.Context, th *theme.Theme, title, hint
 	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			lbl := material.Body1(th.Theme, title)
-			lbl.Color = theme.ColorPrimary
+			lbl.Color = theme.ColorOnPrimaryContainer
 			lbl.TextSize = unit.Sp(12.5)
 			lbl.Font.Weight = font.SemiBold
 			return lbl.Layout(gtx)
