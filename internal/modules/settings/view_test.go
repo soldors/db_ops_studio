@@ -19,16 +19,6 @@ func TestParsePort(t *testing.T) {
 	}
 }
 
-func TestMSSQLDSN(t *testing.T) {
-	p := config.ConnectionProfile{Type: config.ProfileMSSQL, Host: "127.0.0.1", Port: 1433, User: "sa", Password: "p@ss", Database: "ERP"}
-	dsn := mssqlDSN(p)
-	for _, want := range []string{"sqlserver://", "sa:p%40ss@", "127.0.0.1:1433", "database=ERP"} {
-		if !strings.Contains(dsn, want) {
-			t.Fatalf("dsn %q missing %q", dsn, want)
-		}
-	}
-}
-
 func TestOracleDSN(t *testing.T) {
 	p := config.ConnectionProfile{Type: config.ProfileOracle, Host: "10.0.0.8", Port: 1521, User: "system", Password: "oracle", Service: "ORCL"}
 	dsn := oracleDSN(p)

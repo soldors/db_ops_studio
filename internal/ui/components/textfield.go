@@ -41,8 +41,10 @@ func (t *TextField) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	}
 
 	// 原型输入框：bg-darkops-card + 1px border-darkops-border + rounded(4dp)。
+	// 纵向不做内缩：整格高就是编辑器的可画高度（见 SingleLineEditor 的裁剪说明），
+	// 上下各抠 6dp 会把 28dp 格压成 16dp，拉丁字母的降部正好落在那条线以下。
 	return RoundedBordered(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, gtx.Dp(theme.RadiusSm), func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Top: unit.Dp(6), Right: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Right: unit.Dp(6), Left: unit.Dp(6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 					if t.PrefixIcon == "" {

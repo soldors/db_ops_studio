@@ -340,7 +340,25 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	}
 	// 列筛选浮层排在最后绘制（内部 op.Defer），才不会被表头、行与横向滚动条盖住。
 	g.layoutFilterOverlay(gtx, th)
+	g.clearSelectionIfUnfocused(gtx)
 	return dims
+}
+
+// clearSelectionIfUnfocused 在网格不持有键盘焦点的那一帧抹掉格级选中。
+// 格级选中唯一的消费者是 Ctrl+C，而它挂在 key.Filter{Focus: &g.gridTag} 上：焦点一旦
+// 落到编辑器或别的控件，复制路径当场失效，屏幕上那块主色底就成了没有任何功能跟着的残影。
+//
+// 这里不需要「本帧刚点中」那道闩：点格子时发的 FocusCmd 走的是立即生效路径（路由器在
+// e==nil 时把新状态并入 changes[0]，而 Source.Focused 读的正是 changes[0]），所以赋值
+// 那一帧末尾 Focused 已经是真。这条不是推断——把闩拆掉后四条闸门仍然全绿，且实测在同帧
+// 先让别的控件领走自己的 key.FocusEvent 也拦不住它立即生效。
+func (g *DataGrid) clearSelectionIfUnfocused(gtx gio.Context) {
+	if gtx.Focused(&g.gridTag) {
+		return
+	}
+	g.selectedRow = -1
+	g.selectedCol = -1
+	g.selectedWholeRow = false
 }
 
 // 自适应列宽最多测量前 autoFitSampleRows 行：更长的值一律以省略号呈现，

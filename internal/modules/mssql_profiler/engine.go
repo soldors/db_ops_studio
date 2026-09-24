@@ -7,8 +7,8 @@ import (
 	"database/sql"
 	"encoding/xml"
 	"fmt"
-	"net/url"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"db_ops_studio/internal/config"
+	"db_ops_studio/internal/diagnostics"
 
 	_ "github.com/microsoft/go-mssqldb" // 纯 Go MSSQL 驱动
 )
@@ -184,7 +185,9 @@ func (c XEventSessionConfig) withDefaults() XEventSessionConfig {
 	return c
 }
 
-// EngineConfig 是 SQL Server 连接配置。
+// EngineConfig 是 SQL Server 连接配置。Options 原样带着资产上登记的连接级参数
+// （目前只有 SSL 那几个键），不带它的话「连接配了加密、跟踪却走明文」是一条
+// 不报错的分叉——连接串必须与设置中心、SQL 查询共用同一份实现。
 type EngineConfig struct {
 	Host     string
 	Port     int
@@ -192,6 +195,7 @@ type EngineConfig struct {
 	Password string
 	Database string
 	Instance string
+	Options  map[string]string
 }
 
 // Engine 是 XEvents 采集引擎。
@@ -296,27 +300,17 @@ ALTER EVENT SESSION %s ON SERVER STATE = START;`,
 	return strings.TrimSpace(batch)
 }
 
-// BuildDSN 生成 go-mssqldb 连接串。
+// BuildDSN 生成 go-mssqldb 连接串。实例名之外的部分完全交给 config 那一处真值，
+// 包括 SSL 键「未启用就整段省略」的规则。
 func (e *Engine) BuildDSN() string {
-	u := &url.URL{Scheme: "sqlserver"}
-	host := e.cfg.Host
-	if e.cfg.Port != 0 {
-		host = fmt.Sprintf("%s:%d", host, e.cfg.Port)
-	}
-	if e.cfg.User != "" {
-		u.User = url.UserPassword(e.cfg.User, e.cfg.Password)
-	}
-	u.Host = host
-	q := u.Query()
-	if e.cfg.Database != "" {
-		q.Set("database", e.cfg.Database)
-	}
-	if e.cfg.Instance != "" {
-		q.Set("instance", e.cfg.Instance)
-	}
-	q.Set("app name", config.InternalMSSQLAppName)
-	u.RawQuery = q.Encode()
-	return u.String()
+	return config.MSSQLDSNWithInstance(config.ConnectionProfile{
+		Host:     e.cfg.Host,
+		Port:     e.cfg.Port,
+		User:     e.cfg.User,
+		Password: e.cfg.Password,
+		Database: e.cfg.Database,
+		Options:  e.cfg.Options,
+	}, e.cfg.Instance)
 }
 
 // OpenConnection 打开一条纯 Go TDS 连接。
@@ -396,25 +390,46 @@ func (e *Engine) pollRingBuffer(ctx context.Context) {
 }
 
 func (e *Engine) pollOnce(ctx context.Context) {
+	// 采集跑在独立 goroutine 里：这里的任何 panic 都会带走整个应用，
+	// 而 Oracle 侧的同位置早有 recover 兜底，MSSQL 是唯一的例外。
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			diagnostics.MSSQLf("poll.panic value=%v stack=%s", recovered, debug.Stack())
+		}
+	}()
 	e.mu.Lock()
-	db, name := e.db, e.session.Name
+	db, sess := e.db, e.session
 	e.mu.Unlock()
 	if db == nil {
 		return
 	}
+	name := sess.Name
 	var events []TraceEvent
-	if e.session.Target == XEventTargetEventFile && e.session.EventFilePath != "" {
+	if sess.Target == XEventTargetEventFile && sess.EventFilePath != "" {
 		rows, err := db.QueryContext(ctx, `SELECT CAST(event_data AS nvarchar(max))
-FROM sys.fn_xe_file_target_read_file(@p1, NULL, NULL, NULL)`, e.session.EventFilePath)
+FROM sys.fn_xe_file_target_read_file(@p1, NULL, NULL, NULL)`, sess.EventFilePath)
 		if err != nil {
+			diagnostics.MSSQLf("poll.query_error path=%q error=%v", sess.EventFilePath, err)
 			return
 		}
 		defer rows.Close()
+		// fn_xe_file_target_read_file 是流式表值函数：.xel 被别的会话占用或
+		// 网络盘抖动时 Next 会提前结束，不查 rows.Err() 就把残缺批次当完整批次
+		// 推给界面，操作员看到的是一份「没有别的死锁」的假象。
+		scanErrs := 0
 		for rows.Next() {
 			var raw string
-			if rows.Scan(&raw) == nil {
-				events = append(events, ParseRingBuffer("<RingBufferTarget>"+raw+"</RingBufferTarget>")...)
+			if err := rows.Scan(&raw); err != nil {
+				scanErrs++
+				continue
 			}
+			events = append(events, ParseRingBuffer("<RingBufferTarget>"+raw+"</RingBufferTarget>")...)
+		}
+		if err := rows.Err(); err != nil || scanErrs > 0 {
+			// 残缺批次照常推送：下一轮会从头重读，去重表让补上的事件不重复出现。
+			// 这里只负责把「这一批不完整」记进审计日志，不改变可见结果。
+			diagnostics.MSSQLf("poll.stream_truncated path=%q events=%d scan_errors=%d error=%v",
+				sess.EventFilePath, len(events), scanErrs, err)
 		}
 	} else {
 		var raw string
@@ -526,9 +541,9 @@ func ParseRingBuffer(raw string) []TraceEvent {
 		if ts, err := time.Parse(time.RFC3339Nano, item.Timestamp); err == nil {
 			ev.Timestamp = ts
 		}
-		ev.Hostname = cleanHostname(fields["client_hostname"])
+		ev.Hostname = stripInvisible(fields["client_hostname"])
 		ev.App = fields["client_app_name"]
-		ev.Database = fields["database_name"]
+		ev.Database = stripInvisible(fields["database_name"])
 		ev.Username = fields["username"]
 		ev.SPID = parseInt(first(fields, "session_id", "spid"))
 		ev.DurationMS = parseFloat(fields["duration"]) / 1000

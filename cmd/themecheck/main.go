@@ -23,7 +23,10 @@ import (
 	"gioui.org/io/pointer"
 	gio "gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
 
 	"db_ops_studio/internal/config"
 	"db_ops_studio/internal/modules/home"
@@ -147,6 +150,141 @@ func dropdownLadderShots(w *headless.Window, th *theme.Theme, mode theme.Mode) (
 	frame(mouse(pointer.Move, ladderX, ladderRowY(0)))
 	overRow0 = frame()
 	return overRow2, overRow0
+}
+
+// 勾选框夹具的几何：一行输入框 + 一行勾选框，1dp == 1px。
+const (
+	haloX = 40
+	haloY = 40
+	// 椭圆直径 26dp×4/3 ≈ 34px，扫描盒留 2px 余量。
+	haloSpan = 36
+	// haloRingMinDiff 是「这一格真的在重画」的门槛（反向用：见 checkableRingShots）。
+	// 勾选框的墨色是 ContrastBg，落在纯底上实测差 40 以上；抗锯齿边缘只有个位数，
+	// 所以 8 既不会被 AA 噪声当成「画了东西」，也不会放过「整格根本没画」。
+	haloRingMinDiff = 8
+	// haloMaxAllowedDiff 是「一圈都没画」的容差：撤掉那三行落笔之后，悬停帧/持焦帧与
+	// 静止帧在这 36×36 盒子里应当逐通道相同；留 2 给取整噪声，真画出 27% 蒙色时差值是 40 起。
+	haloMaxAllowedDiff = 2
+)
+
+// checkableRingShots 渲染勾选框五帧：静止、指针压在框上（不按下）、键盘持焦、勾上、取消勾选。
+//
+// 这一档存在的理由是用户第二次报回的那句话——「按钮的背景还是没去掉，再排查一下」。第一版只
+// 收回了焦点，可 vendored material 那一圈是**悬停与持焦共用**的落笔（`checkbox.go:38` 把
+// `Hovered() || gtx.Focused(...)` 一起喂给绘制层），手还压在那一格上时圈照样画。四帧就是把
+// 那三种「指针/焦点都在场」的状态逐个量一遍：都应当与静止帧完全相同。
+//
+// 静止帧与「勾上」帧的色差同时充当**反恒绿夹具**：那 36×36 盒子里必须真画出勾（差值过
+// `haloRingMinDiff`），否则「三帧都相同」这句就是空的——勾没画、框没排版，采样点自然处处相同。
+func checkableRingShots(w *headless.Window, th *theme.Theme, mode theme.Mode) (idle, hover, focused, on, off *image.RGBA, sawOn, sawOff bool, bad string) {
+	theme.SetMode(mode)
+	var (
+		editor widget.Editor
+		box    widget.Bool
+		r      input.Router
+		grant  event.Tag
+	)
+	editor.SetText("SELECT 1")
+	row1Y := haloY + int(theme.InputHeight)
+	frame := func(events ...event.Event) *image.RGBA {
+		for _, e := range events {
+			r.Queue(e)
+		}
+		var ops op.Ops
+		gtx := app.NewContext(&ops, app.FrameEvent{Size: image.Pt(screenW, screenH), Metric: unit.Metric{}})
+		gtx.Source = r.Source()
+		gtx.Constraints = gio.Exact(image.Pt(screenW, screenH))
+		components.Background(gtx, theme.ColorSurface, func(gtx gio.Context) gio.Dimensions {
+			return gio.Inset{Left: unit.Dp(haloX), Top: unit.Dp(haloY)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+				return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						gtx.Constraints.Min.Y = gtx.Dp(theme.InputHeight)
+						gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
+						return components.SingleLineEditor(gtx, th, &editor, "")
+					}),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						if grant != nil {
+							gtx.Execute(key.FocusCmd{Tag: grant})
+						}
+						return components.CheckBox(gtx, th, &box, "滚屏", components.CheckBoxStyle{})
+					}),
+				)
+			})
+		})
+		r.Frame(&ops)
+		return grab(w, &ops)
+	}
+	mouse := func(kind pointer.Kind, x, y int) pointer.Event {
+		ev := pointer.Event{Kind: kind, Position: f32.Pt(float32(x), float32(y)), Source: pointer.Mouse}
+		if kind == pointer.Press {
+			ev.Buttons = pointer.ButtonPrimary
+		}
+		return ev
+	}
+	away := func() *image.RGBA { return frame(mouse(pointer.Move, screenW-10, screenH-10)) }
+	settle := func(tag event.Tag) {
+		grant = tag
+		frame()
+		frame()
+		grant = nil
+	}
+	at := [2]int{haloX + 12, row1Y + 12}
+
+	frame() // 登记命中区
+	settle(&editor)
+	idle = away()
+
+	// 悬停帧：命中区是这一帧登记的，Enter 要到下一帧才投递，所以移过去之后再补一帧取图。
+	// **不按下**——按下去就把勾打上了，那一帧量的不再是不改状态的悬停。
+	frame(mouse(pointer.Move, at[0], at[1]))
+	hover = frame()
+	// 夹具自己先报信：这两条不成立就说明指针没压在框上或者状态被改过，
+	// 下面的「与静止帧相同」全是空断言（恒绿比红更糟）。
+	if !box.Hovered() {
+		bad = "悬停帧里指针没压在勾选框上，量错了"
+		return
+	}
+	if box.Value {
+		bad = "悬停帧不该改状态：勾选框已经被这一趟点过了"
+		return
+	}
+	away()
+
+	settle(&box)
+	focused = away()
+
+	settle(&editor)
+	frame(mouse(pointer.Press, at[0], at[1]))
+	frame(mouse(pointer.Release, at[0], at[1]))
+	on = away()
+	sawOn = box.Value
+	frame(mouse(pointer.Press, at[0], at[1]))
+	frame(mouse(pointer.Release, at[0], at[1]))
+	off = away()
+	sawOff = !box.Value
+	return
+}
+
+// maxDiff 在矩形里找两帧按通道色差最大的那一点。采样点不写死：环到底落在椭圆的
+// 哪一侧取决于图标实测尺寸，猜一个坐标很可能扫在图标笔画上（两帧同色，断言恒绿）。
+func maxDiff(a, b *image.RGBA, x0, y0, x1, y1 int) (int, int, int) {
+	best, bx, by := -1, 0, 0
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			p, q := a.RGBAAt(x, y), b.RGBAAt(x, y)
+			d := abs(int(p.R) - int(q.R))
+			if v := abs(int(p.G) - int(q.G)); v > d {
+				d = v
+			}
+			if v := abs(int(p.B) - int(q.B)); v > d {
+				d = v
+			}
+			if d > best {
+				best, bx, by = d, x, y
+			}
+		}
+	}
+	return bx, by, best
 }
 
 func check(img *image.RGBA, name string, x, y int, wantHex string) {
@@ -752,6 +890,149 @@ func rightmostBright(img *image.RGBA, y, x1 int) int {
 	return -1
 }
 
+// ---- 单行输入框的拉丁降部 ----
+//
+// 编辑器把自己裁在调用方给的那条「高度带」里（vendored widget/text.go 的
+// calculateViewSize：viewSize = Constraints.Constrain(内容高)），fork 又在
+// VerticalOffset 之前推 clip，向下居中还会再啃掉带底几像素。所以「28dp 盒 +
+// 上下各 6dp 内缩」传给编辑器的可画高度只剩 16dp，而本 UI 字体的拉丁墨水约
+// 1.5em——用户在设置中心看到的「文本框内的英文下半部被挡住了」就是这一条。
+//
+// 判据用像素而不是几何：同字族、同字号、给足高度的裸编辑器画出多少行墨水，
+// 框里就该有多少行。两次测量走同一个取样窗（相对文字起点同一段列、上下各让
+// 2px），窗口不一致时参照多扫的字形会被误读成「盒里少了一行」。
+// 负对照是旧几何，它必须仍然少几行——一个测不出已知缺陷的判据等于没有判据。
+
+// fieldInkBand 在 scale 缩放下渲染一格输入框，返回盒体矩形与框内墨迹行。
+// legacy=true 复刻修复前的形状（28dp 盒 + 上下各 6dp 内缩），只作对照用。
+func fieldInkBand(w *headless.Window, th *theme.Theme, scale float32, content string, legacy bool) (image.Rectangle, int, int, int) {
+	var ops op.Ops
+	e := app.FrameEvent{
+		Size:   image.Pt(screenW, screenH),
+		Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale},
+	}
+	gtx := app.NewContext(&ops, e)
+	paint.Fill(gtx.Ops, theme.ColorSurfaceContainer)
+
+	origin := image.Pt(int(20*scale), int(20*scale))
+	trans := op.Offset(origin).Push(gtx.Ops)
+	gtx.Constraints.Max = image.Pt(int(300*scale), int(60*scale))
+	var dims gio.Dimensions
+	if legacy {
+		gtx.Constraints.Min.Y = gtx.Dp(theme.InputHeight)
+		gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
+		gtx.Constraints.Min.X = gtx.Dp(240)
+		gtx.Constraints.Max.X = gtx.Constraints.Min.X
+		var ed widget.Editor
+		ed.SetText(content)
+		dims = components.RoundedBordered(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant,
+			gtx.Dp(theme.RadiusSm), func(gtx gio.Context) gio.Dimensions {
+				return gio.Inset{Top: unit.Dp(6), Right: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(6)}.Layout(gtx,
+					func(gtx gio.Context) gio.Dimensions {
+						return components.SingleLineEditor(gtx, th, &ed, "")
+					})
+			})
+	} else {
+		tf := components.TextField{Width: unit.Dp(240)}
+		tf.Editor.SetText(content)
+		dims = tf.Layout(gtx, th)
+	}
+	trans.Pop()
+
+	img := grab(w, gtx.Ops)
+	box := image.Rect(origin.X, origin.Y, origin.X+dims.Size.X, origin.Y+dims.Size.Y)
+	// 文字从盒左边 6dp 内缩之后起笔。
+	top, bot, rows := inkBand(img, inkWindow(box.Min.X+gtx.Dp(unit.Dp(6)), box.Min.Y, box.Max.Y, scale))
+	return box, top, bot, rows
+}
+
+// refInkBand 给足高度、用同一字族同一字号画同一段文字，量出的就是「这串字自然
+// 有多少行墨水」。它的文字起点与 fieldInkBand 的框内文字对齐在同一列。
+func refInkBand(w *headless.Window, th *theme.Theme, scale float32, content string) (int, int, int) {
+	var ops op.Ops
+	e := app.FrameEvent{
+		Size:   image.Pt(screenW, screenH),
+		Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale},
+	}
+	gtx := app.NewContext(&ops, e)
+	paint.Fill(gtx.Ops, theme.ColorSurfaceContainer)
+
+	origin := image.Pt(int(20*scale), int(20*scale))
+	trans := op.Offset(origin).Push(gtx.Ops)
+	gtx.Constraints.Max = image.Pt(int(300*scale), int(60*scale))
+	var ed widget.Editor
+	ed.SingleLine = true
+	ed.SetText(content)
+	me := material.Editor(th.Theme, &ed, "")
+	me.Font = theme.CurrentUIFont()
+	me.TextSize = unit.Sp(12.5)
+	me.Color = theme.ColorOnSurface
+	me.Layout(gtx)
+	trans.Pop()
+
+	img := grab(w, gtx.Ops)
+	return inkBand(img, inkWindow(origin.X, origin.Y, origin.Y+int(60*scale), scale))
+}
+
+// inkWindow 是两套测量共用的取样窗：横向从文字起笔后 3px 起、宽 110dp，纵向上下
+// 各让 2px 躲开盒的描边与圆角。
+func inkWindow(textStartX, top, bottom int, scale float32) image.Rectangle {
+	x0 := textStartX + 3
+	return image.Rect(x0, top+2, x0+int(110*scale), bottom-2)
+}
+
+// inkBand 返回矩形内「与底色有任何差别」的行首、行尾与行数。阈值放到单通道 4/255：
+// 真被裁掉的行一个像素都不存在，只是抗锯齿太淡的行仍然数得到。
+func inkBand(img *image.RGBA, rect image.Rectangle) (top, bot, rows int) {
+	bg := theme.ColorSurfaceContainer
+	top, bot = -1, -1
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			c := img.RGBAAt(x, y)
+			if abs(int(c.R)-int(bg.R)) > 4 || abs(int(c.G)-int(bg.G)) > 4 || abs(int(c.B)-int(bg.B)) > 4 {
+				if top < 0 {
+					top = y
+				}
+				bot = y
+				rows++
+				break
+			}
+		}
+	}
+	return top, bot, rows
+}
+
+func checkFieldDescenders(w *headless.Window, th *theme.Theme) {
+	// 钉死一档：墨迹判据比的是「与底色有差别」，两档下文字与底色的明暗关系相反，
+	// 跟着上一屏残留的模式走会让这条闸门随机化。
+	theme.SetMode(theme.ModeLight)
+	const content = "pgsql" // p/g/q 三个降部字母，缺哪一行都数得出来
+	for _, scale := range []float32{1.0, 1.25, 1.4, 1.45, 1.5, 1.75, 2.0} {
+		_, _, want := refInkBand(w, th, scale, content)
+		box, top, bot, got := fieldInkBand(w, th, scale, content, false)
+		status := "PASS"
+		if got != want {
+			status = "FAIL"
+			failures++
+		}
+		fmt.Printf("[%s] %-10s scale=%.2f 盒高=%dpx 墨迹=[%d..%d] 行数=%d want=%d\n",
+			status, "field-ink", scale, box.Dy(), top-box.Min.Y, bot-box.Min.Y, got, want)
+	}
+	// 负对照：旧几何在 1.40/1.50/2.00 恰好装得下，拿它当对照等于什么都没断言，
+	// 所以只跑确实会裁的 1.00 与 1.45。
+	for _, scale := range []float32{1.0, 1.45} {
+		_, _, want := refInkBand(w, th, scale, content)
+		_, _, _, got := fieldInkBand(w, th, scale, content, true)
+		status := "PASS"
+		if got >= want {
+			status = "FAIL"
+			failures++
+		}
+		fmt.Printf("[%s] %-10s scale=%.2f 旧几何行数=%d want<%d(裸参照)\n",
+			status, "field-ink-ctl", scale, got, want)
+	}
+}
+
 func save(dir, name string, img image.Image) {
 	f, err := os.Create(filepath.Join(dir, name))
 	if err != nil {
@@ -966,6 +1247,58 @@ func main() {
 		}
 	}
 
+	// ---- 勾选框那一圈背景：任何指针状态下都不许出现 ----
+	// 用户第二次报回「按钮的背景还是没去掉」之后，这一档的量法从「焦点收回来了没有」改成
+	// 「悬停帧／持焦帧／取消勾选帧与静止帧是不是逐像素相同」。四帧里必须**没有一帧**画圈，
+	// 而「没有一帧画圈」这句话单独看是恒绿的（整格没排版也满足），所以第一条断言是反向的
+	// 对照：静止帧与勾上帧在这 36×36 盒子里必须差出勾来，差不到门槛就整组跳过并记 FAIL。
+	for _, tc := range []struct {
+		name string
+		mode theme.Mode
+	}{
+		{"halo-dark", theme.ModeDark},
+		{"halo-light", theme.ModeLight},
+	} {
+		idle, hover, focused, on, off, sawOn, sawOff, bad := checkableRingShots(w, th, tc.mode)
+		x0, y0 := haloX, haloY+int(theme.InputHeight)
+		x1, y1 := x0+haloSpan, y0+haloSpan
+		if bad == "" && (!sawOn || !sawOff) {
+			bad = fmt.Sprintf("点完两下勾=%t→%t，期望 true→false：点击根本没落在勾选框上", sawOn, sawOff)
+		}
+		_, _, drawn := maxDiff(idle, on, x0, y0, x1, y1)
+		if bad == "" && drawn < haloRingMinDiff {
+			bad = fmt.Sprintf("勾上帧与静止帧整盒只差 %d(<%d)：勾选框没排版或采样盒子没盖住它，后面的「没画圈」会是空断言",
+				drawn, haloRingMinDiff)
+		}
+		if bad != "" {
+			failures++
+			fmt.Printf("[FAIL] %-10s 夹具不成立：%s\n", tc.name+":setup", bad)
+			continue
+		}
+		fmt.Printf("[PASS] %-10s 整盒最大色差=%d：勾真的画在这一格里\n", tc.name+":drawn", drawn)
+		for _, c := range []struct {
+			suffix string
+			frame  *image.RGBA
+		}{
+			{"ring-hover", hover},
+			{"ring-focus", focused},
+			{"ring-uncheck", off},
+		} {
+			x, y, d := maxDiff(idle, c.frame, x0, y0, x1, y1)
+			if d > haloMaxAllowedDiff {
+				failures++
+				fmt.Printf("[FAIL] %-10s (%4d,%3d) 与静止帧差 %d(>%d)：这一圈又画出来了\n",
+					tc.name+":"+c.suffix, x, y, d, haloMaxAllowedDiff)
+				continue
+			}
+			fmt.Printf("[PASS] %-10s 整盒与静止帧最大差 %d(<=%d)\n", tc.name+":"+c.suffix, d, haloMaxAllowedDiff)
+		}
+		if tc.mode == theme.ModeLight {
+			save(outDir, "checkbox-hover.png", hover)
+			save(outDir, "checkbox-checked.png", on)
+		}
+	}
+
 	// ---- 页签胶囊三档底色（SQL 页签 / SSH 会话页签共用 components.Chip）----
 	// SSH 会话页签 2026-09-23 挂在这只胶囊上，于是它成了「选中档跟不跟随强调色」的
 	// 第二处现场。和结果网格那档不同，页签选中底是品牌 10% 蒙色（半透明），算不出
@@ -1057,6 +1390,8 @@ func main() {
 		failures++
 	}
 	fmt.Printf("[%s] %-10s 红字右缘=%4d want∈[%d,%d)\n", chainStatus, "chain-wait", chainInk, benchChainColW-60, benchChainColW-20)
+
+	checkFieldDescenders(w, th)
 
 	if failures > 0 {
 		fmt.Printf("FAILED: %d 项像素采样不符\n", failures)

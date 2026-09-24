@@ -47,15 +47,14 @@ type View struct {
 	LocalOnly  widget.Bool
 	AutoScroll widget.Bool
 
-	Grid         *components.DataGrid
-	Events       []TraceEvent
-	rowToEvent   []int
-	selected     int
-	detailTab    int
-	detailTabs   [2]widget.Clickable
-	detailCopy   *components.Button
-	exportOpen   bool
-	exportClicks [3]widget.Clickable
+	Grid       *components.DataGrid
+	Events     []TraceEvent
+	rowToEvent []int
+	selected   int
+	detailTab  int
+	detailTabs [2]widget.Clickable
+	detailCopy *components.Button
+	exportMenu components.ActionMenu
 
 	proxy           *TNSProxy
 	sniff           *Sniffer
@@ -233,7 +232,13 @@ func NewView() *View {
 		v.status = "已清空"
 		v.rowsDirty = true
 	}
-	v.Export.OnClick = func() { v.exportOpen = !v.exportOpen }
+	// 导出菜单与 SQL 跟踪共用 components.ActionMenu：两处以前各写一份，两份都坏过
+	// （Oracle 那份被工具栏 Band 裁掉所以整块看不见），成因见 action_menu.go。
+	v.Export.OnClick = func() { v.exportMenu.Toggle() }
+	for _, f := range exportFormats {
+		v.exportMenu.Items = append(v.exportMenu.Items, f.label)
+	}
+	v.exportMenu.OnSelect = func(i int) { v.export(exportFormats[i].ext) }
 	v.detailCopy.OnClickContext = func(gtx gio.Context) {
 		if ev := v.selectedEvent(); ev != nil {
 			gtx.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(v.detailText(*ev)))})
@@ -395,64 +400,33 @@ func (v *View) layoutToolbarContent(gtx gio.Context, th *theme.Theme) gio.Dimens
 				gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 					if !v.proxyMode() && !v.sniffMode() {
-						cb := material.CheckBox(th.Theme, &v.LocalOnly, "本机")
-						cb.Color, cb.TextSize = theme.ColorOnSurfaceVariant, unit.Sp(10.5)
-						return cb.Layout(gtx)
+						return components.CheckBox(gtx, th, &v.LocalOnly, "本机", components.CheckBoxStyle{
+							Text: theme.ColorOnSurfaceVariant, TextSize: unit.Sp(10.5),
+						})
 					}
 					return gio.Dimensions{}
 				}),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(3)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-					cb := material.CheckBox(th.Theme, &v.AutoScroll, "滚屏")
-					cb.Color, cb.TextSize = theme.ColorOnSurfaceVariant, unit.Sp(10.5)
-					return cb.Layout(gtx)
+					return components.CheckBox(gtx, th, &v.AutoScroll, "滚屏", components.CheckBoxStyle{
+						Text: theme.ColorOnSurfaceVariant, TextSize: unit.Sp(10.5),
+					})
 				}),
 				gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Export.Layout(gtx, th) }),
 			)
 		}),
 	)
-	if !v.exportOpen {
+	if !v.exportMenu.Open() {
 		return main
 	}
-	return gio.Stack{}.Layout(gtx, gio.Stacked(func(gtx gio.Context) gio.Dimensions { return main }), gio.Stacked(func(gtx gio.Context) gio.Dimensions { return v.layoutExportMenu(gtx, th) }))
-}
-
-func (v *View) layoutExportMenu(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	labels, exts := [3]string{"JSON", "CSV", "TRC"}, [3]string{"json", "csv", "trc"}
-	p := gtx
-	p.Constraints.Min.X, p.Constraints.Max.X = gtx.Dp(110), gtx.Dp(110)
-	m := op.Record(gtx.Ops)
-	components.Card(p, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
-		children := make([]gio.FlexChild, 0, 3)
-		for i := range labels {
-			idx := i
-			children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				if v.exportClicks[idx].Clicked(gtx) {
-					v.exportOpen = false
-					v.export(exts[idx])
-				}
-				return v.exportClicks[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-					// 菜单项原本完全不铺底，鼠标划过连一档底色都没有。
-					// 三档底色与墨色全部走 components.OptionVisual，和下拉框同一份判定。
-					bg, ink := components.OptionVisual(false, v.exportClicks[idx].Hovered())
-					return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
-						return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(7), Bottom: unit.Dp(7)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-							lbl := material.Body1(th.Theme, labels[idx])
-							lbl.Color = ink
-							lbl.TextSize = unit.Sp(11)
-							return lbl.Layout(gtx)
-						})
-					})
-				})
-			}))
-		}
-		return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children...)
-	})
-	call := m.Stop()
-	defer op.Offset(image.Pt(gtx.Constraints.Max.X-gtx.Dp(110), gtx.Dp(34))).Push(gtx.Ops).Pop()
-	call.Add(gtx.Ops)
-	return gio.Dimensions{}
+	// 弹层作为 Stack 的第二项、并由 components.ActionMenu 自己 op.Defer 出这一层。
+	// 以前这里是把卡片直接录进工具栏 Band 的宏再重放，于是被
+	// `clip.Rect{Max: 带子尺寸}` 裁成 44dp 里的一条 —— 表现为「点导出没有下拉框」。
+	return gio.Stack{}.Layout(gtx,
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions { return main }),
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions { return v.exportMenu.Layout(gtx, th) }),
+	)
 }
 
 // layoutMain 按原型 view-ora 的分屏：表格直接铺在窗口最底色上，
@@ -862,6 +836,14 @@ func (v *View) stopSniff() {
 	v.Start.Label, v.Start.Icon = "开始嗅探", icons.IconPlay
 	v.status = "已停止"
 	v.invalidateFrame()
+}
+
+// exportFormats 是导出菜单的行序：label 进界面，ext 进落盘文件名。
+// 与 SQL 跟踪同一份行序，两处菜单现在由同一个 components.ActionMenu 画。
+var exportFormats = []struct {
+	label, ext string
+}{
+	{"JSON", "json"}, {"CSV", "csv"}, {"TRC", "trc"},
 }
 
 func (v *View) export(ext string) {

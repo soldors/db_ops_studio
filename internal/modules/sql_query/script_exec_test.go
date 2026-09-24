@@ -43,6 +43,100 @@ func TestSplitSQLStatementsKeepsEmbeddedSemicolons(t *testing.T) {
 	}
 }
 
+// PostgreSQL 的过程体写在 $$…$$ / $tag$…$tag$ 里，体末的分号是过程体自己的。
+// 少这一档不会报错，而是把 CREATE FUNCTION 从中间劈成两条都执行不了的语句——
+// 用户看到的是「语法错误」，脚本本身却是好的。
+func TestSplitSQLStatementsKeepsDollarQuotedBodies(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want []string
+	}{
+		{
+			name: "匿名美元引用",
+			text: "CREATE FUNCTION add_contact() RETURNS trigger AS $$ BEGIN UPDATE t SET n = n + 1; RETURN NEW; END; $$ LANGUAGE plpgsql;SELECT 2;",
+			want: []string{
+				"CREATE FUNCTION add_contact() RETURNS trigger AS $$ BEGIN UPDATE t SET n = n + 1; RETURN NEW; END; $$ LANGUAGE plpgsql",
+				"SELECT 2",
+			},
+		},
+		{
+			name: "带标签的美元引用",
+			text: "CREATE PROCEDURE p() AS $body$ SELECT ';'; $body$;SELECT 2;",
+			want: []string{"CREATE PROCEDURE p() AS $body$ SELECT ';'; $body$", "SELECT 2"},
+		},
+		{
+			name: "标签内的另一种引用不闭合外层",
+			text: "SELECT $outer$ a $$ b; c $outer$ FROM t;SELECT 2;",
+			want: []string{"SELECT $outer$ a $$ b; c $outer$ FROM t", "SELECT 2"},
+		},
+		{
+			name: "占位符不是开串",
+			text: "SELECT $1, $2 FROM t WHERE a = $1;SELECT 2;",
+			want: []string{"SELECT $1, $2 FROM t WHERE a = $1", "SELECT 2"},
+		},
+		{
+			name: "未闭合时保留整段尾巴",
+			text: "SELECT 1;CREATE FUNCTION f() AS $$ BEGIN SELECT 1;",
+			want: []string{"SELECT 1", "CREATE FUNCTION f() AS $$ BEGIN SELECT 1;"},
+		},
+	}
+	for _, tc := range cases {
+		got := splitSQLStatements(tc.text)
+		if len(got) != len(tc.want) {
+			t.Fatalf("%s: 条数 = %d, want %d (%q)", tc.name, len(got), len(tc.want), got)
+		}
+		for i := range tc.want {
+			if got[i] != tc.want[i] {
+				t.Fatalf("%s: 第 %d 条 = %q, want %q", tc.name, i, got[i], tc.want[i])
+			}
+		}
+	}
+}
+
+// 反引号是 MySQL 的引用标识符。库里真有 `订单;明细` 这样的表名，
+// 少了这一档就是把一条 SELECT 劈成两条。
+func TestSplitSQLStatementsKeepsBacktickIdentifiers(t *testing.T) {
+	got := splitSQLStatements("SELECT `a;b`, `c``d` FROM `订单;明细`;SELECT 2;")
+	want := []string{"SELECT `a;b`, `c``d` FROM `订单;明细`", "SELECT 2"}
+	if len(got) != len(want) {
+		t.Fatalf("条数 = %d, want %d (%q)", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("第 %d 条 = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestDollarQuoteTagAtRecognisesOpeners(t *testing.T) {
+	cases := []struct {
+		text string
+		want string
+	}{
+		{"$$ x", "$$"},
+		{"$body$ x", "$body$"},
+		{"$_a1$ x", "$_a1$"},
+		{"$1 x", ""},   // 位置参数
+		{"$1$ x", ""},  // 全是数字的标签在 PG 里不合法，留给 $1 这类占位符
+		{"$tag x", ""}, // 没有闭合的 $
+		{"$", ""},
+		{"$  x$", ""},
+	}
+	for _, tc := range cases {
+		if got := dollarQuoteTagAt(tc.text, 0); got != tc.want {
+			t.Fatalf("dollarQuoteTagAt(%q) = %q, want %q", tc.text, got, tc.want)
+		}
+	}
+	// 只有落在 `$` 上的起点才算开串。
+	if got := dollarQuoteTagAt("a$$b", 1); got != "$$" {
+		t.Fatalf("offset 1 = %q, want $$", got)
+	}
+	if got := dollarQuoteTagAt("a$$b", 0); got != "" {
+		t.Fatalf("offset 0 = %q, want empty", got)
+	}
+}
+
 func TestExecuteQueryRunsEveryStatementAndReturnsLastResult(t *testing.T) {
 	v := newTestView()
 	prof := config.ConnectionProfile{Type: config.ProfileMSSQL}

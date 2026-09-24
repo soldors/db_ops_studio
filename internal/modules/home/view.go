@@ -688,6 +688,8 @@ func assetFootNote(card AssetCard) string {
 		return "Oracle 实例"
 	case config.ProfileMySQL:
 		return "MySQL 实例"
+	case config.ProfilePostgres:
+		return "PostgreSQL 实例"
 	case config.ProfileMSSQL:
 		return "SQL Server 实例"
 	}

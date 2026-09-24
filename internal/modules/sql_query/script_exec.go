@@ -19,6 +19,8 @@ const (
 	sqlQuote      = byte(34)
 	sqlLBracket   = byte(91)
 	sqlRBracket   = byte(93)
+	sqlBacktick   = byte(96)
+	sqlDollar     = byte(36)
 )
 
 // executionSQLText returns the selected SQL when the editor has a non-empty
@@ -51,6 +53,12 @@ func executionSQLText(page *QueryPage) string {
 
 // splitSQLStatements splits a script into executable statements while keeping
 // semicolons inside strings, quoted identifiers and comments intact.
+//
+// 状态机按「哪个方言用什么包标识符/字符串」来枚举，不是按方言分支：
+// '…' 与 "…" 各家通用，[…] 是 T-SQL 的引用标识符，`…` 是 MySQL 的，
+// $tag$…$tag$ 是 PostgreSQL 的美元引用。少一档的后果不是报错而是**从分号处
+// 把一条语句劈成两条**——美元引用里的过程体通常以分号结尾，劈开之后第一句
+// 根本不能执行。
 func splitSQLStatements(text string) []string {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -62,8 +70,10 @@ func splitSQLStatements(text string) []string {
 		inSingleQuote  bool
 		inDoubleQuote  bool
 		inBracket      bool
+		inBacktick     bool
 		inLineComment  bool
 		inBlockComment bool
+		dollarTag      string
 	)
 	for i := 0; i < len(text); i++ {
 		c := text[i]
@@ -83,6 +93,13 @@ func splitSQLStatements(text string) []string {
 				buf.WriteByte(next)
 				i++
 				inBlockComment = false
+			}
+		case dollarTag != "":
+			buf.WriteByte(c)
+			if c == sqlDollar && strings.HasPrefix(text[i:], dollarTag) {
+				buf.WriteString(dollarTag[1:])
+				i += len(dollarTag) - 1
+				dollarTag = ""
 			}
 		case inSingleQuote:
 			buf.WriteByte(c)
@@ -114,6 +131,16 @@ func splitSQLStatements(text string) []string {
 					inBracket = false
 				}
 			}
+		case inBacktick:
+			buf.WriteByte(c)
+			if c == sqlBacktick {
+				if next == sqlBacktick {
+					buf.WriteByte(next)
+					i++
+				} else {
+					inBacktick = false
+				}
+			}
 		default:
 			switch {
 			case c == sqlDash && next == sqlDash:
@@ -135,6 +162,18 @@ func splitSQLStatements(text string) []string {
 			case c == sqlLBracket:
 				buf.WriteByte(c)
 				inBracket = true
+			case c == sqlBacktick:
+				buf.WriteByte(c)
+				inBacktick = true
+			case c == sqlDollar:
+				// 只有真正的 $tag$ 开串才改变状态；`$1` 这类占位符要原样写回。
+				if tag := dollarQuoteTagAt(text, i); tag != "" {
+					buf.WriteString(tag)
+					i += len(tag) - 1
+					dollarTag = tag
+					continue
+				}
+				buf.WriteByte(c)
 			case c == sqlSemicolon:
 				if stmt := strings.TrimSpace(buf.String()); stmt != "" {
 					stmts = append(stmts, stmt)
@@ -149,6 +188,38 @@ func splitSQLStatements(text string) []string {
 		stmts = append(stmts, stmt)
 	}
 	return stmts
+}
+
+// dollarQuoteTagAt 判断 text[i] 处是不是 PostgreSQL 美元引用的开串标记。
+// 合法形态是 $$ 或 $tag$（tag 为字母/数字/下划线，且不能全是数字——那属于
+// $1 这类位置参数，不是开串）。返回标记本身（含两端 $），不是开串则返回空。
+func dollarQuoteTagAt(text string, i int) string {
+	if i < 0 || i >= len(text) || text[i] != sqlDollar {
+		return ""
+	}
+	j := i + 1
+	if j >= len(text) {
+		return ""
+	}
+	if text[j] == sqlDollar {
+		return "$$"
+	}
+	digitsOnly := true
+	for j < len(text) && isDollarTagByte(text[j]) {
+		if !('0' <= text[j] && text[j] <= '9') {
+			digitsOnly = false
+		}
+		j++
+	}
+	// `$1` 后面跟的不是 $：整串里没有闭合标记时，$1 只是位置参数。
+	if digitsOnly || j >= len(text) || text[j] != sqlDollar {
+		return ""
+	}
+	return text[i : j+1]
+}
+
+func isDollarTagByte(c byte) bool {
+	return c == '_' || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9')
 }
 
 // executionSummary 是一次执行留下的计数。

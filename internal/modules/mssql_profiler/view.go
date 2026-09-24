@@ -18,6 +18,7 @@ import (
 	"gioui.org/io/pointer"
 	gio "gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -42,7 +43,6 @@ type View struct {
 	Advanced *components.Button
 	Export   *components.Button
 
-	HostInput           *components.TextField
 	Search              *components.TextField
 	AdvancedApp         *components.TextField
 	AdvancedHost        *components.TextField
@@ -50,13 +50,33 @@ type View struct {
 	AdvancedApply       *components.Button
 	AdvancedCancel      *components.Button
 	advancedOpen        bool
-	exportOpen          bool
 	advancedDismiss     int
-	exportDismiss       int
+	advancedCardTag     int
 	advancedApplication string
 	advancedHostname    string
 	advancedDatabase    string
-	exportClicks        [3]widget.Clickable
+	// advancedRightInset 是「高级筛选」那颗按钮到工具栏内容区右沿的固定内衬之和
+	// （本按钮 + 两道缝 + 搜索框 + 导出键），面板靠它画在按钮正下方，见 advancedAnchor。
+	// 留 0 表示这一帧还没量到——首帧就点开的概率极低（要先有指针事件才可能有点击），
+	// 真遇上了面板贴右沿画，就是改之前的样子，不会画到窗口外。
+	advancedRightInset int
+	// advancedWidths 记下本帧那三颗控件的实测宽度，只喂给上面那个内衬。
+	advancedWidths [3]int
+	// advancedCardSize 是卡片这一帧实际铺出来的尺寸。面板那块命中区要在铺内容**之前**
+	// 就报出矩形，尺寸只能由常量推；这个字段就是那笔推导的收据，
+	// advanced_panel_test.go 拿它钉「推出来的高度 == 实测高度」。
+	advancedCardSize image.Point
+	// LocalOnly 是工具栏的「本机」勾选框，默认勾上：只看这台机器发出的事件。
+	// 它取代了原来那一格预填主机名的文本框——那个框既能看清「现在过滤到哪台机器」，
+	// 又能改，但改一次要清空重填，而 99% 的操作只有「只看本机 / 全部主机」两档。
+	// 与 Oracle 跟踪页的同名控件（oracle_profiler/view.go 的 LocalOnly）同一形状。
+	LocalOnly widget.Bool
+	// localHostName 在 NewView 里取一次 os.Hostname()：filter() 每帧都跑，
+	// 不该为它每帧走一次系统调用。
+	localHostName string
+	// exportMenu 与 Oracle 跟踪共用 components.ActionMenu：两处「导出」下拉以前
+	// 各写一份，两份都坏过，成因见 action_menu.go。
+	exportMenu components.ActionMenu
 
 	OnlyErrors  *components.Chip
 	Deadlocks   *components.Chip
@@ -152,24 +172,24 @@ func NewView() *View {
 	host, _ := os.Hostname()
 	v := &View{
 		Instance:       components.NewSelectBox(nil, icons.IconDatabase),
-		TargetDB:       components.NewSelectBox([]string{"全库事件"}, ""),
+		TargetDB:       components.NewSelectBox([]string{allDatabasesLabel}, ""),
 		Start:          components.NewButton("捕获", icons.IconPlay, components.ButtonFilled),
 		Pause:          components.NewButton("暂停", icons.IconPause, components.ButtonTonal),
 		Clear:          components.NewButton("清空", icons.IconTrash, components.ButtonTonal),
 		Advanced:       components.NewButton("高级筛选", icons.IconSearch, components.ButtonTonal),
 		Export:         components.NewButton("导出", icons.IconExport, components.ButtonTonal),
-		HostInput:      &components.TextField{Placeholder: "全部主机", PrefixIcon: icons.IconServer, SuffixIcon: icons.IconRefresh, Width: unit.Dp(150)},
 		Search:         &components.TextField{Placeholder: "模糊搜索...", PrefixIcon: icons.IconSearch, Width: unit.Dp(170)},
-		AdvancedApp:    &components.TextField{Placeholder: "程序名", PrefixIcon: icons.IconFile, Width: unit.Dp(230)},
-		AdvancedHost:   &components.TextField{Placeholder: "IP / 主机名", PrefixIcon: icons.IconServer, Width: unit.Dp(230)},
-		AdvancedDB:     &components.TextField{Placeholder: "数据库名", PrefixIcon: icons.IconDatabase, Width: unit.Dp(230)},
+		AdvancedApp:    &components.TextField{Placeholder: "程序名", PrefixIcon: icons.IconFile, Width: advancedFieldWidth},
+		AdvancedHost:   &components.TextField{Placeholder: "IP / 主机名", PrefixIcon: icons.IconServer, Width: advancedFieldWidth},
+		AdvancedDB:     &components.TextField{Placeholder: "数据库名", PrefixIcon: icons.IconDatabase, Width: advancedFieldWidth},
 		AdvancedApply:  components.NewButton("应用", icons.IconCheck, components.ButtonFilled),
 		AdvancedCancel: components.NewButton("取消", icons.IconX, components.ButtonTonal),
+		localHostName:  host,
 		selected:       -1,
 		status:         "就绪 | XEvents 会话未启动",
 		rowsDirty:      true,
 	}
-	v.HostInput.Editor.SetText(host)
+	v.LocalOnly.Value = true
 	// Stream tracking starts with automatic follow enabled. Rows are always
 	// kept in chronological order (oldest at the top, newest at the bottom).
 	v.AutoScroll.Value = true
@@ -233,11 +253,7 @@ func NewView() *View {
 		v.status = "已清空"
 		v.rowsDirty = true
 	}
-	v.HostInput.OnSuffixClick = func() {
-		h, _ := os.Hostname()
-		v.HostInput.Editor.SetText(h)
-	}
-	v.Advanced.OnClick = func() { v.advancedOpen = !v.advancedOpen; v.exportOpen = false }
+	v.Advanced.OnClick = func() { v.advancedOpen = !v.advancedOpen; v.exportMenu.Close() }
 	v.AdvancedApply.OnClick = func() {
 		v.advancedApplication = strings.TrimSpace(v.AdvancedApp.Editor.Text())
 		v.advancedHostname = strings.TrimSpace(v.AdvancedHost.Editor.Text())
@@ -249,7 +265,11 @@ func NewView() *View {
 		v.Grid.ScrollTo(0)
 	}
 	v.AdvancedCancel.OnClick = func() { v.advancedOpen = false }
-	v.Export.OnClick = func() { v.exportOpen = !v.exportOpen; v.advancedOpen = false }
+	v.Export.OnClick = func() { v.exportMenu.Toggle(); v.advancedOpen = false }
+	for _, f := range exportFormats {
+		v.exportMenu.Items = append(v.exportMenu.Items, f.label)
+	}
+	v.exportMenu.OnSelect = func(i int) { v.export(exportFormats[i].ext) }
 
 	v.Grid = components.NewDataGrid(traceColumns(), nil)
 	v.detailCopy = components.NewButton("复制", icons.IconExport, components.ButtonTonal)
@@ -325,12 +345,9 @@ func (v *View) Shutdown(ctx context.Context) error {
 }
 
 func (v *View) filter() FilterState {
-	host := strings.TrimSpace(v.advancedHostname)
-	if host == "" {
-		host = strings.TrimSpace(v.HostInput.Editor.Text())
-	}
+	local, host := hostFilters(v.LocalOnly.Value, v.localHostName, v.advancedHostname)
 	return FilterState{
-		Hostname: host, Application: v.advancedApplication, Search: v.Search.Editor.Text(),
+		Hostname: host, LocalHost: local, Application: v.advancedApplication, Search: v.Search.Editor.Text(),
 		Database: v.TargetDB.Current(), DatabaseFilter: v.advancedDatabase, OnlyErrors: v.OnlyErrors.Selected, Deadlocks: v.Deadlocks.Selected,
 		HardcodedSQL: v.Hardcoded.Selected, SlowQueries: v.Slow.Selected, HighReads: v.HighReads.Selected,
 		CursorLoop: v.CursorLoop.Selected, WriteOperation: v.Writes.Selected, RPC: v.RPC.Selected,
@@ -366,9 +383,40 @@ func (v *View) syncProfiles() {
 	v.profileName = names[v.Instance.Selected]
 }
 
+// syncTargetDatabases 把「目标库」下拉的候选换成这一批事件里真的出现过的库。
+// 报回的原话是「下拉只有一个，根据下拉的筛选增加下条件」：改之前它写死一项「全库事件」，
+// 而那串字面量恰好就是 filter.go 里「不按库筛」的哨兵，于是这颗控件**永远不会**改变结果
+// —— 一个只能选「不筛」的下拉。候选取自留存事件而非 sys.databases：后者要凭据、要在
+// 打开这一页就多跑一条查询，而医疗现场的实例常有几百个库，一列全量库名会把要选的那几个埋掉。
+//
+// 只在 rowsDirty 时跑。那是 v.Events 唯一的变更信号（NewView / Clear / drainPending /
+// 行点击都会置位），而同一帧紧跟着的 refreshRows 本来就要把全部事件重排一遍，多这一趟
+// 十来个字符串赋值不在同一个量级上。
+func (v *View) syncTargetDatabases() {
+	if !v.rowsDirty {
+		return
+	}
+	options := databaseOptions(v.Events)
+	if sameOptions(options, v.TargetDB.Options) {
+		return
+	}
+	// 按名字找回正在过滤的那一档：按下标恢复会让「新库排到前面」悄悄换掉条件，
+	// 用户视角是「我没动它，筛出来的库却变了」。
+	picked := v.TargetDB.Current()
+	v.TargetDB.Options = options
+	v.TargetDB.Selected = 0
+	for i, name := range options {
+		if name != allDatabasesLabel && strings.EqualFold(name, picked) {
+			v.TargetDB.Selected = i
+			break
+		}
+	}
+}
+
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.syncProfiles()
 	v.drainPending()
+	v.syncTargetDatabases()
 	if v.rowsDirty || v.filterKey != fmt.Sprintf("%+v", v.filter()) || v.logSelectedSeq != v.selectedSeq {
 		v.refreshRows()
 	}
@@ -413,58 +461,103 @@ func (v *View) layoutToolbarContent(gtx gio.Context, th *theme.Theme) gio.Dimens
 		}),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.HostInput.Layout(gtx, th) }), gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Advanced.Layout(gtx, th) }), gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Search.Layout(gtx, th) }), gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
-				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.Export.Layout(gtx, th) }),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					// 「本机」这一档默认勾上：只看这台机器发出的事件，去掉勾选才看全部主机。
+					// 与 Oracle 跟踪页同名控件同一个形状（复选框＋标签），两页不该长两套。
+					return components.CheckBox(gtx, th, &v.LocalOnly, "本机", components.CheckBoxStyle{
+						Text: theme.ColorOnSurfaceVariant, TextSize: theme.FontSmall,
+					})
+				}), gio.Rigid(gio.Spacer{Width: unit.Dp(9)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					dims := v.Advanced.Layout(gtx, th)
+					v.advancedWidths[0] = dims.Size.X
+					return dims
+				}), gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					dims := v.Search.Layout(gtx, th)
+					v.advancedWidths[1] = dims.Size.X
+					return dims
+				}), gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					dims := v.Export.Layout(gtx, th)
+					v.advancedWidths[2] = dims.Size.X
+					return dims
+				}),
 			)
 		}),
 	)
-	if v.advancedOpen || v.exportOpen {
+	// 这一排是右对齐的（外层 Flex 用 SpaceBetween，而带子把 Min.X 抬成了 Max.X），
+	// 所以「高级筛选」的左沿 = 内容区右沿 − 从它到右沿那几段的宽度。只加它**右边**那几段：
+	// 复选框与它之间那格 9dp 内衬在左沿之外，算进来面板就往左跑偏一截。
+	// 写在 Flex 之后：Flex 布局期间三格的 dims 就填好了，这里读到的是本帧真值。
+	v.advancedRightInset = v.advancedWidths[0] + v.advancedWidths[1] + v.advancedWidths[2] + 2*gtx.Dp(5)
+	if v.advancedOpen || v.exportMenu.Open() {
 		return gio.Stack{}.Layout(gtx,
 			gio.Stacked(func(gtx gio.Context) gio.Dimensions { return main }),
 			gio.Stacked(func(gtx gio.Context) gio.Dimensions {
 				if v.advancedOpen {
 					return v.layoutAdvancedOverlay(gtx, th)
 				}
-				return v.layoutExportOverlay(gtx, th)
+				return v.exportMenu.Layout(gtx, th)
 			}),
 		)
 	}
 	return main
 }
 
-// layoutAdvancedOverlay renders the advanced filter panel without changing
-// the toolbar's measured height. Pointer events are passed through so a click
-// on another control can both dismiss the panel and activate that control.
+// layoutAdvancedOverlay 把高级筛选面板画在「高级筛选」那颗按钮的正下方，
+// 且不改变工具栏的实测高度。三条形状全部照 components.ActionMenu，
+// 不变量的推导（带子重放那道裁剪、defer 先进先出的层序）见 action_menu.go：
+//
+//	① 收起区走 components.DismissArea 并单独 op.Defer。以前它是整层 pointer.PassOp
+//	   包着的一次裸 event.Op，因而继承工具栏 Band 那层 clip.Rect{Max: 带子尺寸}，
+//	   被求成交成 44dp 一条——这就是「移出面板点别处不收起，只有点带子里的模糊搜索才收起」。
+//	② 卡片自己占一块不透传命中区，内衬与圆角缺口里的按下不会掉进收起区。
+//	③ 整层不再套 PassOp，否则弹层覆盖到的位置会穿透点着下面的正文网格。
 func (v *View) layoutAdvancedOverlay(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
-	event.Op(gtx.Ops, &v.advancedDismiss)
-	for {
-		e, ok := gtx.Event(pointer.Filter{Target: &v.advancedDismiss, Kinds: pointer.Press})
-		if !ok {
-			break
-		}
-		if _, ok := e.(pointer.Event); ok {
-			v.advancedOpen = false
-		}
+	dismiss := op.Record(gtx.Ops)
+	components.DismissArea(gtx, &v.advancedDismiss)
+	op.Defer(gtx.Ops, dismiss.Stop())
+	v.pollAdvancedDismiss(gtx)
+
+	// 往下不再看 advancedOpen：poll 可能在本帧就把面板关掉，这一帧照样把卡片排一遍，
+	// 与 action_menu.go:71-75 同一条口径。诚实记一笔：这条今天并不是必需的——下面那块不透传的
+	// 卡片命中区会先拦住落在面板里的按下，收起区收不到它（2026-09-25 把这段改成「收起就早返回」
+	// 跑闸门，全绿，见 6.6.3 对照 D1）。留着是让两份弹层不长成两套，而且哪天有人撤走那块命中区，
+	// 这里不会再是第二个坑。
+	width := gtx.Dp(advancedPanelWidth)
+	if max := gtx.Constraints.Max.X; max > 0 && width > max {
+		width = max
 	}
-	width := gtx.Dp(250)
-	if width > gtx.Constraints.Max.X {
-		width = gtx.Constraints.Max.X
-	}
+	height := gtx.Dp(advancedPanelHeight)
+
+	macro := op.Record(gtx.Ops)
 	popup := gtx
 	popup.Constraints.Min.X, popup.Constraints.Max.X = width, width
-	macro := op.Record(gtx.Ops)
-	components.Card(popup, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(10), Bottom: unit.Dp(10)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+	// 高度**不**钉成 Min==Max==那个常量：钉死了卡片就只会被夹成常量说的那个数，
+	// 「推导出来的高度 == 内容真实高度」那条对账用例会自我循环变成恒绿。让内容自己铺，
+	// 事后拿 cardDims 对账；命中区仍旧用推出来的 height。
+	// 无界要写成一个大 Max，不能写 0：这份 vendored Gio 的 Constraints.Constrain 没有
+	// 「Max==0 视作无界」那道判断（third_party/gioui/layout/layout.go），Flex 收尾会拿它
+	// 夹住总高——写 0 就把卡片夹成 0 高，而 Card 按 dims.Size 裁剪，于是画不出、
+	// 里面每一格的命中区也一起没了（2026-09-25 试出来的一次全红）。
+	popup.Constraints.Min.Y = 0
+	popup.Constraints.Max.Y = advancedPopupMaxHeight
+	// 卡片先占一块不透传的命中区，**再**画内容：命中区排在内容之后会把三格与两颗按钮
+	// 全吞掉（负对照 D2 红在这条上）。有了这块，落在内衬与圆角缺口里的按下才只撞到卡片、
+	// 不掉进收起区；没有它，点面板自己的边就把它收起了。
+	area := clip.Rect{Max: image.Pt(width, height)}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &v.advancedCardTag)
+	area.Pop()
+	cardDims := components.Card(popup, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: theme.Pad12, Right: theme.Pad12, Top: theme.Pad10, Bottom: theme.Pad10}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.AdvancedApp.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(7)}.Layout),
+				gio.Rigid(gio.Spacer{Height: advancedRowGap}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.AdvancedHost.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(7)}.Layout),
+				gio.Rigid(gio.Spacer{Height: advancedRowGap}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.AdvancedDB.Layout(gtx, th) }),
-				gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+				gio.Rigid(gio.Spacer{Height: advancedButtonGap}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.AdvancedCancel.Layout(gtx, th) }),
@@ -475,14 +568,12 @@ func (v *View) layoutAdvancedOverlay(gtx gio.Context, th *theme.Theme) gio.Dimen
 		})
 	})
 	call := macro.Stop()
+	v.advancedCardSize = cardDims.Size
+
 	var deferred op.CallOp
 	func() {
 		m := op.Record(gtx.Ops)
-		x := gtx.Constraints.Max.X - width
-		if x < 0 {
-			x = 0
-		}
-		trans := op.Offset(image.Pt(x, gtx.Dp(34))).Push(gtx.Ops)
+		trans := op.Offset(image.Pt(v.advancedAnchor(width, gtx.Constraints.Max.X), gtx.Dp(advancedOffsetY))).Push(gtx.Ops)
 		call.Add(gtx.Ops)
 		trans.Pop()
 		deferred = m.Stop()
@@ -491,69 +582,74 @@ func (v *View) layoutAdvancedOverlay(gtx gio.Context, th *theme.Theme) gio.Dimen
 	return gio.Dimensions{}
 }
 
-func (v *View) layoutExportOverlay(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
-	event.Op(gtx.Ops, &v.exportDismiss)
+// pollAdvancedDismiss 排空收起区的按下。只认「收起」这一件事：面板里的条件在点
+// 「应用」之前不得生效，否则点别处收起会顺带把没提交的条件改进筛选。
+func (v *View) pollAdvancedDismiss(gtx gio.Context) {
 	for {
-		e, ok := gtx.Event(pointer.Filter{Target: &v.exportDismiss, Kinds: pointer.Press})
+		e, ok := gtx.Event(pointer.Filter{Target: &v.advancedDismiss, Kinds: pointer.Press})
 		if !ok {
-			break
+			return
 		}
 		if _, ok := e.(pointer.Event); ok {
-			v.exportOpen = false
+			v.advancedOpen = false
+			return
 		}
 	}
-	labels := [3]string{"JSON", "CSV", "TRC"}
-	exts := [3]string{"json", "csv", "trc"}
-	width := gtx.Dp(115)
-	popup := gtx
-	popup.Constraints.Min.X, popup.Constraints.Max.X = width, width
-	macro := op.Record(gtx.Ops)
-	components.Card(popup, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
-		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
-			gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
-			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-				children := make([]gio.FlexChild, 0, len(labels))
-				for i := range labels {
-					idx := i
-					children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-						if v.exportClicks[idx].Clicked(gtx) {
-							v.exportOpen = false
-							v.export(exts[idx])
-						}
-						return v.exportClicks[idx].Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-							// 静止档比卡片低一档、悬停档用 HoverControl：整卡同色时鼠标划过没有反馈。
-							bg, ink := components.OptionVisual(false, v.exportClicks[idx].Hovered())
-							return components.Background(gtx, bg, func(gtx gio.Context) gio.Dimensions {
-								return gio.Inset{Left: unit.Dp(12), Right: unit.Dp(12), Top: unit.Dp(7), Bottom: unit.Dp(7)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-									lbl := material.Body1(th.Theme, labels[idx])
-									lbl.Color, lbl.TextSize = ink, unit.Sp(11.5)
-									return lbl.Layout(gtx)
-								})
-							})
-						})
-					}))
-				}
-				return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children...)
-			}),
-			gio.Rigid(gio.Spacer{Height: unit.Dp(4)}.Layout),
-		)
-	})
-	call := macro.Stop()
-	var deferred op.CallOp
-	func() {
-		m := op.Record(gtx.Ops)
-		x := gtx.Constraints.Max.X - width
-		if x < 0 {
-			x = 0
-		}
-		trans := op.Offset(image.Pt(x, gtx.Dp(34))).Push(gtx.Ops)
-		call.Add(gtx.Ops)
-		trans.Pop()
-		deferred = m.Stop()
-	}()
-	op.Defer(gtx.Ops, deferred)
-	return gio.Dimensions{}
+}
+
+// advancedAnchor 是面板左沿相对工具栏内容区左沿的横坐标。
+//
+// 旧实现是 `Max.X - width`（贴内容区右沿），而「高级筛选」右边还排着搜索框与「导出」，
+// 于是面板画到了「导出」底下——用户报的「没有在按钮下方」。往左找那颗按钮的左沿，
+// 只需要一个数：按钮到内容区右沿之间那几段的宽度和，它由 layoutToolbarContent
+// 每帧实测后填进 v.advancedRightInset（那一排是右对齐的，右沿就是内容区右沿）。
+func (v *View) advancedAnchor(width, contentWidth int) int {
+	return advancedPanelX(contentWidth-v.advancedRightInset, width, contentWidth)
+}
+
+// 高级筛选面板的尺寸。宽度与高度都由内容自己那几档常量推出来，因为卡片那块
+// 命中区必须在铺内容**之前**就知道矩形多大（后 push 会盖在行与按钮之上，
+// 把它们全吞掉）——与 ActionMenu 用行数推卡片高度同一手法。
+// advanced_panel_test.go 里有一道闸门钉「推出来的高度 == 卡片实测高度」。
+const (
+	// advancedFieldWidth 是面板里那三格输入框的宽度，面板宽度由它推出来：
+	// 两者各写一个数，改宽输入框时面板就会露出裁切。
+	advancedFieldWidth unit.Dp = 230
+
+	// advancedPanelWidth 不沿用导出菜单的 115dp——那三格输入框会被挤到装不下。
+	advancedPanelWidth = advancedFieldWidth + 2*theme.Pad12
+
+	advancedRowGap      unit.Dp = 7
+	advancedButtonGap           = theme.Pad10
+	advancedPanelInsetY         = theme.Pad10
+
+	advancedPanelHeight = 3*theme.InputHeight + 2*advancedRowGap + advancedButtonGap +
+		theme.ButtonHeight + 2*advancedPanelInsetY
+
+	// advancedPopupMaxHeight 是铺内容时「不限量」的写法（像素），不能拿 0 当无界：
+	// 见 layoutAdvancedOverlay 里那段注释。
+	advancedPopupMaxHeight = 1 << 20
+
+	// advancedOffsetY 与导出菜单取同一档：同一排工具栏上的两份弹层，往下挂的距离
+	// 不该是两个各自漂移的数。
+	advancedOffsetY = components.ActionMenuOffsetY
+)
+
+// advancedPanelX 决定面板的水平落点：与「高级筛选」那颗按钮的左边缘对齐，
+// 往右放不下时贴着内容区右沿回收，再放不下就贴左。
+//
+// 旧实现是 `Max.X - width`（贴内容区右沿）。工具栏里那颗按钮右边还排着搜索框与
+// 「导出」，按钮本身又比面板窄得多，于是面板既不在按钮下方、还盖住了「导出」那一列
+// ——用户报的「没有在按钮下方」这一句（截图 1.13.0+ui）。
+func advancedPanelX(buttonLeft, width, contentWidth int) int {
+	x := buttonLeft
+	if x+width > contentWidth {
+		x = contentWidth - width
+	}
+	if x < 0 {
+		x = 0
+	}
+	return x
 }
 
 // 筛选项排布的缝与行高：chip 之间由 filterInset 提供，filterColGap 是留给行尾
@@ -608,9 +704,9 @@ func (v *View) planFilters(gtx gio.Context, th *theme.Theme) filterPlan {
 	v.wrapMeasures++
 	kids := v.filterWidgets(th)
 	check := func(gtx gio.Context) gio.Dimensions {
-		cb := material.CheckBox(th.Theme, &v.AutoScroll, "滚屏")
-		cb.Color, cb.TextSize = theme.ColorOnSurfaceVariant, theme.FontSmall
-		return cb.Layout(gtx)
+		return components.CheckBox(gtx, th, &v.AutoScroll, "滚屏", components.CheckBoxStyle{
+			Text: theme.ColorOnSurfaceVariant, TextSize: theme.FontSmall,
+		})
 	}
 	widths := components.NaturalWidths(gtx, kids)
 	checkW := components.NaturalWidths(gtx, []gio.Widget{check})[0]
@@ -949,7 +1045,7 @@ func (v *View) startCapture() {
 		v.status = "连接配置缺少主机地址"
 		return
 	}
-	e := NewEngine(EngineConfig{Host: p.Host, Port: p.Port, User: p.User, Password: p.Password, Database: p.Database, Instance: p.Service})
+	e := NewEngine(EngineConfig{Host: p.Host, Port: p.Port, User: p.User, Password: p.Password, Database: p.Database, Instance: p.Service, Options: p.Options})
 	e.SetEventHandler(func(ev TraceEvent) {
 		v.mu.Lock()
 		if len(v.pending) >= maxVisibleEvents {
@@ -981,6 +1077,13 @@ func (v *View) stopCaptureContext(ctx context.Context) {
 	}
 	v.Start.Label, v.Start.Icon = "捕获", icons.IconPlay
 	v.status = "已停止 | XEvents 会话已清理"
+}
+
+// exportFormats 是导出菜单的行序：label 进界面，ext 进落盘文件名。
+var exportFormats = []struct {
+	label, ext string
+}{
+	{"JSON", "json"}, {"CSV", "csv"}, {"TRC", "trc"},
 }
 
 func (v *View) export(ext string) {

@@ -747,10 +747,9 @@ func execProcValueCell(gtx gio.Context, th *theme.Theme, row *execProcParamRow, 
 			ctx = gtx.Disabled()
 		}
 		return gio.Inset{Left: unit.Dp(6)}.Layout(ctx, func(gtx gio.Context) gio.Dimensions {
-			check := material.CheckBox(th.Theme, &row.box, label)
-			check.TextSize = theme.FontBody
-			check.Color = theme.ColorOnSurface
-			dims := check.Layout(gtx)
+			dims := components.CheckBox(gtx, th, &row.box, label, components.CheckBoxStyle{
+				Text: theme.ColorOnSurface, TextSize: theme.FontBody,
+			})
 			if row.box.Value {
 				row.param.Value = "1"
 			} else {

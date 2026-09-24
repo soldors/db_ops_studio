@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 )
@@ -11,11 +12,12 @@ import (
 type ProfileType string
 
 const (
-	ProfileMSSQL  ProfileType = "mssql"
-	ProfileOracle ProfileType = "oracle"
-	ProfileMySQL  ProfileType = "mysql"
-	ProfileAPI    ProfileType = "api"
-	ProfileSSH    ProfileType = "ssh"
+	ProfileMSSQL    ProfileType = "mssql"
+	ProfileOracle   ProfileType = "oracle"
+	ProfileMySQL    ProfileType = "mysql"
+	ProfilePostgres ProfileType = "postgresql"
+	ProfileAPI      ProfileType = "api"
+	ProfileSSH      ProfileType = "ssh"
 
 	// InternalMSSQLAppName identifies SQL connections opened by DB & Ops Studio.
 	// The SQL tracker uses it to hide the tool's own metadata and polling SQL.
@@ -23,7 +25,49 @@ const (
 	// InternalOracleProgramName is sent to Oracle as the client program name
 	// so the Oracle profiler can exclude its own monitoring SQL.
 	InternalOracleProgramName = "DBOpsStudio2026"
+	// InternalPostgresAppName is sent to PostgreSQL as application_name so it
+	// can be recognised in pg_stat_activity the same way as the other engines.
+	InternalPostgresAppName = "DBOpsStudio2026"
 )
+
+// DatabaseProfileTypes lists the SQL-server profile types in UI order.
+// It is the single source of truth for the settings engine dropdown, the
+// "database" asset filter and every ProfilesByTypes call, so adding a dialect
+// means appending here only. Existing indexes must stay stable: the dropdown
+// writes the value it points at, not the row the user saw.
+var DatabaseProfileTypes = []ProfileType{
+	ProfileMSSQL,
+	ProfileOracle,
+	ProfileMySQL,
+	ProfilePostgres,
+}
+
+// AllProfileTypes lists every accepted Profile.Type, in UI order.
+var AllProfileTypes = append(append([]ProfileType{}, DatabaseProfileTypes...),
+	ProfileAPI, ProfileSSH)
+
+// Known reports whether the type is one this build understands.
+// A profile loaded from a newer config file fails here rather than silently
+// falling into a dialect-specific default branch.
+func (t ProfileType) Known() bool {
+	for _, known := range AllProfileTypes {
+		if t == known {
+			return true
+		}
+	}
+	return false
+}
+
+// IsDatabase reports whether the type is a SQL engine that the query,
+// profiler and settings "database" tabs all treat as one family.
+func (t ProfileType) IsDatabase() bool {
+	for _, db := range DatabaseProfileTypes {
+		if t == db {
+			return true
+		}
+	}
+	return false
+}
 
 // profileCache 是全局 Profile 缓存，供设置中心与其他模块共享已保存的资产。
 var profileCache struct {
@@ -132,6 +176,12 @@ type ConnectionProfile struct {
 	Options  map[string]string `json:"options,omitempty"`
 }
 
+// Option 读一个连接级附加参数。SSL 那几个键全都可能整键缺席（缺席与空串在两家的
+// 驱动里语义不同，见 dsn.go），所以取值统一走这里，不在各处重复判空。
+func (p ConnectionProfile) Option(key string) string {
+	return p.Options[key]
+}
+
 // OracleService returns the configured Oracle service name, accepting legacy
 // profiles that stored it in Database or in Options.
 func (p ConnectionProfile) OracleService() string {
@@ -170,6 +220,9 @@ func (p *ConnectionProfile) Validate() error {
 	}
 	if p.Type == "" {
 		return errors.New("config: profile.type 不能为空")
+	}
+	if !p.Type.Known() {
+		return fmt.Errorf("config: profile.type 未知连接类型 %q", string(p.Type))
 	}
 	return nil
 }

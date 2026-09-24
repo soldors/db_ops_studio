@@ -46,6 +46,13 @@ func ChooseLocalFolder() (string, error) {
 	return chooseLocalFolderProcess()
 }
 
+// ChooseLocalFile opens the native single-file picker. An empty path with a nil
+// error means the user cancelled. Callers must run it outside Gio's frame loop
+// (see settings.View.openSSHFolderPicker for the goroutine + channel pattern).
+func ChooseLocalFile() (string, error) {
+	return chooseLocalFile()
+}
+
 // RunLocalFolderPickerProcess runs the native picker in the helper process
 // and writes the selected UTF-8 path to stdout. A zero exit code with no
 // output means that the user cancelled the dialog.

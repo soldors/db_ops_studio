@@ -40,34 +40,15 @@ func TestMySQLSchemaTreeUsesDatabaseAsScope(t *testing.T) {
 }
 
 func TestMySQLSchemaActions(t *testing.T) {
-	v := newTestView()
 	p := &config.ConnectionProfile{Type: config.ProfileMySQL}
 	table := &SchemaNode{Name: "orders", Kind: SchemaTable, Database: "sales", Payload: "sales"}
 	qualifiedTable := quoteMySQLIdentifier("sales") + "." + quoteMySQLIdentifier("orders")
-	if got := v.schemaNodeObjectName(table, p); got != qualifiedTable {
-		t.Fatalf("qualified name = %q", got)
-	}
 	rename, err := schemaRenameSQL(table, "orders_archive", p)
 	wantRename := "RENAME TABLE " + qualifiedTable + " TO " + quoteMySQLIdentifier("sales") + "." + quoteMySQLIdentifier("orders_archive") + ";"
 	if err != nil || rename != wantRename {
 		t.Fatalf("rename SQL = %q, err = %v", rename, err)
 	}
-	view := &SchemaNode{Name: "active_orders", Kind: SchemaView, Database: "sales"}
-	viewName := quoteMySQLIdentifier("sales") + "." + quoteMySQLIdentifier("active_orders")
-	if got := v.schemaMenuSQL("source", view, viewName, p); got != "SHOW CREATE VIEW "+viewName+";" {
-		t.Fatalf("view source SQL = %q", got)
-	}
-	procedure := &SchemaNode{Name: "refresh_orders", Kind: SchemaProcedure, Database: "sales"}
 	procedureName := quoteMySQLIdentifier("sales") + "." + quoteMySQLIdentifier("refresh_orders")
-	// 执行存储过程不再吐一句裸 CALL：右键动作改开图形弹窗，菜单这一层没有 SQL 生成。
-	if got := v.schemaMenuSQL("execute_procedure", procedure, procedureName, p); got != "" {
-		t.Fatalf("procedure SQL = %q, want empty (dialog owns it)", got)
-	}
-	function := &SchemaNode{Name: "order_total", Kind: SchemaFunction, Database: "sales"}
-	functionName := quoteMySQLIdentifier("sales") + "." + quoteMySQLIdentifier("order_total")
-	if got := v.schemaMenuSQL("source", function, functionName, p); got != "SHOW CREATE FUNCTION "+functionName+";" {
-		t.Fatalf("function source SQL = %q", got)
-	}
 	if got := mysqlShowCreateSQL(SchemaProcedure, "sales", "refresh_orders"); got != "SHOW CREATE PROCEDURE "+procedureName {
 		t.Fatalf("show create SQL = %q", got)
 	}

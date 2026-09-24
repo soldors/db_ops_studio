@@ -1370,7 +1370,7 @@ func (v *View) layoutEditorToggle(gtx gio.Context, th *theme.Theme, state *widge
 	value := state.Value
 	dims := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-			return material.CheckBox(th.Theme, state, label).Layout(gtx)
+			return components.CheckBox(gtx, th, state, label, components.CheckBoxStyle{})
 		}),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			if hint == "" {

@@ -146,6 +146,10 @@ func EngineBadge(t config.ProfileType) string {
 		return "ORACLE"
 	case config.ProfileMySQL:
 		return "MYSQL"
+	case config.ProfilePostgres:
+		// 显式列出而不是落到 default：default 返回原始小写值，
+		// 而 assetOrder 按字符串排序，小写徽章会整排跑到所有大写徽章前面。
+		return "POSTGRESQL"
 	case config.ProfileSSH:
 		return "SSH"
 	case config.ProfileAPI:
@@ -177,7 +181,7 @@ func CardFromProfile(p config.ConnectionProfile, favorite, monitored bool, statu
 		if svc := p.OracleService(); svc != "" {
 			card.Address = joinAddr(card.Address, svc)
 		}
-	case config.ProfileMySQL, config.ProfileMSSQL:
+	case config.ProfileMySQL, config.ProfileMSSQL, config.ProfilePostgres:
 		card.Address = joinHostPort(p.Host, p.Port)
 		if p.Database != "" {
 			card.Address = joinAddr(card.Address, p.Database)

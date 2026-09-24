@@ -239,7 +239,7 @@ func (v *View) startSchemaDDLExport(node *SchemaNode) {
 			if page.Connection == "" {
 				page.Connection = profile.Name
 			}
-			page.Database = databaseName
+			v.applyNodeScopeToPage(page, node)
 			v.syncDatabaseOptions()
 			v.syncEnvironmentSelection()
 			page.Status = "已生成建表语句"
@@ -277,7 +277,7 @@ func (v *View) startSchemaSourceView(node *SchemaNode) {
 			if page.Connection == "" {
 				page.Connection = profile.Name
 			}
-			page.Database = databaseName
+			v.applyNodeScopeToPage(page, node)
 			v.syncDatabaseOptions()
 			v.syncEnvironmentSelection()
 			page.Status = "已加载完整源码"
@@ -337,6 +337,14 @@ func (v *View) loadSchemaSource(ctx context.Context, node *SchemaNode, p *config
 		if err != nil {
 			return "", err
 		}
+	case config.ProfilePostgres:
+		// 视图走 pg_get_viewdef、函数与存储过程走 pg_get_functiondef，都是单列单行，
+		// 所以和 MSSQL/Oracle 共用下面的 row.Scan 那一路。
+		sqlText := postgresSourceSQL(node)
+		if sqlText == "" {
+			return "", fmt.Errorf("PostgreSQL %s 没有可用的源码查询", schemaObjectKeyword(node.Kind))
+		}
+		row = conn.QueryRowContext(ctx, sqlText)
 	default:
 		return "", fmt.Errorf("不支持的数据库类型 %q", p.Type)
 	}
@@ -354,25 +362,74 @@ func (v *View) loadSchemaSource(ctx context.Context, node *SchemaNode, p *config
 	return source, nil
 }
 
+// schemaSourceSupportedDialect 就是上面那个 switch 的定义域，右键菜单据此决定要不要
+// 给「查看源码」。接入一家新方言的源码查询时记得同时在这里加一档。
+func schemaSourceSupportedDialect(typ config.ProfileType) bool {
+	switch typ {
+	case config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL, config.ProfilePostgres:
+		return true
+	}
+	return false
+}
+
+// schemaRenameSupportedDialect 是 schemaRenameSQL 与 generateTableDDL 两个 switch 的
+// 共同定义域（这两处一直是同三家方言成对出现，PG 的重命名与建表脚本还没接）。「重命名」
+// 和「导出表结构」据此收口。
+func schemaRenameSupportedDialect(typ config.ProfileType) bool {
+	switch typ {
+	case config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL:
+		return true
+	}
+	return false
+}
+
+// schemaNodeProfile 找出对象树节点归属的资产：先看节点自己记录的连接名，再看当前
+// 页签，最后退回工具栏选中的资产。右键菜单和动作执行共用这一条链，两处不能各查各的。
+func (v *View) schemaNodeProfile(node *SchemaNode) *config.ConnectionProfile {
+	if node != nil {
+		if p := v.profileByName(node.Connection); p != nil {
+			return p
+		}
+	}
+	return v.profileForPage(v.currentPage())
+}
+
 func (v *View) schemaActionTarget(node *SchemaNode) (*config.ConnectionProfile, string, string, string, error) {
 	if node == nil {
 		return nil, "", "", "", fmt.Errorf("对象不存在")
 	}
-	p := v.profileByName(node.Connection)
-	if p == nil {
-		p = v.profileForPage(v.currentPage())
-	}
+	p := v.schemaNodeProfile(node)
 	if p == nil {
 		return nil, "", "", "", fmt.Errorf("请先在设置中维护数据库资产")
 	}
 	profile := *p
 	databaseName := node.DatabaseOrPayload()
-	if profile.Type == config.ProfileOracle {
+	switch profile.Type {
+	case config.ProfileOracle:
+		// Oracle 的「作用域」是 Schema 而不是库：用 ALTER SESSION 切。
+		// 绝不能退回 profile.Database。
 		if node.Schema != "" {
 			databaseName = node.Schema
 		}
-	} else if databaseName == "" {
-		databaseName = profile.Database
+	case config.ProfilePostgres:
+		// PG 同上，只是切法是 search_path。这里必须走 postgresNodeSchema 而不是
+		// 「node.Schema 非空才用它」：新加的库节点 Payload 就是库名，而它 Schema
+		// 那一格是空的——条件式判断会把库名原样送进 search_path，PG 对认不出的
+		// 项不报错也不提示，之后所有非限定名都解析不到（§6.14.1 ③）。
+		databaseName = postgresNodeSchema(node)
+	default:
+		if databaseName == "" {
+			databaseName = profile.Database
+		}
+	}
+	if profile.Type == config.ProfilePostgres {
+		// PG 的目录视图是每库一份的，动作必须连到节点所属的那个库：在 lingshu 库里点
+		// 视图「查看源码」而查询发往 postgres 库，pg_get_viewdef 的 regclass 会去解析
+		// 另一个库里的同名对象——读到别的库的定义比直接报错更坏（§6.14.1 ③）。
+		// 上面那一格（databaseName）仍然是 Schema：它只喂 search_path，不收库名。
+		if db := postgresNodeDatabase(node); db != "" {
+			profile.Database = db
+		}
 	}
 	if profile.Type == config.ProfileMSSQL {
 		// Login against the profile's default database, then switch to the
@@ -564,25 +621,12 @@ func prepareSchemaActionTarget(ctx context.Context, conn *sql.Conn, p *config.Co
 	if p == nil || conn == nil {
 		return fmt.Errorf("数据库连接无效")
 	}
-	switch p.Type {
-	case config.ProfileMSSQL:
-		if databaseName != "" {
-			_, err := conn.ExecContext(ctx, mssqlUseDatabaseSQL(databaseName))
-			return err
-		}
-	case config.ProfileOracle:
-		if databaseName != "" {
-			schema := strings.ReplaceAll(databaseName, `"`, `""`)
-			_, err := conn.ExecContext(ctx, `ALTER SESSION SET CURRENT_SCHEMA = "`+schema+`"`)
-			return err
-		}
-	case config.ProfileMySQL:
-		if databaseName != "" {
-			_, err := conn.ExecContext(ctx, mysqlUseDatabaseSQL(databaseName))
-			return err
-		}
+	stmt := sessionContextSQL(p, databaseName)
+	if stmt == "" {
+		return nil
 	}
-	return nil
+	_, err := conn.ExecContext(ctx, stmt)
+	return err
 }
 
 func schemaRenameSQL(node *SchemaNode, newName string, p *config.ConnectionProfile) (string, error) {

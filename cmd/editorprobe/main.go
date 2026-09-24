@@ -1,11 +1,20 @@
 // Command editorprobe 无头渲染单行编辑器盒并逐像素扫描墨水行，
-// 验证文字/占位符/选区相对盒体的垂直居中。仅开发诊断用。
+// 验证文字/占位符相对盒体的垂直居中。仅开发诊断用。
+//
+// 局限：gioui.org/gpu/headless 的 Window 只把 ops 交给 GPU 画一遍，不跑 input
+// 事件路由，因此本命令里所有 key.FocusCmd 都是空操作，gtx.Focused(tag) 恒为假。
+// widget.Editor 的选区背景与光标都要求焦点（paintSelection 非焦点直接 return），
+// 所以这两样在这里量不到；需要跨帧事件时用 internal/ui/components 里的
+// input.Router 夹具（router_harness_test.go），或落到实机验收。
 package main
 
 import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
 
 	"gioui.org/app"
 	"gioui.org/gpu/headless"
@@ -157,7 +166,355 @@ func report(scale float32, name string, content, hint string, selectAll bool) {
 		scale, name, res.inkTop, res.inkBottom, center, boxCenter, center-boxCenter)
 }
 
+// dumpFields 把真实输入框的两种可读状态（正文 / 空态占位符）按 6 倍放大存成
+// PNG，用来看正文是否落在整格正中、降部是否完整。选区与光标见文件头的局限说明：
+// 无头窗口拿不到焦点，这两样画不出来。
+func dumpFields(scale float32) {
+	const zoom = 6
+	w, err := headless.NewWindow(420, 280)
+	if err != nil {
+		fmt.Println("FATAL:", err)
+		return
+	}
+	defer w.Release()
+	theme.SetMode(theme.ModeLight)
+	th := theme.New()
+
+	names := []string{"field-text", "field-hint"}
+	var tfs [2]components.TextField
+	for i, name := range names {
+		tfs[i].Width = unit.Dp(240)
+		if name == "field-hint" {
+			tfs[i].Placeholder = "例如：生产-ERP主库"
+		} else {
+			tfs[i].Editor.SetText("pgsql")
+		}
+	}
+	boxes := make([]image.Rectangle, len(names))
+
+	var ops op.Ops
+	e := app.FrameEvent{Size: image.Pt(420, 280), Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale}}
+	gtx := app.NewContext(&ops, e)
+	paint.Fill(gtx.Ops, theme.ColorSurface)
+	for i := range tfs {
+		y0 := int(float32(10+i*36) * scale)
+		trans := op.Offset(image.Pt(int(20*scale), y0)).Push(gtx.Ops)
+		gtx.Constraints = gio.Constraints{Min: image.Point{}, Max: image.Pt(int(300*scale), int(60*scale))}
+		dims := tfs[i].Layout(gtx, th)
+		trans.Pop()
+		boxes[i] = image.Rect(int(20*scale), y0, int(20*scale)+dims.Size.X, y0+dims.Size.Y)
+	}
+	if err := w.Frame(&ops); err != nil {
+		fmt.Println("FATAL frame:", err)
+		return
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 420, 280))
+	if err := w.Screenshot(img); err != nil {
+		fmt.Println("FATAL shot:", err)
+		return
+	}
+	for i, box := range boxes {
+		res := scanInk(img, inkWindow(box.Min.X+int(6*scale), box.Min.Y, box.Max.Y, scale), theme.ColorSurfaceContainer)
+		fmt.Printf("%-13s 盒高=%2dpx 墨迹=[%+d..%+d] 高=%2dpx\n",
+			names[i], box.Dy(), res.inkTop-box.Min.Y, res.inkBottom-box.Min.Y, res.rows)
+		crop := image.Rect(box.Min.X, box.Min.Y, box.Min.X+int(120*scale), box.Max.Y)
+		out := image.NewRGBA(image.Rect(0, 0, crop.Dx()*zoom, crop.Dy()*zoom))
+		b := out.Bounds()
+		for y := 0; y < b.Dy(); y++ {
+			for x := 0; x < b.Dx(); x++ {
+				out.Set(x, y, img.At(crop.Min.X+x/zoom, crop.Min.Y+y/zoom))
+			}
+		}
+		path := filepath.Join(os.TempDir(), fmt.Sprintf("%s-%.2f.png", names[i], scale))
+		f, err := os.Create(path)
+		if err != nil {
+			fmt.Println("save failed:", err)
+			continue
+		}
+		_ = png.Encode(f, out)
+		f.Close()
+		fmt.Println("saved", path, "box=", box)
+	}
+}
+
+// fieldScan 渲染一格「盒子 + 单行编辑器」并量出框内墨迹行。盒子怎么搭由调用方
+// 给，这样真实 components.TextField 与负对照「旧几何」走同一套测量代码。
+// 盒自身有 1px 描边，扫时上下各让开 2px、左侧从文字起点之后开始，免得把描边当成墨迹。
+func fieldScan(scale float32, box func(gtx gio.Context, th *theme.Theme) gio.Dimensions) (image.Rectangle, scanResult) {
+	w, err := headless.NewWindow(420, 280)
+	if err != nil {
+		fmt.Println("FATAL:", err)
+		return image.Rectangle{}, scanResult{}
+	}
+	defer w.Release()
+
+	theme.SetMode(theme.ModeLight)
+	th := theme.New()
+	var ops op.Ops
+	e := app.FrameEvent{Size: image.Pt(420, 280), Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale}}
+	gtx := app.NewContext(&ops, e)
+	paint.Fill(gtx.Ops, theme.ColorSurfaceContainer)
+
+	x0, y0 := int(20*scale), int(20*scale)
+	trans := op.Offset(image.Pt(x0, y0)).Push(gtx.Ops)
+	gtx.Constraints = gio.Constraints{Min: image.Point{}, Max: image.Pt(int(300*scale), int(60*scale))}
+	dims := box(gtx, th)
+	trans.Pop()
+
+	img := image.NewRGBA(image.Rect(0, 0, 420, 280))
+	if err := w.Frame(gtx.Ops); err != nil {
+		fmt.Println("FATAL frame:", err)
+		return image.Rectangle{}, scanResult{}
+	}
+	if err := w.Screenshot(img); err != nil {
+		fmt.Println("FATAL shot:", err)
+		return image.Rectangle{}, scanResult{}
+	}
+	boxPx := image.Rect(x0, y0, x0+dims.Size.X, y0+dims.Size.Y)
+	// 文字从盒左边 6dp 内缩之后起笔；纵向上下各让 2px 躲开描边。
+	textStartX := boxPx.Min.X + int(6*scale)
+	scan := inkWindow(textStartX, boxPx.Min.Y, boxPx.Max.Y, scale)
+	return boxPx, scanInk(img, scan, theme.ColorSurfaceContainer)
+}
+
+// inkWindow 给出「相对文字起点」的取样窗：横向从笔起 3px 到 110px，纵向上下各让
+// 2px。盒与参照必须走同一个窗口，否则参照多扫的那几个字形（长串里括号的顶弧）会
+// 被当成「盒里少了一行」。
+func inkWindow(textStartX, top, bottom int, scale float32) image.Rectangle {
+	x0 := textStartX + 3
+	return image.Rect(x0, top+2, x0+int(110*scale), bottom-2)
+}
+
+func textFieldScan(scale float32, content string) (image.Rectangle, scanResult) {
+	return fieldScan(scale, func(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+		tf := components.TextField{Width: unit.Dp(240)}
+		tf.Editor.SetText(content)
+		return tf.Layout(gtx, th)
+	})
+}
+
+// legacyFieldScan 是负对照：28dp 盒 + 上下各 6dp 内缩，也就是修复前 TextField 的
+// 形状。它必须被这套测量判成「被裁」，否则说明测量对真实缺陷不敏感。
+func legacyFieldScan(scale float32, content string) (image.Rectangle, scanResult) {
+	return fieldScan(scale, func(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+		var ed widget.Editor
+		ed.SetText(content)
+		gtx.Constraints.Min.Y = gtx.Dp(theme.InputHeight)
+		gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
+		gtx.Constraints.Min.X = gtx.Dp(240)
+		gtx.Constraints.Max.X = gtx.Constraints.Min.X
+		return components.RoundedBordered(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant,
+			gtx.Dp(theme.RadiusSm), func(gtx gio.Context) gio.Dimensions {
+				return gio.Inset{Top: unit.Dp(6), Right: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(6)}.Layout(gtx,
+					func(gtx gio.Context) gio.Dimensions {
+						return components.SingleLineEditor(gtx, th, &ed, "")
+					})
+			})
+	})
+}
+
+// refEditorScan 是同字号、同字族、给足高度的裸编辑器：它给出的就是「这串字自然
+// 有多少行墨水」，textFieldScan 少掉的行就是被裁掉的。
+func refEditorScan(scale float32, content string) scanResult {
+	w, err := headless.NewWindow(420, 280)
+	if err != nil {
+		fmt.Println("FATAL:", err)
+		return scanResult{}
+	}
+	defer w.Release()
+
+	theme.SetMode(theme.ModeLight)
+	th := theme.New()
+	var ops op.Ops
+	e := app.FrameEvent{Size: image.Pt(420, 280), Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale}}
+	gtx := app.NewContext(&ops, e)
+	paint.Fill(gtx.Ops, theme.ColorSurfaceContainer)
+
+	var ed widget.Editor
+	ed.SingleLine = true
+	ed.SetText(content)
+	trans := op.Offset(image.Pt(int(20*scale), int(20*scale))).Push(gtx.Ops)
+	gtx.Constraints = gio.Constraints{Min: image.Point{}, Max: image.Pt(int(300*scale), int(60*scale))}
+	me := material.Editor(th.Theme, &ed, "")
+	me.Font = theme.CurrentUIFont()
+	me.TextSize = unit.Sp(12.5)
+	me.Color = theme.ColorOnSurface
+	me.Layout(gtx)
+	trans.Pop()
+
+	img := image.NewRGBA(image.Rect(0, 0, 420, 280))
+	if err := w.Frame(gtx.Ops); err != nil {
+		fmt.Println("FATAL frame:", err)
+		return scanResult{}
+	}
+	if err := w.Screenshot(img); err != nil {
+		fmt.Println("FATAL shot:", err)
+		return scanResult{}
+	}
+	// 参照同样从「内容顶边下方 2px」起扫，与盒内窗口对齐。
+	res := scanInk(img, inkWindow(int(20*scale), int(20*scale), int(80*scale), scale), theme.ColorSurfaceContainer)
+	// 换算成「相对编辑器自身顶边」，与盒内读数同一坐标系。
+	res.inkTop -= int(20 * scale)
+	res.inkBottom -= int(20 * scale)
+	return res
+}
+
+// reportField 把真实输入框与负对照「旧几何」（修复前的 28dp 盒 + 上下各 6dp
+// 内缩）放在同一把尺下比：参照是裸编辑器，它给的是「这串字自然有多少行墨水」，
+// 盒里少掉的行就是被裁掉的。旧几何必须报「被裁」，否则这把尺不灵。
+func reportField(scale float32, content string) {
+	ref := refEditorScan(scale, content)
+	for _, c := range []struct {
+		name string
+		scan func(float32, string) (image.Rectangle, scanResult)
+	}{{"输入框", textFieldScan}, {"旧几何(对照)", legacyFieldScan}} {
+		box, res := c.scan(scale, content)
+		flag := "完整"
+		if res.rows < ref.rows {
+			flag = fmt.Sprintf("被裁 %d 行", ref.rows-res.rows)
+		}
+		fmt.Printf("%-14s scale=%.2f %-28s 自然=%2dpx[%+d..%+d] 盒高=%2dpx 墨迹=[%+d..%+d] 高=%2dpx 下隙=%dpx → %s\n",
+			c.name, scale, content, ref.rows, ref.inkTop, ref.inkBottom, box.Dy(),
+			res.inkTop-box.Min.Y, res.inkBottom-box.Min.Y, res.rows,
+			box.Max.Y-1-res.inkBottom, flag)
+	}
+}
+
+// scanInk 返回矩形内「与底色有任何差别」的行（首行/末行/计数）。阈值放到
+// 单通道 4/255：这样「被裁掉」与「只是抗锯齿太淡」能分开——真被裁的行是
+// 一个像素都不存在的，太淡的行仍然数得到。
+func scanInk(img *image.RGBA, rect image.Rectangle, bg color.NRGBA) scanResult {
+	res := scanResult{inkTop: -1, inkBottom: -1}
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			p := img.RGBAAt(x, y)
+			d := func(a, b uint8) int {
+				if a > b {
+					return int(a - b)
+				}
+				return int(b - a)
+			}
+			if d(p.R, bg.R) > 4 || d(p.G, bg.G) > 4 || d(p.B, bg.B) > 4 {
+				if res.inkTop < 0 {
+					res.inkTop = y
+				}
+				res.inkBottom = y
+				res.rows++
+				break
+			}
+		}
+	}
+	return res
+}
+
+// labelRef 在足够高的带里画一段 material 文字，作为「这串字自然有多少行墨迹」
+// 的参照。底色铺成下拉/输入框的容器色，扫到的就只剩字形。
+func labelRef(scale float32, content string, size unit.Sp) scanResult {
+	w, err := headless.NewWindow(420, 280)
+	if err != nil {
+		fmt.Println("FATAL:", err)
+		return scanResult{}
+	}
+	defer w.Release()
+
+	theme.SetMode(theme.ModeLight)
+	th := theme.New()
+	var ops op.Ops
+	e := app.FrameEvent{Size: image.Pt(420, 280), Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale}}
+	gtx := app.NewContext(&ops, e)
+	paint.Fill(gtx.Ops, theme.ColorSurfaceContainerLow)
+
+	trans := op.Offset(image.Pt(int(20*scale), int(20*scale))).Push(gtx.Ops)
+	gtx.Constraints = gio.Constraints{Min: image.Point{}, Max: image.Pt(int(240*scale), int(100*scale))}
+	lbl := material.Body1(th.Theme, content)
+	lbl.Color = theme.ColorOnSurface
+	lbl.TextSize = size
+	lbl.MaxLines = 1
+	lbl.Layout(gtx)
+	trans.Pop()
+
+	img := image.NewRGBA(image.Rect(0, 0, 420, 280))
+	if err := w.Frame(gtx.Ops); err != nil {
+		fmt.Println("FATAL frame:", err)
+		return scanResult{}
+	}
+	if err := w.Screenshot(img); err != nil {
+		fmt.Println("FATAL shot:", err)
+		return scanResult{}
+	}
+	return scanInk(img, image.Rect(int(20*scale)+2, 0, int(150*scale), 280), theme.ColorSurfaceContainerLow)
+}
+
+// selectScan 渲染真实 components.SelectBox 的关闭态，量显示文字的墨迹行与盒高。
+func selectScan(scale float32, content string) (image.Rectangle, scanResult) {
+	w, err := headless.NewWindow(420, 280)
+	if err != nil {
+		fmt.Println("FATAL:", err)
+		return image.Rectangle{}, scanResult{}
+	}
+	defer w.Release()
+
+	theme.SetMode(theme.ModeLight)
+	th := theme.New()
+	var ops op.Ops
+	e := app.FrameEvent{Size: image.Pt(420, 280), Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale}}
+	gtx := app.NewContext(&ops, e)
+	paint.Fill(gtx.Ops, theme.ColorSurfaceContainerLow)
+
+	sb := components.NewSelectBox([]string{content}, "")
+	x0, y0 := int(20*scale), int(20*scale)
+	trans := op.Offset(image.Pt(x0, y0)).Push(gtx.Ops)
+	gtx.Constraints = gio.Constraints{Min: image.Point{}, Max: image.Pt(int(240*scale), int(60*scale))}
+	dims := sb.Layout(gtx, th)
+	trans.Pop()
+
+	img := image.NewRGBA(image.Rect(0, 0, 420, 280))
+	if err := w.Frame(gtx.Ops); err != nil {
+		fmt.Println("FATAL frame:", err)
+		return image.Rectangle{}, scanResult{}
+	}
+	if err := w.Screenshot(img); err != nil {
+		fmt.Println("FATAL shot:", err)
+		return image.Rectangle{}, scanResult{}
+	}
+	box := image.Rect(x0, y0, x0+dims.Size.X, y0+dims.Size.Y)
+	// 卡片有 1px 描边与 8dp 圆角：上下各让 2px 躲开横边，左边从描边与圆角之后起扫。
+	scan := image.Rect(box.Min.X+int(8*scale), box.Min.Y+2, box.Min.X+int(140*scale), box.Max.Y-2)
+	return box, scanInk(img, scan, theme.ColorSurfaceContainerLow)
+}
+
+// reportSelect 对比「同字号裸 label 的自然墨迹」与 SelectBox 实际画出的墨迹。
+func reportSelect(scale float32, content string) {
+	ref := labelRef(scale, content, unit.Sp(11.5))
+	box, res := selectScan(scale, content)
+	flag := "完整"
+	if res.rows < ref.rows {
+		flag = fmt.Sprintf("被裁 %d 行", ref.rows-res.rows)
+	}
+	fmt.Printf("下拉 scale=%.2f %-28s 自然=%2dpx 盒高=%2dpx 墨迹=[%+d..%+d] 高=%2dpx → %s\n",
+		scale, content, ref.rows, box.Dy(), res.inkTop-box.Min.Y, res.inkBottom-box.Min.Y, res.rows, flag)
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "imgs" {
+		dumpFields(1.45)
+		return
+	}
+	fieldsOnly := len(os.Args) > 1 && os.Args[1] == "fields"
+	for _, s := range []float32{1.0, 1.25, 1.4, 1.45, 1.5, 1.75, 2.0} {
+		for _, txt := range []string{"pgsql", "postgres", "PostgreSQL (Pure Go / lib/pq)", "例如：生产-ERP主库"} {
+			reportField(s, txt)
+		}
+	}
+	for _, s := range []float32{1.0, 1.25, 1.45, 1.5, 1.75, 2.0} {
+		for _, txt := range []string{"pgsql", "PostgreSQL (Pure Go / lib/pq)", "例如：生产-ERP主库"} {
+			reportSelect(s, txt)
+		}
+	}
+	if fieldsOnly {
+		fmt.Println("done")
+		return
+	}
 	for _, s := range []float32{1.0, 1.25, 1.4, 1.45, 1.5} {
 		report(s, "text", "dasda", "", false)
 		report(s, "hint", "", "请求 URL", false)
@@ -360,7 +717,7 @@ func reportGvcode(scale float32, selectAll bool) {
 	// 两帧：第一帧注册焦点并排版，第二帧选区背景与放宽裁剪生效。
 	for pass := 0; pass < 2; pass++ {
 		var ops op.Ops
-		e := app.FrameEvent{Size: image.Pt(420, 160), Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale}}
+		e := app.FrameEvent{Size: image.Pt(420, 280), Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale}}
 		gtx := app.NewContext(&ops, e)
 
 		paint.Fill(gtx.Ops, theme.ColorSurface)

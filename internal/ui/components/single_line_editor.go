@@ -20,7 +20,7 @@ import (
 
 const singleLineEditorTextSize = unit.Sp(12.5)
 
-// glyphProbe 是行盒调参的度量探针：大写拉丁、不含降部字符，代表输入框中
+// glyphProbe 是垂直居中用的度量探针：大写拉丁、不含降部字符，代表输入框中
 // 最常见的墨水形态（SQL/API 关键词与常规标识符）。
 const glyphProbe = "H"
 
@@ -91,6 +91,12 @@ func probeLineMetric(gtx gio.Context, th *theme.Theme, f font.Font, size unit.Sp
 //  2. LineHeight L = avail + (inkTop-inkBottom) - asc + desc：选区行格按 L
 //     居中展开后恰好从盒顶铺满到盒底（cellTop+V=0），文字在可见选区背景内
 //     居中，光标占满整格。
+//
+// avail（= 传进来的约束高）是**能画出来的高度上限**：fork 的 editor.go 先按
+// `clip.Rect{Max: visibleDims.Size}` 裁剪、再套 VerticalOffset，而 visibleDims
+// 是 `Constraints.Constrain(内容高)` 的结果，即裁剪高等于带宽本身。因此调用方
+// 必须把整格高都给编辑器（只留横向内缩），上下再各抠掉几 dp 就会把拉丁降部
+// 裁掉——CJK 字体的 12.5sp 墨水总高约 1.5em，28dp 格抠成 16dp 时必然装不下。
 //
 // 占位文本不使用 material 内置 hint（它不经过 VerticalOffset 变换，且基线
 // 固定在 ascent 处），改为空态时按提示串实测度量自绘，与正文同一居中公式。

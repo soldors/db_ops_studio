@@ -97,6 +97,11 @@ func (s *SelectBox) Active() int {
 	return s.active
 }
 
+// Clicked 交出主选择框的 Clickable，与 Button.Clicked() 同形，供调用方扫出自己的
+// 命中区。只许读它的悬停电平：Clicked(gtx) 会把事件排空，抢在 Layout 之前调就让
+// 下拉打不开了。
+func (s *SelectBox) Clicked() *widget.Clickable { return &s.click }
+
 func (s *SelectBox) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	s.ensureRows(len(s.Options))
 	if s.open {
@@ -506,13 +511,10 @@ func (s *SelectBox) layoutDropdownOverlay(gtx gio.Context, th *theme.Theme, offs
 // layoutDismissArea 铺一块覆盖整窗的透传命中区，接住「落在弹层之外」的按下。
 // 矩形只能往大了铺：组件量不到自己相对窗口的位置（同 popupLimit），而这块区域的原点
 // 在选择框左上角，往左上还有一段窗口是负坐标。多铺的部分纯透传，挡不到任何控件——
-// Gio 自己那块根区域用的同样是 ±1e6 的矩形。
+// Gio 自己那块根区域用的同样是 ±1e6 的矩形。矩形本体抽到 action_menu.go 与命令
+// 菜单共用：两处踩的是同一道工具栏裁剪，抄两份就会漂移。
 func (s *SelectBox) layoutDismissArea(gtx gio.Context) {
-	pass := pointer.PassOp{}.Push(gtx.Ops)
-	area := clip.Rect{Min: image.Pt(-1e6, -1e6), Max: image.Pt(1e6, 1e6)}.Push(gtx.Ops)
-	event.Op(gtx.Ops, &s.dismissTag)
-	area.Pop()
-	pass.Pop()
+	DismissArea(gtx, &s.dismissTag)
 }
 
 func (s *SelectBox) ensureRows(n int) {

@@ -123,11 +123,20 @@ func TestDialectLabelFollowsConnectionNotText(t *testing.T) {
 		{"mssql", &config.ConnectionProfile{Type: config.ProfileMSSQL}, "T-SQL"},
 		{"oracle", &config.ConnectionProfile{Type: config.ProfileOracle}, "PL/SQL"},
 		{"mysql", &config.ConnectionProfile{Type: config.ProfileMySQL}, "MySQL"},
+		{"postgres", &config.ConnectionProfile{Type: config.ProfilePostgres}, "PostgreSQL"},
+		{"认不出的类型", &config.ConnectionProfile{Type: config.ProfileType("db2")}, "SQL"},
 		{"未连接", nil, "未连接"},
 	}
 	for _, tc := range cases {
 		if got := dialectLabelForProfile(tc.p); got != tc.want {
 			t.Errorf("%s: 方言标签=%q, want %q", tc.name, got, tc.want)
+		}
+	}
+	// 在册的数据库类型不允许落到通用的 "SQL"：那一档是「不知道是什么方言」的意思，
+	// 出现在工具栏上就说明新加的方言漏了这一处 switch。
+	for _, typ := range config.DatabaseProfileTypes {
+		if got := dialectLabelForProfile(&config.ConnectionProfile{Type: typ}); got == "SQL" || got == "未连接" {
+			t.Errorf("%s 的方言标签落到了 %q", typ, got)
 		}
 	}
 }

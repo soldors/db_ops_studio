@@ -36,7 +36,9 @@ func TestSelectedEventUsesStableSequenceAfterWindowTrim(t *testing.T) {
 
 func TestRefreshRowsMarksStableSelectedEvent(t *testing.T) {
 	v := NewView()
-	v.HostInput.Editor.SetText("")
+	// 不再需要先把主机名清空：这两条合成事件没有 client_hostname，
+	// 「本机」默认勾着也照样留在列表里（豁免规则见 filter.go 的 localMachineMatch，
+	// 由 host_filter_test.go 正面钉住）。
 	v.Events = []TraceEvent{
 		{Seq: 20, Statement: "first"},
 		{Seq: 21, Statement: "selected"},

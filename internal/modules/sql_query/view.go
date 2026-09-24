@@ -22,6 +22,7 @@ import (
 	"time"
 
 	mysqlDriver "github.com/go-sql-driver/mysql"
+	_ "github.com/lib/pq"
 	_ "github.com/microsoft/go-mssqldb"
 	_ "github.com/sijms/go-ora/v2"
 	"github.com/xuri/excelize/v2"
@@ -92,10 +93,14 @@ type QueryPage struct {
 	// ResultRows 是最近一次结果集的行数，原先由 len(Result.Rows) 现算，现在在这里记账。
 	ResultRows int
 	// ResultBytes 是结果集全部单元格文本的字节数，由 applyResult 顺带累加，供取证采样 O(1) 读取。
-	ResultBytes   int64
-	Status        string
-	Duration      time.Duration
-	Database      string
+	ResultBytes int64
+	Status      string
+	Duration    time.Duration
+	Database    string
+	// Schema 只对 PostgreSQL 有意义（§6.14.1 ③）：PG 的「页签目标」是 (库, Schema)
+	// 两格——库进连接串（定库只发生在连接时，PG 没有 USE），Schema 进 search_path。
+	// 其余三家恒空、也从不读它，所以翻界面无影响。
+	Schema        string
 	ShowMessage   bool
 	Grid          *components.DataGrid
 	EditorVScroll widget.Scrollbar
@@ -375,12 +380,17 @@ func NewView() *View {
 				return
 			}
 			page.Database = v.Schema.Options[i]
+			// 换库之后上一个库的 Schema 名绝不能留（只对 PG 有影响，§6.14.1 ③）：
+			// 目标库里要么没有同名 Schema、要么有但是另一个对象，而 PG 对认不出的
+			// search_path 项不报错，症状是「换了库之后查询忽然全查不到」。
+			page.Schema = ""
 			v.activeScope.Connection = page.Connection
 			v.activeScope.Database = page.Database
+			v.activeScope.Schema = ""
 			page.Completion.visible = false
 			page.Completion.count = 0
 			if p := v.profileForPage(page); p != nil {
-				v.startCompletionColumnLoad(p, page.Database, v.completionCatalog(p, page.Database))
+				v.startCompletionColumnLoad(p, page.Database, page.Schema, v.completionCatalog(p, page.Database, page.Schema))
 			}
 		}
 	}
@@ -392,6 +402,7 @@ func NewView() *View {
 			}
 			page.Connection = v.instanceReal[i]
 			page.Database = ""
+			page.Schema = ""
 			v.activeScope.Connection = page.Connection
 			v.activeScope.Database = ""
 			v.loadSchema()
@@ -534,7 +545,7 @@ func (v *View) profileForPage(page *QueryPage) *config.ConnectionProfile {
 }
 
 func (v *View) profileByName(name string) *config.ConnectionProfile {
-	profiles := config.ProfilesByTypes(config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL)
+	profiles := config.ProfilesByTypes(config.DatabaseProfileTypes...)
 	for i := range profiles {
 		if profiles[i].Name == name {
 			return &profiles[i]
@@ -550,18 +561,7 @@ func (v *View) buildDSN(p *config.ConnectionProfile) (string, string, error) {
 	}
 	switch p.Type {
 	case config.ProfileMSSQL:
-		u := &url.URL{Scheme: "sqlserver"}
-		if p.User != "" {
-			u.User = url.UserPassword(p.User, p.Password)
-		}
-		u.Host = host
-		q := url.Values{}
-		if p.Database != "" {
-			q.Set("database", p.Database)
-		}
-		q.Set("app name", config.InternalMSSQLAppName)
-		u.RawQuery = q.Encode()
-		return "sqlserver", u.String(), nil
+		return "sqlserver", config.MSSQLDSN(*p), nil
 	case config.ProfileOracle:
 		u := &url.URL{Scheme: "oracle"}
 		if p.User != "" {
@@ -580,6 +580,8 @@ func (v *View) buildDSN(p *config.ConnectionProfile) (string, string, error) {
 		return "oracle", u.String(), nil
 	case config.ProfileMySQL:
 		return "mysql", mysqlDSN(p), nil
+	case config.ProfilePostgres:
+		return "postgres", config.PostgresDSN(*p), nil
 	default:
 		return "", "", fmt.Errorf("不支持的数据库类型 %q", p.Type)
 	}
@@ -645,30 +647,6 @@ func (v *View) toggleResultPanel() {
 	}
 }
 
-func (v *View) applyDatabaseContext(sqlText string) string {
-	page := v.currentPage()
-	if page == nil {
-		return sqlText
-	}
-	dbName := page.Database
-	if dbName == "" {
-		return sqlText
-	}
-	p := v.profileForPage(page)
-	if p == nil {
-		return sqlText
-	}
-	switch p.Type {
-	case config.ProfileMSSQL:
-		return "USE [" + strings.ReplaceAll(dbName, "]", "]]") + "];\n" + sqlText
-	case config.ProfileOracle:
-		return "ALTER SESSION SET CURRENT_SCHEMA = \"" + strings.ReplaceAll(dbName, "\"", "\"\"") + "\";\n" + sqlText
-	case config.ProfileMySQL:
-		return mysqlUseDatabaseSQL(dbName) + "\n" + sqlText
-	}
-	return sqlText
-}
-
 func (v *View) runQuery() {
 	if v.queryRunning {
 		return
@@ -687,27 +665,12 @@ func (v *View) runQuery() {
 		v.setStatus("请输入 SQL 语句")
 		return
 	}
-	databaseName := page.Database
-	queryProfile := *p
-	if p.Type == config.ProfileMSSQL {
-		// SQL Server 的 database 参数属于登录阶段目标库；部分账号
-		// 只能登录默认库，目标查询库应在同一连接内用 USE 切换。
-		if databaseName == "" {
-			databaseName = p.Database
-		}
-		queryProfile.Database = ""
-	}
-	if p.Type == config.ProfileMySQL {
-		if databaseName == "" {
-			databaseName = p.Database
-		}
-		queryProfile.Database = databaseName
-	}
-	if p.Type == config.ProfileOracle && isOracleNonSchemaTarget(databaseName, p) {
-		// 服务名/SID 不是可切换的 Schema：置空以跳过 ALTER SESSION，
-		// 让查询运行在登录用户默认 Schema 下。
-		databaseName = ""
-	}
+	// 一个页签的目标有两个落点：连接串里的库，和这条连接会话里切的那一格。
+	// 摊开成纯函数是为了让闸门能逐方言断言它——PG 那一格收进库名不会报错，
+	// 只会让之后的非限定名全部静默解析不到，只能靠断言钉住（见 resolveExecTarget）。
+	target := resolveExecTarget(p, page)
+	queryProfile := target.Profile
+	scope := target.Scope
 	driver, dsn, err := v.buildDSN(&queryProfile)
 	if err != nil {
 		v.setStatus("连接信息错误: " + err.Error())
@@ -721,8 +684,8 @@ func (v *View) runQuery() {
 	// 读取发生在后台 goroutine，上限在这里取一次快照，避免与设置回调竞态。
 	rowLimit := v.queryRowLimit
 
-	go func(page *QueryPage, profile *config.ConnectionProfile, databaseName string) {
-		rs, summary, err := v.executeQuery(ctx, driver, dsn, sqlText, profile, databaseName, rowLimit)
+	go func(page *QueryPage, profile *config.ConnectionProfile, scope string) {
+		rs, summary, err := v.executeQuery(ctx, driver, dsn, sqlText, profile, scope, rowLimit)
 		duration := time.Since(start)
 		v.enqueueLoadResult(func() {
 			v.queryRunning = false
@@ -742,7 +705,7 @@ func (v *View) runQuery() {
 			}
 			page.Status = v.status
 		})
-	}(page, &queryProfile, databaseName)
+	}(page, &queryProfile, scope)
 }
 
 func (v *View) cancelQuery() {
@@ -751,7 +714,50 @@ func (v *View) cancelQuery() {
 	}
 }
 
-func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p *config.ConnectionProfile, databaseName string, rowLimit int) (ResultSet, executionSummary, error) {
+// execTarget 是一个页签的查询目标摊开后的两格。
+type execTarget struct {
+	// Profile 是建连接串用的资产副本：库那一格已按方言填好（或刻意留空）。
+	Profile config.ConnectionProfile
+	// Scope 是这条连接的会话语句作用域，交给 sessionContextSQL。
+	Scope string
+}
+
+// resolveExecTarget 决定两件事：连接串里填哪个库，以及这条连接的会话里切哪一格。
+// 调用方保证 p 与 page 非空（runQuery 在前面已经挡过）。
+//
+// 多数方言两者相同。两处刻意的例外：
+//   - MSSQL：部分账号只能登录自己的默认库，所以连接串留空、目标库改用 USE 切。
+//   - PG：没有 USE，定库只发生在连接时，所以库必须进连接串；会话那一格只放 Schema，
+//     **永远不接受库名**（§6.14.1 ③）。PG 对认不出的 search_path 项不报错也不提示，
+//     把库名送进去的症狀是「换了个库之后所有非限定名都查不到」，只能靠断言钉住。
+//     页签没选到库时退回资产里填的那个——那是这条连接的默认库，不是猜的。
+func resolveExecTarget(p *config.ConnectionProfile, page *QueryPage) execTarget {
+	profile := *p
+	database := page.Database
+	if database == "" {
+		database = p.Database
+	}
+	target := execTarget{Profile: profile, Scope: database}
+	switch p.Type {
+	case config.ProfileMSSQL:
+		target.Profile.Database = ""
+	case config.ProfileMySQL:
+		target.Profile.Database = database
+	case config.ProfilePostgres:
+		target.Profile.Database = database
+		target.Scope = page.Schema
+	case config.ProfileOracle:
+		target.Scope = page.Database
+		if isOracleNonSchemaTarget(target.Scope, p) {
+			// 服务名/SID 不是可切换的 Schema：置空以跳过 ALTER SESSION，
+			// 让查询运行在登录用户默认 Schema 下。
+			target.Scope = ""
+		}
+	}
+	return target
+}
+
+func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p *config.ConnectionProfile, scope string, rowLimit int) (ResultSet, executionSummary, error) {
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
 		return ResultSet{}, executionSummary{}, err
@@ -764,24 +770,13 @@ func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p 
 	}
 	defer conn.Close()
 
-	// SQL Server 登录时不能保证目标数据库对当前账号可直接打开。
-	// 先连接用户默认库，再在同一连接上切换到查询页选择的数据库，
-	// 避免登录阶段因目标库权限/默认库配置导致查询根本没有结果。
-	if p.Type == config.ProfileMSSQL && databaseName != "" {
-		if _, err := conn.ExecContext(ctx, mssqlUseDatabaseSQL(databaseName)); err != nil {
-			return ResultSet{}, executionSummary{}, err
-		}
-	}
-
-	// Oracle 切换当前 Schema，避免影响查询结果。
-	if p.Type == config.ProfileOracle && databaseName != "" {
-		schema := strings.ReplaceAll(databaseName, "\"", "\"\"")
-		if _, err := conn.ExecContext(ctx, "ALTER SESSION SET CURRENT_SCHEMA = \""+schema+"\""); err != nil {
-			return ResultSet{}, executionSummary{}, err
-		}
-	}
-	if p.Type == config.ProfileMySQL && databaseName != "" {
-		if _, err := conn.ExecContext(ctx, mysqlUseDatabaseSQL(databaseName)); err != nil {
+	// 先把这条连接的作用域切到页签选中的目标，再执行用户脚本。
+	// SQL Server 登录时不能保证目标数据库对当前账号可直接打开，所以先连用户
+	// 默认库、再用 USE 切；Oracle 的「目标」是 Schema；PostgreSQL 的库已经在
+	// 连接串里定了，会话这一句只切 Schema；MySQL 的库已经写进 DSN，USE 只是兜底。
+	// 口径统一在 sessionContextSQL 里。
+	if stmt := sessionContextSQL(p, scope); stmt != "" {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
 			return ResultSet{}, executionSummary{}, err
 		}
 	}
@@ -848,6 +843,31 @@ func mssqlUseDatabaseSQL(databaseName string) string {
 
 func mysqlUseDatabaseSQL(databaseName string) string {
 	return "USE " + quoteMySQLIdentifier(databaseName) + ";"
+}
+
+// sessionContextSQL 返回「把这条连接的作用域切到 scope」的语句，空串表示无需切换。
+//
+// scope 的含义随方言而变：MSSQL/MySQL 是库，Oracle 是 Schema，PostgreSQL 也是
+// Schema（它的库在连接串里就定死了，SET 换不了）。三家原来各自抄了一份语句、共三处，
+// 加一个方言就要同时改三处，这里收成一处。
+// scope 为空时不下发任何语句：PG 接受不存在的 search_path 项且静默生效，把库名
+// 当 Schema 送进去会让之后所有非限定名都解析不到。所以 PG 的两个调用方（runQuery 与
+// schemaActionTarget）各自负责只把 Schema 递进来，库名走连接串。
+func sessionContextSQL(p *config.ConnectionProfile, scope string) string {
+	if p == nil || strings.TrimSpace(scope) == "" {
+		return ""
+	}
+	switch p.Type {
+	case config.ProfileMSSQL:
+		return mssqlUseDatabaseSQL(scope)
+	case config.ProfileOracle:
+		return `ALTER SESSION SET CURRENT_SCHEMA = "` + escapeOracleIdentifier(scope) + `"`
+	case config.ProfileMySQL:
+		return mysqlUseDatabaseSQL(scope)
+	case config.ProfilePostgres:
+		return postgresSearchPathSQL(scope)
+	}
+	return ""
 }
 
 // isOracleNonSchemaTarget 报告给定“库名”实为服务名/SID 而非可切换的
@@ -989,7 +1009,7 @@ func (v *View) loadSchema() {
 
 func (v *View) newConnectionSchemaRoot() *SchemaNode {
 	root := NewSchemaTree()
-	for _, profile := range config.ProfilesByTypes(config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL) {
+	for _, profile := range config.ProfilesByTypes(config.DatabaseProfileTypes...) {
 		root.Children = append(root.Children, v.connectionNode(&profile))
 	}
 	root.Count = len(root.Children)
@@ -1038,6 +1058,54 @@ func (v *View) schemaDBFor(profile *config.ConnectionProfile) (*sql.DB, error) {
 	v.schemaDBs[name] = db
 	diagnostics.Schemaf("db.pool_created connection=%q type=%s elapsed_ms=%d", name, profile.Type, time.Since(started).Milliseconds())
 	return db, nil
+}
+
+// metadataNeedsScopedDial 报告「读这个作用域的目录要不要另开一条连接」。
+// 判据只有 PG 成立，且必须与资产自己那个库逐字比过一遍空白：库里填了空格、
+// 节点没带库名，都按「就是这条连接」处理，否则会为一个同名库白白拨一条。
+func metadataNeedsScopedDial(profile *config.ConnectionProfile, database string) bool {
+	if profile == nil || profile.Type != config.ProfilePostgres {
+		return false
+	}
+	target := strings.TrimSpace(database)
+	if target == "" {
+		return false
+	}
+	return target != strings.TrimSpace(profile.Database)
+}
+
+// metadataDBFor 取出「读这个作用域的目录该用哪条连接」，返回的 release 用完必须调。
+//
+// 只有 PG 会偏离热池：它的目录视图是每库一份的，跨库浏览必须按库拨号，而热池的键里
+// 没有库名（schemaDBFor 按 profile.Name 缓存）。把跨库连接也塞进那张表，本机这一台
+// 就是 12 个库 × MaxOpenConns(4) 的常驻后端，与 <500MB 那条红线（取证见 3.16~3.18）
+// 直接冲突；所以**热池只服务资产自己那个库**，别的一律开一条用完就关（与查询执行同一个口径）。
+// 代价是展开一个跨库节点多付一次登录握手——本机几毫秒，远端几十毫秒。
+func (v *View) metadataDBFor(profile *config.ConnectionProfile, database string) (*sql.DB, func(), error) {
+	noop := func() {}
+	if profile == nil {
+		return nil, noop, fmt.Errorf("missing connection profile")
+	}
+	if !metadataNeedsScopedDial(profile, database) {
+		db, err := v.schemaDBFor(profile)
+		return db, noop, err
+	}
+	scoped := *profile
+	target := strings.TrimSpace(database)
+	scoped.Database = target
+	driver, dsn, err := v.buildDSN(&scoped)
+	if err != nil {
+		return nil, noop, err
+	}
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		return nil, noop, err
+	}
+	// 一次展开只发一条目录查询；留 2 个上限让「列 schema」和紧接着的「列表」能复用。
+	db.SetMaxOpenConns(2)
+	db.SetMaxIdleConns(1)
+	diagnostics.Schemaf("db.scoped_dial connection=%q type=%s database=%q", profile.Name, profile.Type, target)
+	return db, func() { _ = db.Close() }, nil
 }
 
 func (v *View) connectionNode(p *config.ConnectionProfile) *SchemaNode {
@@ -1251,15 +1319,25 @@ func (v *View) maybeStartGlobalSchemaSearch() {
 	}(query, root, &profileCopy)
 }
 
-func completionCatalogKey(profile *config.ConnectionProfile, database string) string {
+// completionCatalogKey 决定「哪两个作用域共用同一份补全缓存」。参数与 QueryPage 的
+// Database/Schema 两格逐字对齐，各方言自取所需（§6.14.1 ④）：PG 的补全面是
+// 库 + Schema 两格——两个库里同名的 Schema 列不一样，只按 Schema 建键会让它们
+// 互相污染，症状是补出别的库的列名，不报错。其余方言的 schema 恒空，键与以前逐字相同。
+func completionCatalogKey(profile *config.ConnectionProfile, database, schema string) string {
 	if profile == nil {
-		return database
+		if schema == "" {
+			return database
+		}
+		return database + "\x00" + schema
+	}
+	if profile.Type == config.ProfilePostgres {
+		return profile.Name + "\x00" + normalizeIdentifier(database) + "\x00" + normalizeIdentifier(schema)
 	}
 	return profile.Name + "\x00" + normalizeIdentifier(database)
 }
 
-func (v *View) completionCatalog(profile *config.ConnectionProfile, database string) *completionCatalog {
-	key := completionCatalogKey(profile, database)
+func (v *View) completionCatalog(profile *config.ConnectionProfile, database, schema string) *completionCatalog {
+	key := completionCatalogKey(profile, database, schema)
 	catalog := v.completionCatalogs[key]
 	if catalog == nil {
 		catalog = newCompletionCatalog()
@@ -1272,7 +1350,7 @@ func (v *View) currentCompletionCatalog(page *QueryPage) *completionCatalog {
 	if page == nil {
 		return newCompletionCatalog()
 	}
-	return v.completionCatalog(v.profileForPage(page), page.Database)
+	return v.completionCatalog(v.profileForPage(page), page.Database, page.Schema)
 }
 
 func (v *View) registerCompletionEntities(profile *config.ConnectionProfile, node *SchemaNode, children []*SchemaNode) {
@@ -1285,19 +1363,23 @@ func (v *View) registerCompletionEntities(profile *config.ConnectionProfile, nod
 			names = append(names, child.Name)
 		}
 	}
-	catalog := v.completionCatalog(profile, node.Payload)
+	database, schema := node.Payload, ""
+	if profile != nil && profile.Type == config.ProfilePostgres {
+		database, schema = postgresNodeDatabase(node), postgresNodeSchema(node)
+	}
+	catalog := v.completionCatalog(profile, database, schema)
 	catalog.addEntities(names)
-	v.startCompletionColumnLoad(profile, node.Payload, catalog)
+	v.startCompletionColumnLoad(profile, database, schema, catalog)
 }
 
-func (v *View) startCompletionColumnLoad(profile *config.ConnectionProfile, database string, catalog *completionCatalog) {
+func (v *View) startCompletionColumnLoad(profile *config.ConnectionProfile, database, schema string, catalog *completionCatalog) {
 	if profile == nil || catalog == nil || catalog.loading || catalog.loaded || time.Now().Before(catalog.retryAt) {
 		return
 	}
 	catalog.loading = true
 	profileCopy := *profile
 	go func() {
-		columns, err := v.loadCompletionColumns(v.lifecycleContext(), &profileCopy, database)
+		columns, err := v.loadCompletionColumns(v.lifecycleContext(), &profileCopy, database, schema)
 		v.enqueueLoadResult(func() {
 			catalog.loading = false
 			if err != nil {
@@ -1318,7 +1400,13 @@ func (v *View) startCompletionColumnLoad(profile *config.ConnectionProfile, data
 	}()
 }
 
-func (v *View) loadCompletionColumns(parent context.Context, profile *config.ConnectionProfile, database string) (map[string][]string, error) {
+// loadCompletionColumns 取一个作用域内全部表的列名，供 SQL 自动补全用。
+//
+// database/schema 两格与 QueryPage 逐字对齐（§6.14.1 ④）：MSSQL 用 database 做 USE、
+// Oracle/MySQL 沿用它们那格「库即 Schema」的历史口径，只有 PG 两格都读——库决定往
+// 哪个库拨号，Schema 决定过滤谁。PG 的 Schema 为空时落回 public，那是服务端默认
+// search_path（"$user", public）里唯一一定存在的档。
+func (v *View) loadCompletionColumns(parent context.Context, profile *config.ConnectionProfile, database, schema string) (map[string][]string, error) {
 	started := time.Now()
 	if profile == nil {
 		diagnostics.Schemaf("completion_metadata.skip reason=missing_profile")
@@ -1330,7 +1418,8 @@ func (v *View) loadCompletionColumns(parent context.Context, profile *config.Con
 		// qualifies the selected catalog explicitly.
 		connectionProfile.Database = ""
 	}
-	db, err := v.schemaDBFor(&connectionProfile)
+	db, release, err := v.metadataDBFor(&connectionProfile, database)
+	defer release()
 	if err != nil {
 		diagnostics.Schemaf("completion_metadata.pool_error connection=%q database=%q error=%q elapsed_ms=%d", profile.Name, database, err.Error(), time.Since(started).Milliseconds())
 		return nil, err
@@ -1365,6 +1454,9 @@ ORDER BY s.name, o.name, c.column_id`)
 FROM information_schema.COLUMNS
 WHERE TABLE_SCHEMA = ?
 ORDER BY TABLE_NAME, ORDINAL_POSITION`, database)
+	case config.ProfilePostgres:
+		// db 已经按 database 这一格拨到对的库了（metadataDBFor），这里只挑 Schema。
+		rows, err = loadPostgresCompletionColumns(ctx, db, firstNonEmptyString(schema, "public"))
 	default:
 		return nil, fmt.Errorf("unsupported database type")
 	}
@@ -1400,7 +1492,10 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 	// Reuse a warm metadata pool for the whole connection branch. Opening a
 	// fresh sql.DB for every tree node repeats the database login handshake and
 	// is the main reason expansion felt slower than DBX.
-	db, err := v.schemaDBFor(p)
+	// PG 是唯一会偏离热池的方言：目录每库一份，跨库浏览按节点所属库现拨现关
+	// （见 metadataDBFor 与 §6.14.1 ②）。
+	db, release, err := v.metadataDBFor(p, node.Database)
+	defer release()
 	if err != nil {
 		diagnostics.Schemaf("metadata.pool_error connection=%q type=%s error=%q elapsed_ms=%d", p.Name, p.Type, err.Error(), time.Since(started).Milliseconds())
 		return nil, false
@@ -1466,6 +1561,36 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 		case "procedures":
 			children, err = loadMySQLProcedures(ctx, db, node)
 		}
+	case config.ProfilePostgres:
+		// PG 的对象层级：连接 → 数据库 → Schema → 分类 → 对象（§6.14.1 ①，与 MSSQL 同形）。
+		// database 以下的每一档都由 metadataDBFor 按节点所属库取连接——PG 没有 USE，
+		// 定库只发生在连接时，用错库不会报错，只会读到另一个库的同名对象。
+		switch node.NodeType {
+		case "connection":
+			loaded := *node
+			loaded.Children = nil
+			err = loadPostgresDatabaseList(ctx, db, &loaded)
+			children = loaded.Children
+		case "database":
+			children, err = loadPostgresSchemaList(ctx, db, node)
+		case "schema":
+			children = categoryNodes(node)
+		case "tables":
+			children, err = loadPostgresTables(ctx, db, node)
+		case "views":
+			children, err = loadPostgresViews(ctx, db, node)
+		case "functions":
+			children, err = loadPostgresFunctions(ctx, db, node)
+		case "procedures":
+			children, err = loadPostgresProcedures(ctx, db, node)
+		default:
+			err = fmt.Errorf("PostgreSQL 不支持展开 %s 节点", node.NodeType)
+		}
+	default:
+		// 走到这里说明连接类型绕过了 config.ProfileType 的白名单。以前这一支
+		// 什么都不做，children 和 err 都是零值，界面上显示「在线、0 个子节点」，
+		// 谁也不会想到是方言没接上。
+		err = fmt.Errorf("对象浏览器不支持的数据库类型 %q", p.Type)
 	}
 	if err != nil {
 		diagnostics.Schemaf("metadata.query_error connection=%q node=%q type=%s error=%q elapsed_ms=%d", p.Name, node.Name, node.NodeType, err.Error(), time.Since(started).Milliseconds())
@@ -1979,6 +2104,9 @@ func (v *View) addPage() {
 	}
 	if v.activeScope.Database != "" {
 		page.Database = v.activeScope.Database
+		// 单击 Schema 节点留下的那一格只有 PG 会读（§6.14.1 ③），其余方言这里
+		// 本来就是空串。
+		page.Schema = v.activeScope.Schema
 		scopeApplied = true
 	}
 	v.syncDatabaseOptions()
@@ -2319,6 +2447,15 @@ func (v *View) syncDatabaseOptions() {
 			}
 		}
 	}
+	// PG 的新页签不能拿下面 opts[0] 当默认目标：补上 database 层之后那一格是
+	// 「树里第一个展开出来的库」，而定库只发生在连接时——挑错库不报错，只是之后
+	// 查到的全是另一个库的对象。资产里填的那个才是这条连接的默认库（§6.14.1 ③）。
+	if page != nil && page.Database == "" {
+		if p := v.profileForPage(page); p != nil && p.Type == config.ProfilePostgres &&
+			strings.TrimSpace(p.Database) != "" {
+			page.Database = strings.TrimSpace(p.Database)
+		}
+	}
 	// Keep a page's saved target visible while its connection branch is still
 	// loading. Once metadata arrives, the real list replaces this placeholder.
 	if page != nil && page.Database != "" && !containsString(opts, page.Database) {
@@ -2366,8 +2503,8 @@ func (v *View) syncDatabaseOptions() {
 	// 本函数每帧执行，回写会立刻冲掉用户刚选中的库
 	// （症状：选中后点「新建」绑定的是工具栏旧值）。
 	if p := v.profileForPage(page); p != nil && page.Database != "" {
-		catalog := v.completionCatalog(p, page.Database)
-		v.startCompletionColumnLoad(p, page.Database, catalog)
+		catalog := v.completionCatalog(p, page.Database, page.Schema)
+		v.startCompletionColumnLoad(p, page.Database, page.Schema, catalog)
 	}
 }
 
@@ -2381,7 +2518,7 @@ func containsString(list []string, s string) bool {
 }
 
 func (v *View) syncProfiles() {
-	profiles := config.ProfilesByTypes(config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL)
+	profiles := config.ProfilesByTypes(config.DatabaseProfileTypes...)
 	reals := make([]string, len(profiles))
 	displays := make([]string, len(profiles))
 	for i, p := range profiles {
@@ -2430,9 +2567,14 @@ func profileDisplayLabel(p config.ConnectionProfile) string {
 		return p.Name + " · Oracle"
 	case config.ProfileMySQL:
 		return p.Name + " · MySQL"
-	default:
+	case config.ProfilePostgres:
+		return p.Name + " · PostgreSQL"
+	case config.ProfileMSSQL:
 		return p.Name + " · MSSQL"
 	}
+	// 认不出的类型不能再挂 MSSQL 的名：菜单写着 MSSQL、连上却是别的方言，
+	// 是这一类缺陷里最难被发现的一种。原样把类型报出来，让它在界面上露馅。
+	return p.Name + " · " + string(p.Type)
 }
 
 // currentProfileName 返回工具栏当前选中的真实资产名。
@@ -3576,17 +3718,48 @@ func (v *View) schemaMenuItems() []schemaMenuItem {
 	if v.schemaMenuNode == nil {
 		return nil
 	}
+	var items []schemaMenuItem
 	switch v.schemaMenuNode.Kind {
 	case SchemaTable:
-		return []schemaMenuItem{{"复制名称", "copy"}, {"重命名", "rename"}, {"导出表结构", "export_schema"}}
+		items = []schemaMenuItem{{"复制名称", "copy"}, {"重命名", "rename"}, {"导出表结构", "export_schema"}}
 	case SchemaView:
-		return []schemaMenuItem{{"复制名称", "copy"}, {"重命名", "rename"}, {"查看源码", "source"}}
+		items = []schemaMenuItem{{"复制名称", "copy"}, {"重命名", "rename"}, {"查看源码", "source"}}
 	case SchemaProcedure:
-		return []schemaMenuItem{{"执行存储过程", "execute_procedure"}, {"查看源码", "source"}, {"复制名称", "copy"}, {"重命名", "rename"}}
+		items = []schemaMenuItem{{"执行存储过程", "execute_procedure"}, {"查看源码", "source"}, {"复制名称", "copy"}, {"重命名", "rename"}}
 	case SchemaFunction:
-		return []schemaMenuItem{{"查看源码", "source"}, {"复制名称", "copy"}, {"重命名", "rename"}}
+		items = []schemaMenuItem{{"查看源码", "source"}, {"复制名称", "copy"}, {"重命名", "rename"}}
 	}
-	return nil
+	// 认不出资产（p == nil）时保留入口：动作层会直接说「请先在设置中维护数据库
+	// 资产」，那句原话比悄悄藏掉一项更有用。要藏的只有明确没接入的方言。
+	p := v.schemaNodeProfile(v.schemaMenuNode)
+	if p == nil {
+		return items
+	}
+	kept := make([]schemaMenuItem, 0, len(items))
+	for _, item := range items {
+		if schemaMenuActionSupported(item.action, p.Type) {
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
+
+// schemaMenuActionSupported 把「菜单给不给这一项」钉在各动作真正发出的那条 SQL 上：
+// source 看 loadSchemaSource、rename/export_schema 看 schemaRenameSQL 与
+// generateTableDDL、execute_procedure 看 execProcedureCall.script。留着入口却让动作
+// 层报「不支持的数据库类型」，等于把判断闸门的责任推给用户。
+func schemaMenuActionSupported(action string, typ config.ProfileType) bool {
+	switch action {
+	case "copy":
+		return true
+	case "source":
+		return schemaSourceSupportedDialect(typ)
+	case "rename", "export_schema":
+		return schemaRenameSupportedDialect(typ)
+	case "execute_procedure":
+		return execProcedureSupportedDialect(typ)
+	}
+	return false
 }
 
 func (v *View) closeSchemaMenu() {
@@ -3803,6 +3976,8 @@ func (v *View) schemaMenuNodeStillVisible() bool {
 	return false
 }
 
+// handleSchemaMenuAction 的 action 取值域就是 schemaMenuItems 吐出的那五项，各自都有
+// 专门的执行路径；这里不再有「拼一条裸 SQL 开新页签」的兜底分支。
 func (v *View) handleSchemaMenuAction(gtx gio.Context, action string, node *SchemaNode, path string) {
 	if node == nil {
 		return
@@ -3828,66 +4003,6 @@ func (v *View) handleSchemaMenuAction(gtx gio.Context, action string, node *Sche
 		v.setStatus("已复制对象名称")
 		return
 	}
-	p := v.profileByName(node.Connection)
-	if p == nil {
-		p = v.profileForPage(v.currentPage())
-	}
-	name := v.schemaNodeObjectName(node, p)
-	sqlText := v.schemaMenuSQL(action, node, name, p)
-	if sqlText == "" {
-		v.setStatus("该对象暂不支持此操作")
-		return
-	}
-	page := v.newPage(node.Name, sqlText)
-	page.Connection = node.Connection
-	if page.Connection == "" && p != nil {
-		page.Connection = p.Name
-	}
-	page.Database = node.DatabaseOrPayload()
-	v.syncDatabaseOptions()
-	v.syncEnvironmentSelection()
-	v.setStatus("已生成 " + node.Name + " 操作 SQL")
-}
-
-func (v *View) schemaNodeObjectName(node *SchemaNode, p *config.ConnectionProfile) string {
-	if node == nil {
-		return ""
-	}
-	name := node.Name
-	if node.Schema != "" && !strings.Contains(name, ".") {
-		name = node.Schema + "." + name
-	}
-	if p != nil && p.Type == config.ProfileMySQL && node.Database != "" && !strings.Contains(name, ".") {
-		name = node.Database + "." + name
-	}
-	return v.quoteObjectNameForProfile(name, p)
-}
-
-func (v *View) schemaMenuSQL(action string, node *SchemaNode, name string, p *config.ConnectionProfile) string {
-	oracle := p != nil && p.Type == config.ProfileOracle
-	mysql := p != nil && p.Type == config.ProfileMySQL
-	switch action {
-	case "source", "edit_view":
-		if oracle {
-			schema, object := schemaObjectParts(node)
-			if schema == "" {
-				schema = node.Payload
-			}
-			return "SELECT DBMS_METADATA.GET_DDL('" + schemaObjectKeyword(node.Kind) + "', '" + strings.ToUpper(object) + "', '" + strings.ToUpper(schema) + "') FROM DUAL;"
-		}
-		if mysql {
-			database := firstNonEmptyString(node.Database, node.Payload)
-			_, object := schemaObjectParts(node)
-			return mysqlShowCreateSQL(node.Kind, database, object) + ";"
-		}
-		schema, object := schemaObjectParts(node)
-		qualified := object
-		if schema != "" {
-			qualified = schema + "." + object
-		}
-		return "SELECT OBJECT_DEFINITION(OBJECT_ID(N'" + escapeSQLString(qualified) + "'));"
-	}
-	return ""
 }
 
 func schemaObjectKeyword(kind SchemaKind) string {
@@ -3969,16 +4084,33 @@ func (v *View) openSchemaTable(node *SchemaNode) {
 	if page.Connection == "" {
 		page.Connection = v.currentProfileName()
 	}
-	page.Database = node.Database
-	if page.Database == "" {
-		page.Database = node.Payload
-	}
+	v.applyNodeScopeToPage(page, node)
 	v.syncDatabaseOptions()
 	v.syncEnvironmentSelection()
 	page.Editor.SetText(v.defaultTableSQLForPage(page, name))
 	v.syncPageSelection()
 	v.setStatus("已为 " + node.Name + " 新建查询页")
 	v.runQuery()
+}
+
+// applyNodeScopeToPage 把树节点的 (库, Schema) 写进页签。page.Connection 必须已经
+// 定好——方言是按资产读的。PG 两格各填各的（§6.14.1 ③）：库进连接串、Schema 进
+// search_path，填错的那一格不会报错，只会连到别的库或解析到别的对象。
+// 其余方言的 Schema 恒空，库那一格的读法与改动前逐字相同。
+func (v *View) applyNodeScopeToPage(page *QueryPage, node *SchemaNode) {
+	if page == nil || node == nil {
+		return
+	}
+	page.Schema = ""
+	if p := v.profileByName(page.Connection); p != nil && p.Type == config.ProfilePostgres {
+		page.Database = postgresNodeDatabase(node)
+		page.Schema = postgresNodeSchema(node)
+		return
+	}
+	page.Database = node.Database
+	if page.Database == "" {
+		page.Database = node.Payload
+	}
 }
 
 func (v *View) defaultTableSQL(name string) string {
@@ -4036,13 +4168,23 @@ func (v *View) quoteObjectNameForProfile(name string, p *config.ConnectionProfil
 	if len(parts) == 0 {
 		return name
 	}
+	// 没选资产时仍按 T-SQL 加引号（历史行为，见 view_test 里那条断言）；
+	// 但「有类型却不认识」不能再借 MSSQL 的方括号兜底——那会拼出一个看起来
+	// 合法的限定名，错到数据库里才报，不如在编辑器里就直接看见。
+	dialect := config.ProfileMSSQL
+	if p != nil {
+		dialect = p.Type
+	}
 	for i := range parts {
 		parts[i] = strings.TrimSpace(parts[i])
-		if p != nil && p.Type == config.ProfileOracle {
-			parts[i] = `"` + strings.ReplaceAll(parts[i], `"`, `""`) + `"`
-		} else if p != nil && p.Type == config.ProfileMySQL {
+		switch dialect {
+		case config.ProfileOracle:
+			parts[i] = quoteOracleIdentifier(parts[i])
+		case config.ProfileMySQL:
 			parts[i] = quoteMySQLIdentifier(parts[i])
-		} else {
+		case config.ProfilePostgres:
+			parts[i] = quotePostgresIdentifier(parts[i])
+		case config.ProfileMSSQL:
 			parts[i] = "[" + strings.ReplaceAll(parts[i], "]", "]]") + "]"
 		}
 	}

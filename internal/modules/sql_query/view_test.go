@@ -274,7 +274,7 @@ func TestSchemaMenuItemsByObjectKind(t *testing.T) {
 	}
 }
 
-func TestSchemaMenuSQLUsesProfileQuoting(t *testing.T) {
+func TestSchemaRenameSQLUsesProfileQuoting(t *testing.T) {
 	node := &SchemaNode{Name: "Order Details", Kind: SchemaTable, Schema: "dbo"}
 	mssql := &config.ConnectionProfile{Type: config.ProfileMSSQL}
 	if got, err := schemaRenameSQL(node, "Order Archive", mssql); err != nil || got != "EXEC sys.sp_rename @objname = N'dbo.Order Details', @newname = N'Order Archive', @objtype = N'OBJECT';" {
@@ -284,16 +284,6 @@ func TestSchemaMenuSQLUsesProfileQuoting(t *testing.T) {
 	node.Name, node.Schema = "ORDERS", "SCOTT"
 	if got, err := schemaRenameSQL(node, "ORDERS_ARCHIVE", oracle); err != nil || got != `RENAME "ORDERS" TO "ORDERS_ARCHIVE";` {
 		t.Fatalf("oracle rename SQL = %q, err = %v", got, err)
-	}
-}
-
-func TestSchemaMenuSQLBuildsValidMSSQLSourceLookup(t *testing.T) {
-	v := newTestView()
-	node := &SchemaNode{Name: "dbo.f_dn_scheduling_color", Schema: "dbo", Kind: SchemaFunction}
-	got := v.schemaMenuSQL("source", node, v.schemaNodeObjectName(node, &config.ConnectionProfile{Type: config.ProfileMSSQL}), &config.ConnectionProfile{Type: config.ProfileMSSQL})
-	want := "SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.f_dn_scheduling_color'));"
-	if got != want {
-		t.Fatalf("source SQL = %q, want %q", got, want)
 	}
 }
 

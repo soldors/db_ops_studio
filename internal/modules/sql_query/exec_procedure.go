@@ -261,6 +261,17 @@ func (call execProcedureCall) script() (string, error) {
 	}
 }
 
+// execProcedureSupportedDialect 就是上面那个 switch 的定义域，右键菜单据此决定
+// 要不要给「执行存储过程」。留着入口却让弹窗报「不支持的数据库类型」，等于把
+// 判断闸门的责任推给用户；接入了新方言的 script() 时记得同时在这里加一档。
+func execProcedureSupportedDialect(typ config.ProfileType) bool {
+	switch typ {
+	case config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL:
+		return true
+	}
+	return false
+}
+
 // mssqlArgName 把参数名变成 T-SQL 变量名（带且只带一个 @）。
 func mssqlArgName(name string) string {
 	return "@" + strings.TrimPrefix(strings.TrimSpace(name), "@")

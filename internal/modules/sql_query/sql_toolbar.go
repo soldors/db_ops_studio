@@ -101,6 +101,8 @@ func dialectLabelForProfile(p *config.ConnectionProfile) string {
 		return "MySQL"
 	case config.ProfileMSSQL:
 		return "T-SQL"
+	case config.ProfilePostgres:
+		return "PostgreSQL"
 	default:
 		return "SQL"
 	}

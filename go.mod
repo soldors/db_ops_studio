@@ -14,6 +14,7 @@ require (
 
 require (
 	github.com/go-sql-driver/mysql v1.8.1
+	github.com/lib/pq v1.10.9
 	github.com/microsoft/go-mssqldb v1.7.2
 	github.com/pkg/sftp v1.13.6
 	github.com/sijms/go-ora/v2 v2.8.19

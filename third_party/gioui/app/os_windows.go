@@ -525,17 +525,17 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 			return windows.TRUE
 		}
 		defer windows.ImmReleaseContext(w.hwnd, imc)
-		sel := w.w.EditorState().Selection
-		caret := sel.Transform.Transform(sel.Caret.Pos.Add(f32.Pt(0, sel.Caret.Descent)))
-		icaret := image.Pt(int(caret.X+.5), int(caret.Y+.5))
-		windows.ImmSetCompositionWindow(imc, icaret.X, icaret.Y)
-		windows.ImmSetCandidateWindow(imc, icaret.X, icaret.Y)
+		w.positionIMECaret(imc)
 	case windows.WM_IME_COMPOSITION:
 		imc := windows.ImmGetContext(w.hwnd)
 		if imc == 0 {
 			return windows.TRUE
 		}
 		defer windows.ImmReleaseContext(w.hwnd, imc)
+		// 锚点逐次组合重算：系统只在 WM_IME_STARTCOMPOSITION 里给一次位置，
+		// 而微软拼音在一次会话内不再重发它，于是组合串一直停在会话开始时光标所在的
+		// 那个点上，正文一增长它就原地不动（横向钉在行首、纵向落到框外）。
+		w.positionIMECaret(imc)
 		state := w.w.EditorState()
 		rng := state.compose
 		if rng.Start == -1 {
@@ -774,6 +774,22 @@ loop:
 		windows.TranslateMessage(msg)
 		windows.DispatchMessage(msg)
 	}
+}
+
+// positionIMECaret 把系统自绘的预编辑串钉在光标所在的那一行内，把候选窗挂在
+// 这一行下方。
+//
+// ImmSetCompositionWindow 的锚点是 IME 那行字的左上角，Gio 原本传的是光标底边
+// （Pos+Descent），于是 28dp 定高的输入框里拼音整串落到框外、压上下一个标签：
+// 框内看不见自己正在拼什么，组合被打断后框外还悬着半截残字。改传光标顶边
+// （Pos-Ascent）后系统那行字与正文落在同一条基线带上。候选窗相反——它是从锚点
+// 向下展开的列表，仍要挂在光标底边，否则会盖住正在输入的这行。
+func (w *window) positionIMECaret(imc syscall.Handle) {
+	sel := w.w.EditorState().Selection
+	top := sel.Transform.Transform(sel.Caret.Pos.Add(f32.Pt(0, -sel.Caret.Ascent)))
+	bottom := sel.Transform.Transform(sel.Caret.Pos.Add(f32.Pt(0, sel.Caret.Descent)))
+	windows.ImmSetCompositionWindow(imc, int(top.X+.5), int(top.Y+.5))
+	windows.ImmSetCandidateWindow(imc, int(bottom.X+.5), int(bottom.Y+.5))
 }
 
 // cancelIMEComposition 通知 IME 取消进行中的组合串并关闭候选窗，同时

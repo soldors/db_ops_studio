@@ -779,7 +779,9 @@ func (v *View) layoutKV(gtx gio.Context, th *theme.Theme, rows []*kvEditorRow, a
 				row := rows[index]
 				return gio.Inset{Left: unit.Dp(8), Right: unit.Dp(8), Top: unit.Dp(3), Bottom: unit.Dp(3)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 					return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-						gio.Rigid(func(gtx gio.Context) gio.Dimensions { return material.CheckBox(th.Theme, &row.enabled, "").Layout(gtx) }),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return components.CheckBox(gtx, th, &row.enabled, "", components.CheckBoxStyle{})
+						}),
 						gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
 						gio.Flexed(0.42, func(gtx gio.Context) gio.Dimensions { return v.layoutEditorBox(gtx, th, &row.key, keyHint, 28, false) }),
 						gio.Rigid(gio.Spacer{Width: unit.Dp(5)}.Layout),
@@ -1023,20 +1025,25 @@ func redactHeader(headers http.Header) http.Header {
 func (v *View) layoutEditorBox(gtx gio.Context, th *theme.Theme, editor *widget.Editor, hint string, height int, readonly bool) gio.Dimensions {
 	gtx.Constraints.Min.Y = gtx.Dp(unit.Dp(height))
 	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
+	editor.SingleLine = height <= 30
+	editor.ReadOnly = readonly
+	components.KeepFocusHome(gtx, editor)
+	inset := gio.Inset{Top: theme.Pad6, Right: theme.Pad6, Bottom: theme.Pad6, Left: theme.Pad6}
+	if editor.SingleLine {
+		// 单行格纵向不内缩：编辑器的裁剪区等于传给它的高（见 SingleLineEditor），
+		// 30dp 格抠掉上下各 6dp 后装不下 12.5sp 的拉丁降部。
+		inset = gio.Inset{Right: theme.Pad6, Left: theme.Pad6}
+	}
 	return components.RoundedBordered(gtx, theme.ColorSurfaceContainer, theme.ColorOutlineVariant, gtx.Dp(theme.RadiusSm), func(gtx gio.Context) gio.Dimensions {
-		return gio.Inset{Top: unit.Dp(theme.Pad6), Right: unit.Dp(theme.Pad6), Bottom: unit.Dp(theme.Pad6), Left: unit.Dp(theme.Pad6)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			editor.SingleLine = height <= 30
-			editor.ReadOnly = readonly
-			components.KeepFocusHome(gtx, editor)
+		return inset.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 			if editor.SingleLine {
 				// 文字/占位符的垂直居中由 SingleLineEditor 内部按字形盒
 				// 度量完成（编辑器在固定高度内会被钳制，几何居中无效）。
 				return components.SingleLineEditor(gtx, th, editor, hint)
-			} else {
-				editor.HorizontalScroll = !theme.CurrentEditorWordWrap()
-				editor.WrapPolicy = theme.CurrentEditorWrapPolicy()
-				editor.LineHeight = theme.CurrentEditorLineHeight()
 			}
+			editor.HorizontalScroll = !theme.CurrentEditorWordWrap()
+			editor.WrapPolicy = theme.CurrentEditorWrapPolicy()
+			editor.LineHeight = theme.CurrentEditorLineHeight()
 			ed := apiEditorStyle(th, editor, hint)
 			return ed.Layout(gtx)
 		})

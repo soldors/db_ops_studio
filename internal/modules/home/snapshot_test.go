@@ -1,6 +1,7 @@
 package home
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -81,16 +82,57 @@ func TestChainOrderWaitDescending(t *testing.T) {
 
 func TestEngineBadgeCoversAllProfileTypes(t *testing.T) {
 	want := map[config.ProfileType]string{
-		config.ProfileMSSQL:  "MSSQL",
-		config.ProfileOracle: "ORACLE",
-		config.ProfileMySQL:  "MYSQL",
-		config.ProfileSSH:    "SSH",
-		config.ProfileAPI:    "API",
+		config.ProfileMSSQL:    "MSSQL",
+		config.ProfileOracle:   "ORACLE",
+		config.ProfileMySQL:    "MYSQL",
+		config.ProfilePostgres: "POSTGRESQL",
+		config.ProfileSSH:      "SSH",
+		config.ProfileAPI:      "API",
 	}
 	for kind, text := range want {
 		if got := EngineBadge(kind); got != text {
 			t.Fatalf("EngineBadge(%q) = %q，期望 %q", kind, got, text)
 		}
+	}
+	// 「CoversAllProfileTypes」不能只靠这张表自己说了算：新加一档连接类型时，
+	// 漏了 switch 会掉进 default 拿到原始小写值，而 assetOrder 按字符串排序，
+	// 小写徽章会整排跑到所有大写徽章前面——列表顺序莫名其妙，却没人报错。
+	for _, kind := range config.AllProfileTypes {
+		text, ok := want[kind]
+		if !ok {
+			t.Fatalf("连接类型 %q 没有登记引擎徽章", kind)
+		}
+		if got := EngineBadge(kind); got != text || text != strings.ToUpper(text) {
+			t.Fatalf("EngineBadge(%q) = %q，徽章要和登记表一致且全大写", kind, got)
+		}
+	}
+}
+
+// 卡片角标那行小字按类型给全，认不出的类型宁可退回监控状态，
+// 也不要在 PostgreSQL 卡上写「MySQL 实例」。
+func TestAssetFootNotePerType(t *testing.T) {
+	cases := map[config.ProfileType]string{
+		config.ProfileSSH:      "SSH 主机",
+		config.ProfileAPI:      "API 端点",
+		config.ProfileOracle:   "Oracle 实例",
+		config.ProfileMySQL:    "MySQL 实例",
+		config.ProfilePostgres: "PostgreSQL 实例",
+		config.ProfileMSSQL:    "SQL Server 实例",
+	}
+	for kind, text := range cases {
+		if got := assetFootNote(AssetCard{Type: kind, Monitored: true}); got != text {
+			t.Fatalf("%s 角标 = %q, want %q", kind, got, text)
+		}
+	}
+	if got := assetFootNote(AssetCard{Type: config.ProfileType("db2")}); got != "未监控" {
+		t.Fatalf("未知类型角标 = %q, want 退回监控状态", got)
+	}
+
+	pg := CardFromProfile(config.ConnectionProfile{
+		ID: "p", Name: "仓库", Type: config.ProfilePostgres, Host: "pg01", Port: 5432, Database: "analytics",
+	}, false, false, "")
+	if pg.Address != "pg01:5432 · analytics" {
+		t.Fatalf("PostgreSQL 卡地址 = %q", pg.Address)
 	}
 }
 

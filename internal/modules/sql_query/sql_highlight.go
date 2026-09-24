@@ -307,7 +307,7 @@ func (v *View) paintSyntaxHighlights(gtx gio.Context, th *theme.Theme, page *Que
 	var tables map[string]struct{}
 	prof := v.profileForPage(page)
 	cat := v.currentCompletionCatalog(page)
-	catKey := completionCatalogKey(prof, page.Database) + "\x00" + strconv.FormatUint(cat.Version(), 10)
+	catKey := completionCatalogKey(prof, page.Database, page.Schema) + "\x00" + strconv.FormatUint(cat.Version(), 10)
 	if catKey != v.hlCatKey {
 		v.hlCatKey = catKey
 		v.hlTables = cat.EntitySet()

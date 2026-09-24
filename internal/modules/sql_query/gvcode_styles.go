@@ -32,7 +32,7 @@ func (v *View) gvcodeStyles(gtx gio.Context, th *theme.Theme, page *QueryPage) [
 
 	prof := v.profileForPage(page)
 	cat := v.currentCompletionCatalog(page)
-	catKey := completionCatalogKey(prof, page.Database) + "\x00" + strconv.FormatUint(cat.Version(), 10)
+	catKey := completionCatalogKey(prof, page.Database, page.Schema) + "\x00" + strconv.FormatUint(cat.Version(), 10)
 	categoryChanged := false
 	if catKey != v.hlCatKey {
 		v.hlCatKey = catKey

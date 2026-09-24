@@ -15,6 +15,7 @@ import (
 	"time"
 
 	mysqlDriver "github.com/go-sql-driver/mysql" // 纯 Go MySQL 驱动
+	_ "github.com/lib/pq"                        // 纯 Go PostgreSQL 驱动
 	_ "github.com/microsoft/go-mssqldb"          // 纯 Go MSSQL 驱动
 	_ "github.com/sijms/go-ora/v2"               // 纯 Go Oracle 驱动
 	"golang.org/x/crypto/ssh"
@@ -36,6 +37,73 @@ import (
 
 type formField interface {
 	Layout(gio.Context, *theme.Theme) gio.Dimensions
+}
+
+// sslFileTarget 标记一次原生文件选择的结果该回填到哪一格。三格共用一个 channel，
+// 所以结果里必须带着去处。
+type sslFileTarget uint8
+
+const (
+	sslFileRootCert sslFileTarget = iota
+	sslFileClientCert
+	sslFileClientKey
+)
+
+type sslFileResult struct {
+	target sslFileTarget
+	path   string
+	err    error
+}
+
+func newSSLPathRow(placeholder, buttonHint string) sslPathRow {
+	row := sslPathRow{Editor: components.TextField{Placeholder: placeholder}}
+	row.Editor.Editor.SingleLine = true
+	row.Btn = components.NewIconButton(icons.IconFile, buttonHint)
+	row.Btn.Ghost = true
+	return row
+}
+
+// sslPathRow 是「路径输入框 + 原生浏览按钮」的一格，实现 formField 所以能直接塞进
+// formRow 的两列式布局。浏览按钮**不挂 OnClick**：原生选择器不能从 IconButton.Layout
+// 的调用栈启动（见 NewView 里 SSH 下载目录那条注释），点击在 processButtons 里先于布局消费。
+type sslPathRow struct {
+	Editor components.TextField
+	Btn    *components.IconButton
+}
+
+func (r *sslPathRow) setText(s string) { r.Editor.Editor.SetText(s) }
+
+func (r *sslPathRow) text() string { return strings.TrimSpace(r.Editor.Editor.Text()) }
+
+// Layout 必须是**指针接收者**：widget.Editor 在 Layout 期间把用户敲进去的字累积在
+// 自己身上，值接收者会让每帧都改在一份拷贝上，界面看着能打字、实际一个字都没存下。
+func (r *sslPathRow) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions { return r.Editor.Layout(gtx, th) }),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			if r.Btn == nil {
+				return gio.Dimensions{}
+			}
+			return gio.Flex{Axis: gio.Horizontal}.Layout(gtx,
+				gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions { return r.Btn.Layout(gtx, th) }),
+			)
+		}),
+	)
+}
+
+// sslCheckField 把 widget.Bool 接进 formField：它的 Layout 收的是 *material.Theme，
+// 而 formField 要的是本包那层 *theme.Theme 包装。
+type sslCheckField struct {
+	state *widget.Bool
+	label string
+}
+
+func (c sslCheckField) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if c.state == nil {
+		return gio.Dimensions{}
+	}
+	return components.CheckBox(gtx, th, c.state, c.label, components.CheckBoxStyle{})
 }
 
 // Category 是设置中心左侧的资产分类。
@@ -93,15 +161,29 @@ type View struct {
 
 	Grid *components.DataGrid
 
-	Alias    components.TextField
-	Engine   *components.SelectBox
-	Host     components.TextField
-	Port     components.TextField
-	Username components.TextField
-	Password components.TextField
-	Database components.TextField
-	BaseURL  components.TextField
-	Token    components.TextField
+	Alias  components.TextField
+	Engine *components.SelectBox
+	// SSL 分区只在引擎是 PostgreSQL / MSSQL 时出现（见 layoutFields）。
+	// SSLEnabled 是「这条连接要不要加密」的唯一开关：取消勾选时 SSLMode 的档位与
+	// 三个证书路径都**不下发**，但界面上的值保留，来回切不丢已填的路径。
+	// 勾选后 SSLMode 只有 require/verify-ca/verify-full 三档——把 disable 放进下拉
+	// 会造出「勾了 SSL 却选了不加密」的矛盾态。
+	SSLEnabled    widget.Bool
+	SSLMode       *components.SelectBox
+	SSLTrustCert  widget.Bool
+	SSLRootCert   sslPathRow
+	SSLCert       sslPathRow
+	SSLKey        sslPathRow
+	sslFileCh     chan sslFileResult
+	sslFileOpen   bool
+	chooseSSLFile func() (string, error)
+	Host          components.TextField
+	Port          components.TextField
+	Username      components.TextField
+	Password      components.TextField
+	Database      components.TextField
+	BaseURL       components.TextField
+	Token         components.TextField
 
 	settings                   config.AppSettings
 	settingsNav                settingsNodeState
@@ -162,11 +244,7 @@ func NewView() *View {
 		confirmCancel: components.NewButton("取消", icons.IconX, components.ButtonTonal),
 		confirmOK:     components.NewButton("确认", icons.IconCheck, components.ButtonFilled),
 
-		Engine: components.NewSelectBox([]string{
-			"Microsoft SQL Server (TDS / go-mssqldb)",
-			"Oracle Database (Pure Go / go-ora)",
-			"MySQL / MariaDB (go-sql-driver/mysql)",
-		}, ""),
+		Engine: components.NewSelectBox(engineLabels(config.DatabaseProfileTypes), ""),
 
 		Alias:    components.TextField{Placeholder: "例如：生产-ERP主库"},
 		Host:     components.TextField{Placeholder: "主机名或 IP"},
@@ -177,10 +255,28 @@ func NewView() *View {
 		BaseURL:  components.TextField{Placeholder: "https://api.example.com"},
 		Token:    components.TextField{Placeholder: "Bearer Token / 环境令牌"},
 	}
+	v.SSLMode = components.NewSelectBox(sslModeLabels(), "")
+	v.SSLRootCert = newSSLPathRow(`证书文件，如 C:\certs\server-ca.pem`, "选择证书文件")
+	v.SSLCert = newSSLPathRow(`客户端证书 (.pem)`, "选择客户端证书文件")
+	v.SSLKey = newSSLPathRow(`客户端私钥 (.key/.pem)`, "选择客户端私钥文件")
+	v.sslFileCh = make(chan sslFileResult, 1)
+	v.chooseSSLFile = ssh_terminal.ChooseLocalFile
 
 	v.Engine.OnChange = func(index int) {
-		if index == 2 && strings.TrimSpace(v.Port.Editor.Text()) == "" {
-			v.Port.Editor.SetText("3306")
+		// 用户在下拉里换引擎要把 SSL 分区整体复位：那一格是「这一条资产的加密配置」，
+		// 不是跨引擎的草稿。不复位会串台——勾过的 PG 切到 MSSQL，collectSSLOptions 读到
+		// 的还是勾选态，于是替 MSSQL 写出 encrypt=mandatory：对没开 TLS 的实例等于直接连不上，
+		// 正是 §6.12.9 里 lib/pq 那个 require 缺省踩的同一个坑。
+		v.resetSSLForm()
+		if strings.TrimSpace(v.Port.Editor.Text()) != "" {
+			return
+		}
+		typ, err := engineTypeAt(index)
+		if err != nil {
+			return
+		}
+		if port := engineDefaultPort(typ); port != 0 {
+			v.Port.Editor.SetText(strconv.Itoa(port))
 		}
 	}
 	v.Password.Editor.Mask = '●'
@@ -293,12 +389,12 @@ func (v *View) SetQueryRowLimitChanged(fn func(int)) {
 func (v *View) StatusText() string {
 	db, ssh, api := 0, 0, 0
 	for _, p := range v.profiles {
-		switch p.Type {
-		case config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL:
+		switch {
+		case p.Type.IsDatabase():
 			db++
-		case config.ProfileSSH:
+		case p.Type == config.ProfileSSH:
 			ssh++
-		case config.ProfileAPI:
+		case p.Type == config.ProfileAPI:
 			api++
 		}
 	}
@@ -331,6 +427,7 @@ func (v *View) applyTheme(m theme.Mode) {
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.logSettingsContext()
 	v.drainSSHFolderResults()
+	v.drainSSLFileResults()
 	// 所有按钮点击必须先于布局处理，避免弹窗/删除等状态变化延迟到下一帧才显示。
 	v.processButtons(gtx)
 	// 主题选项卡片的点击同样提前处理，保证同帧即以新色板渲染。
@@ -441,6 +538,95 @@ func (v *View) drainSSHFolderResults() {
 	}
 }
 
+// sslSectionVisible 是「SSL 分区此刻画在界面上吗」的唯一判据：布局与点击消费都读它，
+// 不各自再推一遍引擎档位，否则会出现「按钮没画出来但点击仍被消费」的错位。
+func (v *View) sslSectionVisible() bool {
+	if v.category != CategoryDB {
+		return false
+	}
+	typ, err := engineTypeAt(v.Engine.Selected)
+	if err != nil {
+		return false
+	}
+	return typ == config.ProfilePostgres || typ == config.ProfileMSSQL
+}
+
+func (v *View) sslRow(target sslFileTarget) *sslPathRow {
+	switch target {
+	case sslFileClientCert:
+		return &v.SSLCert
+	case sslFileClientKey:
+		return &v.SSLKey
+	default:
+		return &v.SSLRootCert
+	}
+}
+
+func (v *View) pollSSLBrowseButtons(gtx gio.Context) {
+	if !v.sslSectionVisible() || v.sslFileOpen {
+		return
+	}
+	for _, target := range []sslFileTarget{sslFileRootCert, sslFileClientCert, sslFileClientKey} {
+		row := v.sslRow(target)
+		if row.Btn != nil && row.Btn.Clicked().Clicked(gtx) {
+			v.openSSLFilePicker(target)
+			return
+		}
+	}
+}
+
+// openSSLFilePicker 与 openSSHFolderPicker 同一条链路：原生选择框自带模态消息循环，
+// 必须在 Gio 帧循环之外等，结果用 channel 收回后再回填输入框。
+func (v *View) openSSLFilePicker(target sslFileTarget) {
+	if v.sslFileOpen {
+		return
+	}
+	choose := v.chooseSSLFile
+	if choose == nil {
+		choose = ssh_terminal.ChooseLocalFile
+	}
+	v.sslFileOpen = true
+	v.setStatus("正在选择证书文件…")
+	if v.invalidate != nil {
+		v.invalidate()
+	}
+	go func() {
+		path, err := choose()
+		if v.sslFileCh != nil {
+			select {
+			case v.sslFileCh <- sslFileResult{target: target, path: path, err: err}:
+			default:
+			}
+		}
+		if v.invalidate != nil {
+			v.invalidate()
+		}
+	}()
+}
+
+func (v *View) drainSSLFileResults() {
+	if v.sslFileCh == nil {
+		return
+	}
+	for {
+		select {
+		case res := <-v.sslFileCh:
+			v.sslFileOpen = false
+			if res.err != nil {
+				v.setStatus("选择证书文件失败: " + res.err.Error())
+				continue
+			}
+			// 空路径 + 无错误 = 用户按了取消，此时不动已填的值。
+			if res.path != "" {
+				v.sslRow(res.target).setText(res.path)
+				v.setStatus("已选择证书文件")
+			}
+		default:
+			return
+		}
+	}
+}
+
 func (v *View) processButtons(gtx gio.Context) {
 	if v.category == CategoryGlobal && v.currentSettingsGroup() == nodeSSH &&
 		v.sshBrowseFolderBtn != nil && !v.sshFolderPickerOpen &&
@@ -448,6 +634,7 @@ func (v *View) processButtons(gtx gio.Context) {
 		diagnostics.Pickerf("settings.button.click category=%d group=%d", v.category, v.currentSettingsGroup())
 		v.openSSHFolderPicker()
 	}
+	v.pollSSLBrowseButtons(gtx)
 	if v.NewItem.Clicked().Clicked(gtx) {
 		v.newProfile()
 	}
@@ -626,6 +813,7 @@ func (v *View) layoutFields(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 				return v.formRow(gtx, th, "数据库名 / Service Name", &v.Database, "", nil)
 			}),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSSLRows(gtx, th) }),
 		)
 	case CategorySSH:
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
@@ -684,6 +872,54 @@ func (v *View) layoutStatus(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	lbl.Color = col
 	lbl.TextSize = unit.Sp(11)
 	return lbl.Layout(gtx)
+}
+
+// layoutSSLRows 画 SSL 分区：非 PG/MSSQL 引擎整段不画（连勾选框都不给，避免
+// 「勾了却没有任何效果」的入口）；勾选框本身常驻，证书行只在勾上之后出现。
+//
+// 两家的差异是驱动能力给的，不是排版偏好：lib/pq 有 sslmode 四档 + 客户端证书对，
+// go-mssqldb 只有 encrypt + 单个服务器证书 + 一个「要不要校验」的布尔，没有客户端证书。
+func (v *View) layoutSSLRows(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if !v.sslSectionVisible() {
+		return gio.Dimensions{}
+	}
+	typ, _ := engineTypeAt(v.Engine.Selected)
+	rows := []gio.FlexChild{
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			var mode formField
+			if v.SSLEnabled.Value && typ == config.ProfilePostgres {
+				mode = v.SSLMode
+			}
+			return v.formRow(gtx, th, "传输加密",
+				sslCheckField{state: &v.SSLEnabled, label: "使用 SSL 加密"},
+				"SSL 模式", mode)
+		}),
+	}
+	if !v.SSLEnabled.Value {
+		return gio.Flex{Axis: gio.Vertical}.Layout(gtx, rows...)
+	}
+	if typ == config.ProfilePostgres {
+		rows = append(rows,
+			gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return v.formRow(gtx, th, "根证书 (sslrootcert)", &v.SSLRootCert,
+					"客户端证书 (sslcert)", &v.SSLCert)
+			}),
+			gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return v.formRow(gtx, th, "客户端私钥 (sslkey)", &v.SSLKey, "", nil)
+			}),
+		)
+	} else {
+		rows = append(rows,
+			gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+				return v.formRow(gtx, th, "服务器证书 (certificate)", &v.SSLRootCert,
+					"证书校验", sslCheckField{state: &v.SSLTrustCert, label: "跳过服务器证书校验"})
+			}),
+		)
+	}
+	return gio.Flex{Axis: gio.Vertical}.Layout(gtx, rows...)
 }
 
 func (v *View) formRow(gtx gio.Context, th *theme.Theme, label1 string, field1 formField, label2 string, field2 formField) gio.Dimensions {
@@ -769,7 +1005,7 @@ func (v *View) layoutConfirmOnExit(gtx gio.Context, th *theme.Theme) gio.Dimensi
 			)
 		}),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-			return material.Switch(th.Theme, &v.confirmOnExit, "退出确认").Layout(gtx)
+			return components.Switch(gtx, th, &v.confirmOnExit, "退出确认")
 		}),
 	)
 	if before != v.confirmOnExit.Value {
@@ -900,6 +1136,12 @@ func (v *View) switchCategory(c Category) {
 	v.loadSelectedIntoForm()
 }
 
+// typeColWidth 是资产表「类型」列的宽度。徽章档实测（1px==1dp，见
+// TestTypeColumnFitsEveryEngineBadge）：MSSQL/MYSQL 45px、ORACLE 49px、POSTGRESQL 73px，
+// 而列内可用宽度是 92 − 2×Pad8 = 76dp —— POSTGRESQL 只剩 3dp 余量，所以这条不是
+// 「拍脑袋加宽」而是「拍脑袋就会截断」：字号、字族或徽章内边距任一变动都要有闸门拦着。
+const typeColWidth = unit.Dp(92)
+
 func (v *View) refresh() {
 	v.updateTabLabels()
 
@@ -911,8 +1153,7 @@ func (v *View) refresh() {
 	cols := []components.Column{
 		{Title: "#", Width: unit.Dp(40), Mono: true},
 		{Title: "名称", Flex: 1, Sortable: true, Filterable: true},
-		// ORACLE 徽章含内边距约需 50dp，70dp 扣除单元格内边距后不够而换行。
-		{Title: "类型", Width: unit.Dp(92), Sortable: true, Filterable: true},
+		{Title: "类型", Width: typeColWidth, Sortable: true, Filterable: true},
 		{Title: "目标地址", Flex: 1.2, Sortable: true, Filterable: true},
 	}
 	rows := make([]components.Row, 0, len(list))
@@ -937,12 +1178,12 @@ func (v *View) refresh() {
 func (v *View) updateTabLabels() {
 	db, ssh, api := 0, 0, 0
 	for _, p := range v.profiles {
-		switch p.Type {
-		case config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL:
+		switch {
+		case p.Type.IsDatabase():
 			db++
-		case config.ProfileSSH:
+		case p.Type == config.ProfileSSH:
 			ssh++
-		case config.ProfileAPI:
+		case p.Type == config.ProfileAPI:
 			api++
 		}
 	}
@@ -955,10 +1196,10 @@ func (v *View) filtered() []config.ConnectionProfile {
 	typ := config.ProfileType("")
 	switch v.category {
 	case CategoryDB:
-		// 数据库分类包含 MSSQL、Oracle 与 MySQL。
+		// 数据库分类的成员由 config.DatabaseProfileTypes 决定，新增引擎不必再改这里。
 		var out []config.ConnectionProfile
 		for _, p := range v.profiles {
-			if p.Type == config.ProfileMSSQL || p.Type == config.ProfileOracle || p.Type == config.ProfileMySQL {
+			if p.Type.IsDatabase() {
 				out = append(out, p)
 			}
 		}
@@ -1010,6 +1251,65 @@ func (v *View) clearForm() {
 	v.BaseURL.Editor.SetText("")
 	v.Token.Editor.SetText("")
 	v.Engine.Selected = 0
+	v.resetSSLForm()
+}
+
+// resetSSLForm 把 SSL 分区恢复到「未加密」的初始态。新建与 clearForm 用它，
+// 免得两处各自记一遍要清哪几格。
+func (v *View) resetSSLForm() {
+	v.SSLEnabled.Value = false
+	v.SSLTrustCert.Value = false
+	v.SSLMode.Selected = 0
+	v.SSLRootCert.setText("")
+	v.SSLCert.setText("")
+	v.SSLKey.setText("")
+}
+
+// collectSSLOptions 把 SSL 分区收成 ConnectionProfile.Options。返回 nil 表示
+// 「这条资产不该带任何 SSL 键」，调用方据此保留原样，不覆盖别的用途的 Options。
+//
+// 三处刻意的不对称，全都来自驱动行为（取证见 §6.13.2、§6.13.3）：
+//   - PG 未勾选写 sslmode=disable 而不是省略键：lib/pq 自己的缺省是 require，
+//     在没开 TLS 的实例上会直接连不上，必须显式压掉。
+//   - MSSQL 未勾选一个键都不写：驱动在「没有 encrypt」时是提议 TLS、对方不应就照连，
+//     写 encrypt=disable 反而是完全不谈 TLS，两者不等价，不能拿既有资产冒险。
+//   - 证书路径无论勾没勾都按原样存，只在下发连接串时整段省略（见 config.PostgresDSN）：
+//     来回切勾选不丢已经填好的路径。省略本身挡不住驱动去读家目录里那份不相干的证书
+//     （它判的是值为空，且 `ParseURL` 会把空值参数整个丢掉），留这条规矩是为了配置整洁，
+//     不再拿陷阱 1 当理由——取证见 §6.13.2 与 config.sslFileOptions 上面那段。
+func (v *View) collectSSLOptions(typ config.ProfileType) map[string]string {
+	if typ != config.ProfilePostgres && typ != config.ProfileMSSQL {
+		return nil
+	}
+	opts := map[string]string{}
+	switch typ {
+	case config.ProfilePostgres:
+		if v.SSLEnabled.Value {
+			opts[config.OptionSSLMode] = sslModeAt(v.SSLMode.Selected)
+		} else {
+			opts[config.OptionSSLMode] = config.PostgresSSLModeDisable
+		}
+		putSSLFile(opts, config.OptionSSLRootCert, v.SSLRootCert.text())
+		putSSLFile(opts, config.OptionSSLCert, v.SSLCert.text())
+		putSSLFile(opts, config.OptionSSLKey, v.SSLKey.text())
+	case config.ProfileMSSQL:
+		if !v.SSLEnabled.Value {
+			return nil
+		}
+		opts[config.OptionEncrypt] = config.MSSQLEncryptRequired
+		// 一旦显式写了 encrypt，go-mssqldb 的 trustServerCert 缺省就从 true 翻成 false，
+		// 所以这一档必须跟着写出来，让「勾了加密、没勾跳过校验」真的是校验证书。
+		opts[config.OptionTrustServerCert] = strconv.FormatBool(v.SSLTrustCert.Value)
+		putSSLFile(opts, config.OptionTLSCertificate, v.SSLRootCert.text())
+	}
+	return opts
+}
+
+// putSSLFile 只在非空白时写入证书路径：空白整键缺席，语义见 collectSSLOptions。
+func putSSLFile(opts map[string]string, key, value string) {
+	if v := strings.TrimSpace(value); v != "" {
+		opts[key] = v
+	}
 }
 
 func (v *View) fillForm(p config.ConnectionProfile) {
@@ -1029,13 +1329,44 @@ func (v *View) fillForm(p config.ConnectionProfile) {
 	v.Database.Editor.SetText(dbText)
 	v.BaseURL.Editor.SetText(p.BaseURL)
 	v.Token.Editor.SetText(p.Token)
+	if idx := engineIndex(p.Type); idx >= 0 {
+		v.Engine.Selected = idx
+	} else {
+		// 读到了本版本认不出的引擎（通常是更高版本写的配置文件）。这里不能填 0：
+		// 下拉显示 MSSQL、保存就把这条记录真的改写成 MSSQL，连接信息原样保留但
+		// 方言换了，是最难归因的一种数据损坏。留 -1 时 collectForm 会直接拒绝保存，
+		// 用户必须显式重选引擎；下拉框的显示仍会是第一项，那是 SelectBox.Current()
+		// 的既有兜底，改它会影响所有下拉，不属本笔范围。
+		v.Engine.Selected = -1
+	}
+	v.fillSSLForm(p)
+}
+
+// fillSSLForm 按这条资产的实际配置填 SSL 分区。先复位再填：不先清的话，从「开了 SSL
+// 且填了证书」的资产切到没开的，界面上会留着上一条的路径，看着像这条也开了加密。
+//
+// 存储里的键名就是驱动的参数名（见 config/dsn.go），所以根证书在两家叫法不同：
+// PG 用 sslrootcert，MSSQL 用 certificate。两者复用同一个输入框，切换资产时整体复位，
+// 不会串台。
+func (v *View) fillSSLForm(p config.ConnectionProfile) {
+	v.resetSSLForm()
 	switch p.Type {
-	case config.ProfileOracle:
-		v.Engine.Selected = 1
-	case config.ProfileMySQL:
-		v.Engine.Selected = 2
-	default:
-		v.Engine.Selected = 0
+	case config.ProfilePostgres:
+		if !p.PostgresSSLEnabled() {
+			return
+		}
+		v.SSLEnabled.Value = true
+		v.SSLMode.Selected = sslModeIndex(p.PostgresSSLMode())
+		v.SSLRootCert.setText(p.Option(config.OptionSSLRootCert))
+		v.SSLCert.setText(p.Option(config.OptionSSLCert))
+		v.SSLKey.setText(p.Option(config.OptionSSLKey))
+	case config.ProfileMSSQL:
+		if !p.MSSQLSSLEnabled() {
+			return
+		}
+		v.SSLEnabled.Value = true
+		v.SSLTrustCert.Value = p.MSSQLTrustServerCert()
+		v.SSLRootCert.setText(p.Option(config.OptionTLSCertificate))
 	}
 }
 
@@ -1153,20 +1484,17 @@ func (v *View) collectForm() (config.ConnectionProfile, error) {
 	p := config.ConnectionProfile{ID: id}
 	switch v.category {
 	case CategoryDB:
-		switch v.Engine.Selected {
-		case 1:
-			p.Type = config.ProfileOracle
-		case 2:
-			p.Type = config.ProfileMySQL
-		default:
-			p.Type = config.ProfileMSSQL
+		typ, err := engineTypeAt(v.Engine.Selected)
+		if err != nil {
+			return p, err
 		}
+		p.Type = typ
 		p.Name = strings.TrimSpace(v.Alias.Editor.Text())
 		p.Host = strings.TrimSpace(v.Host.Editor.Text())
 		p.User = strings.TrimSpace(v.Username.Editor.Text())
 		p.Password = v.Password.Editor.Text()
 		p.Database = strings.TrimSpace(v.Database.Editor.Text())
-		if v.Engine.Selected == 1 {
+		if p.Type == config.ProfileOracle {
 			p.Options = map[string]string{"service_name": p.Database}
 		}
 		if p.Type == config.ProfileOracle {
@@ -1184,6 +1512,11 @@ func (v *View) collectForm() (config.ConnectionProfile, error) {
 				return p, fmt.Errorf("Oracle Service Name/SID 不能为空")
 			}
 			p.Database = p.Service
+		}
+		// SSL 分区只存在于 PG/MSSQL，其余引擎这里返回 nil，不动它们已经写好的 Options
+		// （Oracle 上面自己填了 service_name）。
+		if opts := v.collectSSLOptions(p.Type); opts != nil {
+			p.Options = opts
 		}
 		port, err := parsePort(v.Port.Editor.Text())
 		if err != nil {
@@ -1232,7 +1565,7 @@ func (v *View) testSelected() {
 func testProfile(ctx context.Context, p config.ConnectionProfile) error {
 	switch p.Type {
 	case config.ProfileMSSQL:
-		return testDatabase(ctx, "sqlserver", mssqlDSN(p))
+		return testDatabase(ctx, "sqlserver", config.MSSQLDSN(p))
 	case config.ProfileOracle:
 		if strings.TrimSpace(p.OracleService()) == "" && strings.TrimSpace(p.OracleSID()) == "" {
 			return fmt.Errorf("Oracle Service Name/SID 不能为空")
@@ -1240,6 +1573,8 @@ func testProfile(ctx context.Context, p config.ConnectionProfile) error {
 		return testDatabase(ctx, "oracle", oracleDSN(p))
 	case config.ProfileMySQL:
 		return testDatabase(ctx, "mysql", mysqlDSN(p))
+	case config.ProfilePostgres:
+		return testDatabase(ctx, "postgres", config.PostgresDSN(p))
 	case config.ProfileSSH:
 		return testSSH(ctx, p)
 	case config.ProfileAPI:
@@ -1299,25 +1634,6 @@ func testAPI(ctx context.Context, p config.ConnectionProfile) error {
 	return nil
 }
 
-func mssqlDSN(p config.ConnectionProfile) string {
-	u := &url.URL{Scheme: "sqlserver"}
-	host := p.Host
-	if p.Port != 0 {
-		host = net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
-	}
-	if p.User != "" {
-		u.User = url.UserPassword(p.User, p.Password)
-	}
-	u.Host = host
-	q := url.Values{}
-	if p.Database != "" {
-		q.Set("database", p.Database)
-	}
-	q.Set("app name", config.InternalMSSQLAppName)
-	u.RawQuery = q.Encode()
-	return u.String()
-}
-
 func oracleDSN(p config.ConnectionProfile) string {
 	u := &url.URL{Scheme: "oracle"}
 	host := p.Host
@@ -1358,6 +1674,113 @@ func mysqlDSN(p config.ConnectionProfile) string {
 		Params:               map[string]string{"charset": "utf8mb4"},
 	}
 	return cfg.FormatDSN()
+}
+
+// engineLabels 把连接类型列表换成下拉框文案。下拉框存的是下标，读写两端都查
+// config.DatabaseProfileTypes 换算，所以新引擎只能追加、不能插队。
+func engineLabels(types []config.ProfileType) []string {
+	labels := make([]string, 0, len(types))
+	for _, typ := range types {
+		labels = append(labels, engineLabel(typ))
+	}
+	return labels
+}
+
+func engineLabel(typ config.ProfileType) string {
+	switch typ {
+	case config.ProfileMSSQL:
+		return "Microsoft SQL Server (TDS / go-mssqldb)"
+	case config.ProfileOracle:
+		return "Oracle Database (Pure Go / go-ora)"
+	case config.ProfileMySQL:
+		return "MySQL / MariaDB (go-sql-driver/mysql)"
+	case config.ProfilePostgres:
+		return "PostgreSQL (Pure Go / lib/pq)"
+	default:
+		return string(typ)
+	}
+}
+
+// pgSSLModes 是「SSL 模式」下拉的唯一数据源：数组顺序即下拉顺序。这里**只有三档真
+// 加密模式，没有 disable**——要不要加密由勾选框表达，下拉只在勾上之后才画出来，
+// 免得出现「勾了加密却选了一档不加密」这种自相矛盾的状态（口径见 §6.13.7-C）。
+// 跟 engineLabels 同一条规矩——要加档只能追加、不能插队，否则已经存进配置里的档位
+// 会集体换成别的档。
+//
+// 第一档的标签写「不校验证书」是对**这一档本来的语义**而言的，但根证书那一格会把它改动，
+// 而且是两个方向（`lib/pq@v1.10.9/ssl.go:19-40`）：`require` 且 `sslrootcert` 指向的文件
+// **存在**时驱动按 `verify-ca` 走（驱动自己的注释写着「Relying on this behavior is discouraged」），
+// 文件**不存在**时把那个键静默删掉、退回只加密不校验。⇒ 想要确定的校验语义就选第二/第三档；
+// 标签里没有把这段写进来是因为下拉宽度有限（§10.3 那条「窄窗里读不读得懂」还挂着），
+// 说明放在第七节的使用说明里。
+var pgSSLModes = []struct {
+	label string
+	value string
+}{
+	{"要求加密，不校验证书 (require)", config.PostgresSSLModeRequire},
+	{"校验证书链 (verify-ca)", config.PostgresSSLModeVerifyCA},
+	{"校验证书链与主机名 (verify-full)", config.PostgresSSLModeVerifyFull},
+}
+
+func sslModeLabels() []string {
+	labels := make([]string, 0, len(pgSSLModes))
+	for _, m := range pgSSLModes {
+		labels = append(labels, m.label)
+	}
+	return labels
+}
+
+// sslModeAt 按下标取要写进配置的参数值。下标越界（例如读到 -1）落回第一档 require：
+// 能走到这里说明勾选框是勾上的，此时退回「不加密」会把用户明确要的动作反着做，
+// 而 require 是三档里最轻的一档，最差结果只是证书没校验。
+func sslModeAt(index int) string {
+	if index >= 0 && index < len(pgSSLModes) {
+		return pgSSLModes[index].value
+	}
+	return pgSSLModes[0].value
+}
+
+// sslModeIndex 是反向换算：配置里的参数值 → 下拉下标。调用方只在
+// ConnectionProfile.PostgresSSLEnabled() 为真时才用它，所以落不到 disable；
+// 认不出的值（手工改过的配置文件）退回第一档，让界面上看得见、再保存一次就修正。
+func sslModeIndex(value string) int {
+	for i, m := range pgSSLModes {
+		if m.value == value {
+			return i
+		}
+	}
+	return 0
+}
+
+// engineTypeAt 把下拉框下标换算成连接类型；越界时报错而不是退回 MSSQL。
+func engineTypeAt(index int) (config.ProfileType, error) {
+	if index < 0 || index >= len(config.DatabaseProfileTypes) {
+		return "", fmt.Errorf("数据库引擎选项非法")
+	}
+	return config.DatabaseProfileTypes[index], nil
+}
+
+// engineIndex 是 engineTypeAt 的反向查表；非数据库类型返回 -1。
+func engineIndex(typ config.ProfileType) int {
+	for i, db := range config.DatabaseProfileTypes {
+		if db == typ {
+			return i
+		}
+	}
+	return -1
+}
+
+// engineDefaultPort 是切换引擎时端口留空所填的常用值。MSSQL/Oracle 的 DSN 允许
+// 省略端口并由驱动各自兜底，这里沿用旧版行为不填。
+func engineDefaultPort(typ config.ProfileType) int {
+	switch typ {
+	case config.ProfileMySQL:
+		return 3306
+	case config.ProfilePostgres:
+		return 5432
+	default:
+		return 0
+	}
 }
 
 func parsePort(s string) (int, error) {
