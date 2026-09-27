@@ -30,10 +30,7 @@ func MSSQLf(format string, args ...any) {
 
 func initMSSQLLogger() {
 	mssqlLogger.Do(func() {
-		path := filepath.Join(os.TempDir(), "DBOpsStudio2026", "mssql-profiler.log")
-		if dir, err := os.UserConfigDir(); err == nil && dir != "" {
-			path = filepath.Join(dir, "DBOpsStudio2026", "mssql-profiler.log")
-		}
+		path := logPath("mssql-profiler.log")
 		mssqlLogger.path = path
 		_ = os.MkdirAll(filepath.Dir(path), 0o700)
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)

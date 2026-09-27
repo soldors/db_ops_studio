@@ -50,11 +50,14 @@ type View struct {
 	Grid       *components.DataGrid
 	Events     []TraceEvent
 	rowToEvent []int
-	selected   int
-	detailTab  int
-	detailTabs [2]widget.Clickable
-	detailCopy *components.Button
-	exportMenu components.ActionMenu
+	// selectedSeq 记住选中的是「哪一条事件」，不是「第几行」。事件表满 maxEvents 后
+	// 会从队首裁掉一批，行号当场全体前移；用下标当身份的话，高亮和详情会一起悄悄
+	// 跳到另一条 SQL 上，不报错也不报错。SQL 跟踪那边已经是这个做法（selectedSeq）。
+	selectedSeq int64
+	detailTab   int
+	detailTabs  [2]widget.Clickable
+	detailCopy  *components.Button
+	exportMenu  components.ActionMenu
 
 	proxy           *TNSProxy
 	sniff           *Sniffer
@@ -83,6 +86,11 @@ type View struct {
 	localAliases   []string
 	localAliasHost string
 	localAliasAt   time.Time
+
+	// monitorIntervalMS 是设置项「监控采集间隔」在本模块的读数，只在 startCapture
+	// 建引擎时读一次（§6.16 拍板口径 A：正在轮询的会话按原间隔跑完）。
+	// 只有「服务端轮询」模式用到它——代理与嗅探模式是事件驱动，没有轮询这回事。
+	monitorIntervalMS int
 }
 
 // setModeUI 按当前模式重置按钮标签与状态文字。
@@ -170,19 +178,20 @@ func NewView() *View {
 		Target:   &components.TextField{Placeholder: "目标主机:端口", Width: unit.Dp(170)},
 		Port:     &components.TextField{Placeholder: "1521", Width: unit.Dp(84)},
 		evtCh:    make(chan TraceEvent, 256), rowsCh: make(chan []SessionRow, 2),
-		statusCh: make(chan string, 8), selected: -1,
+		statusCh:  make(chan string, 8),
 		status:    "就绪 | 代理未启动",
 		previous:  make(map[SessionKey]SessionRow),
 		rowsDirty: true,
 	}
 	v.Mode.Options = []string{modeProxy, modePoll, modeSniff}
+	v.monitorIntervalMS = config.LoadAppSettings().WithDefaults().EffectiveMonitorIntervalMS()
 	v.AutoScroll.Value = true
 	v.Grid = components.NewDataGrid(oracleColumns(), nil)
 	v.Instance.Highlight = true
 	v.detailCopy = components.NewButton("复制", icons.IconExport, components.ButtonTonal)
 	v.Grid.OnRowClick = func(index int) {
 		if index >= 0 && index < len(v.rowToEvent) {
-			v.selected = v.rowToEvent[index]
+			v.selectedSeq = v.Events[v.rowToEvent[index]].Seq
 		}
 	}
 	v.Start.OnClick = func() {
@@ -225,7 +234,7 @@ func NewView() *View {
 	v.Clear.OnClick = func() {
 		v.Events = v.Events[:0]
 		v.pending = v.pending[:0]
-		v.selected = -1
+		v.selectedSeq = 0
 		v.seq = 0
 		v.previous = make(map[SessionKey]SessionRow)
 		v.Grid.ScrollTo(0)
@@ -261,6 +270,13 @@ func oracleColumns() []components.Column {
 }
 
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
+
+// SetMonitorInterval 记下设置项「监控采集间隔」（毫秒），下一次点「开始跟踪」建引擎时生效。
+// 正在轮询的会话不热改：见 §6.16 拍板口径 A。
+func (v *View) SetMonitorInterval(ms int) { v.monitorIntervalMS = ms }
+
+// MonitorIntervalMS 回报本模块下次建引擎会用哪个间隔。
+func (v *View) MonitorIntervalMS() int { return v.monitorIntervalMS }
 
 func (v *View) Shutdown(ctx context.Context) error {
 	if v.cancel != nil {
@@ -521,10 +537,17 @@ func (v *View) detailText(ev TraceEvent) string {
 }
 
 func (v *View) selectedEvent() *TraceEvent {
-	if v.selected < 0 || v.selected >= len(v.Events) {
+	if v.selectedSeq == 0 {
 		return nil
 	}
-	return &v.Events[v.selected]
+	for i := range v.Events {
+		if v.Events[i].Seq == v.selectedSeq {
+			return &v.Events[i]
+		}
+	}
+	// 找不到就是那条事件已经被 maxEvents 裁出窗口了。这里返回 nil 让详情区回到
+	// 「选择一条捕获记录」的空态，而不是继续拿着旧下标画另一条的内容。
+	return nil
 }
 
 func (v *View) filter() FilterState {
@@ -572,7 +595,7 @@ func (v *View) refreshRows() {
 			badge = components.BadgeError
 		}
 		cells := []string{ev.Timestamp.Format("15:04:05"), ev.EventClass, ev.Program, ev.Service, ev.SQLID, fmt.Sprintf("%.1f", ev.DurationMS), strings.ReplaceAll(ev.SQLText, "\n", " ")}
-		rows = append(rows, components.Row{Cells: cells, BadgeKind: []components.BadgeKind{0, badge}, Selected: i == v.selected})
+		rows = append(rows, components.Row{Cells: cells, BadgeKind: []components.BadgeKind{0, badge}, Selected: ev.Seq == v.selectedSeq && v.selectedSeq != 0})
 		v.rowToEvent = append(v.rowToEvent, i)
 	}
 	v.Grid.Rows = rows
@@ -644,6 +667,24 @@ func (v *View) flushPending() {
 	v.rowsDirty = true
 }
 
+// newEngine 按当前「监控采集间隔」档位建服务端轮询引擎。
+//
+// 抽出来只为了给闸门一个落点：以前这一格根本没传 Interval（EngineConfig 有这个字段、
+// 无人赋值），设置项就是假的——而 startCapture 要先连库，测试进不去。NewEngine 不拨号，
+// 所以闸门可以直接 newEngine 再读回 cfg.Interval。
+func (v *View) newEngine(p config.ConnectionProfile, service string) *Engine {
+	return NewEngine(EngineConfig{
+		Host:     p.Host,
+		Port:     p.Port,
+		Service:  service,
+		SID:      p.OracleSID(),
+		Program:  config.InternalOracleProgramName,
+		User:     p.User,
+		Password: p.Password,
+		Interval: time.Duration(v.monitorIntervalMS) * time.Millisecond,
+	})
+}
+
 // startCapture 方案 A：连接数据库并轮询 GV$/V$ 视图。
 // 启动时自动探测目录权限并在 GV$/V$ 之间降级；两者都不可读时
 // 给出明确的 GRANT 指引。
@@ -664,7 +705,7 @@ func (v *View) startCapture() {
 	service := p.OracleService()
 	diagnostics.Oraclef("ui.start.begin profile=%q host=%q port=%d service=%q", p.Name, p.Host, p.Port, service)
 	v.ctx, v.cancel = context.WithCancel(context.Background())
-	v.engine = NewEngine(EngineConfig{Host: p.Host, Port: p.Port, Service: service, SID: p.OracleSID(), Program: config.InternalOracleProgramName, User: p.User, Password: p.Password})
+	v.engine = v.newEngine(p, service)
 	if err := v.engine.Open(v.ctx); err != nil {
 		diagnostics.Oraclef("ui.start.open_error profile=%q error=%q", p.Name, err.Error())
 		v.engine = nil

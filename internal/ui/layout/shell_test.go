@@ -199,3 +199,35 @@ func TestHeapProfilesOffByDefault(t *testing.T) {
 		t.Fatalf("没调 EnableHeapProfiles 就落了 %d 份画像", n)
 	}
 }
+
+// TestRuntimeInfoNotesSharedConfigElsewhere 钉状态栏那条「配置由另一实例持有」：
+// 它是这个窗口按保存会存不上时唯一的界面证据（另一处证据是保存失败后的那行状态文本）。
+// 两条方向都要钉住——漏了提示就是「静默覆盖回来了」，误亮则是凭空吓唬用户。
+func TestRuntimeInfoNotesSharedConfigElsewhere(t *testing.T) {
+	note := sharedConfigNote(func() bool { return false })
+	if note == "" {
+		t.Fatal("另一个实例持有配置时没有任何提示")
+	}
+	if got := sharedConfigNote(func() bool { return true }); got != "" {
+		t.Fatalf("有权写时提示=%q，想要空串", got)
+	}
+	if got := sharedConfigNote(nil); got != "" {
+		t.Fatalf("宿主没注入判据时提示=%q，想要空串", got)
+	}
+
+	s := &Shell{}
+	s.SetSharedConfigWritable(func() bool { return false })
+	got := s.runtimeInfoText(time.Now())
+	if !strings.Contains(got, note) {
+		t.Fatalf("运行信息 %q 没带上那条提示 %q", got, note)
+	}
+	// 负向对照挂在同一份字符串上：上面那条只证明「拼进去了」，这一条才证明
+	// 判据为真时真的什么也不拼。
+	baseline := (&Shell{}).runtimeInfoText(time.Now())
+	if strings.Contains(baseline, "实例") {
+		t.Fatalf("没注入判据的 Shell 也亮出了提示: %q", baseline)
+	}
+	if !strings.Contains(baseline, "版本 "+version.Current) {
+		t.Fatalf("对照用的运行信息连版本都没有，两条断言都成了恒真: %q", baseline)
+	}
+}

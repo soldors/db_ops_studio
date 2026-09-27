@@ -245,6 +245,9 @@ func (s *ProfileStore) Save(profiles []ConnectionProfile) error {
 	if s == nil || s.key == nil {
 		return errors.New("config: ProfileStore 未初始化")
 	}
+	if err := guardSharedWrite(encFileName); err != nil {
+		return err
+	}
 	path, err := EncFilePath()
 	if err != nil {
 		return err
@@ -257,7 +260,7 @@ func (s *ProfileStore) Save(profiles []ConnectionProfile) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, enc, 0o600)
+	return writeAtomicFile(path, enc)
 }
 
 // Load 从 app_config.enc 解密并反序列化全部 profiles。

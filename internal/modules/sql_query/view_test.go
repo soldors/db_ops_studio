@@ -282,7 +282,11 @@ func TestSchemaRenameSQLUsesProfileQuoting(t *testing.T) {
 	}
 	oracle := &config.ConnectionProfile{Type: config.ProfileOracle}
 	node.Name, node.Schema = "ORDERS", "SCOTT"
-	if got, err := schemaRenameSQL(node, "ORDERS_ARCHIVE", oracle); err != nil || got != `RENAME "ORDERS" TO "ORDERS_ARCHIVE";` {
+	// Oracle 这一句末尾不能带回分号：executeSchemaAction 把字符串原样交给
+	// conn.ExecContext，而 go-ora 不做任何分号裁剪（全包只有连接串的 TrimRight "&"
+	// 和数字的 TrimRight "0"），带着它 Oracle 回 ORA-00911，重命名永远做不成。
+	// MSSQL 分支保留分号，那家驱动容忍。
+	if got, err := schemaRenameSQL(node, "ORDERS_ARCHIVE", oracle); err != nil || got != `RENAME "ORDERS" TO "ORDERS_ARCHIVE"` {
 		t.Fatalf("oracle rename SQL = %q, err = %v", got, err)
 	}
 }
@@ -930,6 +934,63 @@ func TestProfileDisplayLabelShowsEngineType(t *testing.T) {
 	}
 	if got := profileDisplayLabel(oracle); got != "核心-账务库 · Oracle" {
 		t.Fatalf("oracle label = %q", got)
+	}
+}
+
+func TestSchemaDBCacheKeyIncludesConnectionDSN(t *testing.T) {
+	profile := &config.ConnectionProfile{Name: "ERP", Type: config.ProfileMSSQL}
+	first := schemaDBCacheKey(profile, "sqlserver", "server=a;database=db1")
+	if got := schemaDBCacheKey(profile, "sqlserver", "server=a;database=db1"); got != first {
+		t.Fatalf("相同连接配置的缓存键不稳定: %q != %q", got, first)
+	}
+	for _, changed := range []struct {
+		name  string
+		value string
+	}{
+		{"host", "server=b;database=db1"},
+		{"database", "server=a;database=db2"},
+		{"credential", "server=a;database=db1;user=other"},
+	} {
+		if got := schemaDBCacheKey(profile, "sqlserver", changed.value); got == first {
+			t.Fatalf("%s 变化后仍复用缓存键 %q", changed.name, got)
+		}
+	}
+	if got := schemaDBCacheKey(&config.ConnectionProfile{Name: "ERP", Type: config.ProfilePostgres},
+		"postgres", "server=a;database=db1"); got == first {
+		t.Fatal("驱动类型变化后仍复用旧缓存键")
+	}
+}
+
+func TestSchemaLoadingMarkerHonorsRequestEpoch(t *testing.T) {
+	v := newTestView()
+	v.loading = map[string]bool{"root/node": true}
+	v.loadingEpoch = map[string]uint64{"root/node": 2}
+
+	// An old callback must not clear a newer request using the same path.
+	v.clearSchemaLoading("root/node", 1)
+	if !v.loading["root/node"] || v.loadingEpoch["root/node"] != 2 {
+		t.Fatal("旧请求清掉了新请求的 loading 标记")
+	}
+	v.clearSchemaLoading("root/node", 2)
+	if len(v.loading) != 0 || len(v.loadingEpoch) != 0 {
+		t.Fatalf("当前请求完成后仍有 loading 标记: %v / %v", v.loading, v.loadingEpoch)
+	}
+}
+
+func TestLoadSchemaDropsMarkersFromReplacedTree(t *testing.T) {
+	v := newTestView()
+	v.loading = map[string]bool{"old/path": true}
+	v.loadingEpoch = map[string]uint64{"old/path": 1}
+	v.refreshing = true
+	v.reexpand = map[string]struct{}{"/old/path": {}}
+
+	v.loadSchema()
+
+	if len(v.loading) != 0 || len(v.loadingEpoch) != 0 {
+		t.Fatalf("替换树后仍有旧 loading 标记: %v / %v", v.loading, v.loadingEpoch)
+	}
+	if v.refreshing || v.reexpand != nil {
+		t.Fatalf("替换树后仍保留旧刷新状态: refreshing=%v reexpand=%v", v.refreshing, v.reexpand)
 	}
 }
 

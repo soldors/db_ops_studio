@@ -130,6 +130,10 @@ func (g *DataGrid) clearFilter(col int) {
 // sql_query 的 applyResult 里）：列名与列数都会变，留着旧列的条件既没有意义，
 // 又会把新结果的第一行藏起来。
 func (g *DataGrid) ClearFilters() {
+	// 换结果集时两块浮层都得收：它们各自记着的列号属于上一份数据，列数一样时
+	// 越界判定拦不住，菜单会继续朝着一列语义无关的新列名画下去。
+	g.CloseFilter()
+	g.headerMenu.Close()
 	if len(g.filters) == 0 {
 		return
 	}
@@ -243,13 +247,14 @@ func (g *DataGrid) ensureFilterTags() {
 	g.filterPanel.tags = append(g.filterPanel.tags, make([]int, len(g.Columns)-len(g.filterPanel.tags))...)
 }
 
-// processHeaderFilter 登记该列表头格子的右键命中区，命中后在本列下方弹面板。
+// processHeaderRightClick 登记该列表头格子的右键命中区，命中后在本列下方弹动作菜单
+// （菜单里第二行才是筛选面板，见 datagrid_header_menu.go）。
 //
 // 必须用 pointer.PassOp：这一格同时服务左键排序（processHeaderSort）与列边界拖动
 // （processHeaderResize），不透传就会截断其中一路。右键本身与它们无冲突——
 // gesture.Click 与 gesture.Drag 都只认 ButtonPrimary（vendored Gio 的
 // gesture/gesture.go:234、:408），既不翻排序也不调宽。
-func (g *DataGrid) processHeaderFilter(gtx gio.Context, col int) {
+func (g *DataGrid) processHeaderRightClick(gtx gio.Context, col int) {
 	g.ensureFilterTags()
 	if col < 0 || col >= len(g.filterPanel.tags) {
 		return
@@ -269,7 +274,7 @@ func (g *DataGrid) processHeaderFilter(gtx gio.Context, col int) {
 		if !ok || !pe.Buttons.Contain(pointer.ButtonSecondary) {
 			continue
 		}
-		g.openFilterPanel(col)
+		g.openHeaderMenu(gtx, col)
 		return
 	}
 }
@@ -277,6 +282,12 @@ func (g *DataGrid) processHeaderFilter(gtx gio.Context, col int) {
 // openFilterPanel 把面板挪到这一列下方，并回填该列已有的条件原文。
 func (g *DataGrid) openFilterPanel(col int) {
 	panel := &g.filterPanel
+	// 互斥：菜单是面板的上一层（第一行「复制列名」、第二行进的就是这里），
+	// 走进来的时候菜单该已经收了；留着的话 Esc 与点别处都只关得掉一块。
+	// 诚实记一笔：这一行今天不承重——ActionMenu 的契约是「回调时已收起」
+	// （layoutAt 先 m.Close() 再 OnSelect），撤掉它跑 §6.18 闸门全绿（2026-09-27 对照 B2）。
+	// 留着是把「同帧只有一块浮层」这条不变式写在代码里，与 action_menu.go:87-91 同一口径。
+	g.headerMenu.Close()
 	panel.col = col
 	panel.editor.SetText(g.FilterText(col))
 	// 光标落到文本末尾：回填之后接着打字，而不是从第一个字符前插。

@@ -41,9 +41,9 @@ type Column struct {
 	// Sortable 为 true 时点击该列表头可按本列排序（升 → 降 → 取消）。
 	// 排序只改变视图顺序，Rows 与调用方自己的下标始终不变。
 	Sortable bool
-	// Filterable 为 true 时右键该列表头会弹出筛选面板，按「子串包含」过滤本列。
+	// Filterable 为 true 时右键该列表头会弹出动作菜单（复制列名 / 筛选本列）。
 	// 与 Sortable 同形：只改变视图顺序与可见行数，Rows、列宽与导出都不受影响。
-	// 默认关闭——序号列那类「显示行号而不是数据」的列筛起来没有意义。
+	// 默认关闭——序号列那类「显示行号而不是数据」的列既筛不动也没有列名可复制。
 	Filterable bool
 }
 
@@ -79,6 +79,10 @@ type DataGrid struct {
 	OnRowClick func(index int)
 	// OnCellCopy 在用户选中单元格并按 Ctrl+C 后回调。
 	OnCellCopy func(value string)
+	// OnColumnCopy 在用户从表头右键菜单里点「复制列名」后回调，参数是该列标题原样。
+	// 刻意不复用 OnCellCopy：宿主给它的文案是「已复制字段结果」，混用会让状态栏
+	// 说不清刚才复制的到底是格子的值还是列名。
+	OnColumnCopy func(name string)
 
 	list             widget.List
 	hScroll          widget.Scrollbar
@@ -127,6 +131,18 @@ type DataGrid struct {
 	colWidthBuf []int
 	// filterPanel 是列筛选浮层的运行时状态，见 datagrid_filter.go。
 	filterPanel filterPanelState
+	// headerMenu 是表头右键弹出的那块动作菜单，见 datagrid_header_menu.go。
+	// 与筛选面板互斥：两块浮层同时开着，面板的输入框还持着焦而 Esc 仍活着，
+	// 用户按一次 Esc 只会关掉看得见的那一块。
+	headerMenu ActionMenu
+	// headerMenuCol 是菜单当前服务哪一列，位置每帧按该列的列宽与横滚算，不缓存。
+	headerMenuCol int
+	// headerMenuHadGridFocus 记住「右键弹菜单那一刻，网格是不是持焦」。
+	// vendored widget/button.go:157-160 让每一颗 widget.Clickable 在**按下**时
+	// 就发出 key.FocusCmd 抢走键盘焦点，于是「点复制列名」这一下会把焦点从网格
+	// 格级选中那里挪走，clearSelectionIfUnfocused 在下一帧就把选中抹掉。这里 latch
+	// 住原主，菜单存续期间每帧把焦点要回来（见 datagrid_header_menu.go）。
+	headerMenuHadGridFocus bool
 }
 
 // filterPanelState 是列筛选浮层（表头右键弹出那块）的运行时状态。
@@ -199,12 +215,13 @@ func centeredCell(gtx gio.Context, w gio.Widget) gio.Dimensions {
 
 func NewDataGrid(columns []Column, rows []Row) *DataGrid {
 	g := &DataGrid{
-		Columns:     columns,
-		Rows:        rows,
-		list:        widget.List{List: gio.List{Axis: gio.Vertical}},
-		selectedRow: -1,
-		selectedCol: -1,
-		resizeCol:   -1,
+		Columns:       columns,
+		Rows:          rows,
+		list:          widget.List{List: gio.List{Axis: gio.Vertical}},
+		selectedRow:   -1,
+		selectedCol:   -1,
+		resizeCol:     -1,
+		headerMenuCol: -1,
 	}
 	g.clearSort()
 	return g
@@ -220,6 +237,10 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// 收起筛选浮层的判定放在最前：同一次右键按下会既命中「面板外」又命中另一列的
 	// 表头，先收后开才落在「面板跟着这一次右键换列」上，反过来就会被自己关掉。
 	g.processFilterDismiss(gtx)
+	// 菜单用同一条「先收后开」纪律，且必须排在 layoutHeader 之前：它自己的收起判定
+	// 排在帧末的 layoutAt 里，而表头右键在那之前就已经把 open 置真了——顺序反了的话，
+	// 换列右键会先重开菜单、再被同一帧的收起区当成一次外部点击当场关掉。
+	g.processHeaderMenuDismiss(gtx)
 	views := g.visibleCount()
 	g.syncRowPosition()
 
@@ -340,6 +361,9 @@ func (g *DataGrid) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	}
 	// 列筛选浮层排在最后绘制（内部 op.Defer），才不会被表头、行与横向滚动条盖住。
 	g.layoutFilterOverlay(gtx, th)
+	// 表头菜单与面板互斥，同帧只可能有一块开着，所以两者的先后只影响谁在上面，
+	// 不影响可见行为；排在面板之后是为了与「后开的压在上面」这条直觉一致。
+	g.layoutHeaderMenuOverlay(gtx, th)
 	g.clearSelectionIfUnfocused(gtx)
 	return dims
 }
@@ -602,7 +626,7 @@ func (g *DataGrid) layoutHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions
 				g.processHeaderSort(gtx, i)
 			}
 			if g.Columns[i].Filterable {
-				g.processHeaderFilter(gtx, i)
+				g.processHeaderRightClick(gtx, i)
 			}
 			sorted := g.sorted && g.sortCol == i
 			lbl := material.Body1(th.Theme, g.Columns[i].Title)
@@ -697,7 +721,13 @@ func (g *DataGrid) beginHeaderResize(gtx gio.Context, x float32) {
 }
 
 func (g *DataGrid) boundaryAt(gtx gio.Context, x float32) (int, bool) {
+	// 空结果集的表头带照样会被排版（新页签跑一条失败 SQL 时就是这种形态），
+	// 而 widths 的长度跟着 Columns 走：不挡住的话 widths[:len(widths)-1] 就是
+	// [: -1]，一次点击直接把进程带走。
 	widths := g.columnPixelWidths(gtx)
+	if len(widths) < 2 {
+		return -1, false
+	}
 	position := float32(0)
 	for i, width := range widths[:len(widths)-1] {
 		position += float32(width)

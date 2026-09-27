@@ -19,7 +19,7 @@ func TestSSHFolderPickerIsAsyncAndFillsPath(t *testing.T) {
 	v := NewView()
 	started := make(chan struct{})
 	release := make(chan struct{})
-	v.chooseSSHFolder = func() (string, error) {
+	v.sshFolder.choose = func() (string, error) {
 		close(started)
 		<-release
 		return `C:\picked\downloads`, nil
@@ -38,8 +38,8 @@ func TestSSHFolderPickerIsAsyncAndFillsPath(t *testing.T) {
 	close(release)
 
 	deadline := time.After(time.Second)
-	for v.sshFolderPickerOpen {
-		v.drainSSHFolderResults()
+	for v.sshFolder.isOpen() {
+		v.sshFolder.drain(v.setStatus)
 		select {
 		case <-time.After(time.Millisecond):
 		case <-deadline:
@@ -65,7 +65,7 @@ func TestSSHFolderPickerButtonIsHandledBeforeLayout(t *testing.T) {
 
 	started := make(chan struct{})
 	release := make(chan struct{})
-	v.chooseSSHFolder = func() (string, error) {
+	v.sshFolder.choose = func() (string, error) {
 		close(started)
 		<-release
 		return "", nil
@@ -204,7 +204,7 @@ func TestSettingsDetailItemWidthUsesUnifiedWidthAndOverflow(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			var detailLength int
-			for _, node := range []settingsNodeID{nodeTheme, nodeFont, nodeExitConfirm, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground, nodeSSHTerminalHighlight, nodeSSHDownloadPath} {
+			for _, node := range []settingsNodeID{nodeTheme, nodeFont, nodeExitConfirm, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground, nodeSSHTerminalHighlight, nodeSSHDownloadPath, nodeConfigDir, nodeLogPath, nodeAPIDebugLog} {
 				v.selectSettingsNode(node)
 				v.settingsDetailHList.ScrollTo(0)
 				v.settingsDetailList.ScrollTo(0)

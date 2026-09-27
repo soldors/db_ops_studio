@@ -79,6 +79,47 @@ func (h *resultPanelHarness) runQuery() {
 	h.frame()
 }
 
+func TestResultNextSwitchesDisplayedResultSet(t *testing.T) {
+	h := newResultPanelHarness(t)
+	h.v.applyResults(h.page, []ResultSet{
+		{
+			Columns: []ResultColumn{{Name: "first"}},
+			Rows:    [][]string{{"1"}},
+		},
+		{
+			Columns: []ResultColumn{{Name: "second"}},
+			Rows:    [][]string{{"2"}, {"3"}},
+		},
+	})
+	h.page.Status = "查询成功: 2 个结果集"
+	h.frame()
+	h.frame()
+
+	if len(h.page.ResultSets) != 2 || h.page.ActiveResultSet != 0 {
+		t.Fatalf("初始结果集状态 = (%d, %d), want (2, 0)", len(h.page.ResultSets), h.page.ActiveResultSet)
+	}
+	if got := h.page.Grid.Rows[0].Cells[1]; got != "1" {
+		t.Fatalf("默认显示结果集 = %q, want 1", got)
+	}
+
+	point, ok := h.sweep(h.v.ResultNext.Clicked())
+	if !ok {
+		t.Fatal("结果集切换按钮没有可命中的坐标")
+	}
+	h.clickAt(point)
+
+	if h.page.ActiveResultSet != 1 {
+		t.Fatalf("点击后活动结果集 = %d, want 1", h.page.ActiveResultSet)
+	}
+	if got := h.page.Grid.Rows[0].Cells[1]; got != "2" {
+		t.Fatalf("点击后显示结果集 = %q, want 2", got)
+	}
+	h.frame()
+	if got := h.v.ResultTab.Label; got != "结果集 2/2 (2 行)" {
+		t.Fatalf("切换后的页签标题 = %q", got)
+	}
+}
+
 // resetPage 把这一页退回刚新建的样子。
 func (h *resultPanelHarness) resetPage() {
 	h.t.Helper()
@@ -118,6 +159,23 @@ func (h *resultPanelHarness) revealAtX(click *widget.Clickable, x float32) (f32.
 		p := f32.Point{X: x, Y: y}
 		if h.hover(click, p) {
 			return p, true
+		}
+	}
+	return f32.Point{}, false
+}
+
+// sweep 在整扇窗口里扫一个命中点，扫到就停。
+//
+// reveal / revealAtX 都只盯右半边（导出与收起排在那儿），而结果集导航排在条带**左端**，
+// 且左端起点会随对象浏览器宽度、页签文案长度、结果集份数（下拉只在 ≥2 份时出现）
+// 一起移动——把 x 上限写死成某个数，下一批布局改动就会让闸门「扫不到」而不是「坏了」。
+func (h *resultPanelHarness) sweep(click *widget.Clickable) (f32.Point, bool) {
+	h.t.Helper()
+	for y := float32(resultWinH - 6); y >= 160; y -= 6 {
+		for x := float32(8); x <= float32(resultWinW)-6; x += 6 {
+			if p := f32.Pt(x, y); h.hover(click, p) {
+				return p, true
+			}
 		}
 	}
 	return f32.Point{}, false

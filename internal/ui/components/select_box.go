@@ -50,6 +50,11 @@ type SelectBox struct {
 	reveal bool
 
 	dismissTag int
+	// mainSize 记录主选择框（header）本帧的像素尺寸，供下一帧 processDismiss 判断
+	// 「这一下按没按在主框上」。收起区是一块透传的整窗大矩形，与主框重叠，所以主框
+	// 那一下会同时进收起区；不加这道判断的话，按下那一帧被收起区 Close，抬起那一帧
+	// s.click.Clicked() 才为真、见 open 已 false 就又 openPopup 回来，切换失效。
+	mainSize image.Point
 	// cardTag 是弹层卡片自身的不透传命中区，只为挡住 dismissTag：卡片里没落在任何行上
 	// 的那几像素（上下 Pad4 内衬、圆角缺口）否则会一路落进整窗的收起区。
 	cardTag int
@@ -163,10 +168,20 @@ func (s *SelectBox) processDismiss(gtx gio.Context) {
 		if !ok {
 			return
 		}
-		if _, ok := e.(pointer.Event); ok {
-			s.Close()
-			return
+		ev, ok := e.(pointer.Event)
+		if !ok {
+			continue
 		}
+		// 落在主选择框内的那一下按下的确会同时命中这块透传收起区，但它不是「点外面」：
+		// 它属于主框的 toggle。若在这里 Close，主框的 Clicked() 要到抬起那一帧才为真，
+		// 那时 open 已经是 false，就会走「未开→开」把弹层又弹回来，收起那条分支永远
+		// 走不到（点主框关不掉下拉）。所以只排空事件、不改状态，把这一帧交给下面的 toggle。
+		if ev.Position.X >= 0 && ev.Position.Y >= 0 &&
+			int(ev.Position.X) < s.mainSize.X && int(ev.Position.Y) < s.mainSize.Y {
+			continue
+		}
+		s.Close()
+		return
 	}
 }
 
@@ -273,7 +288,7 @@ func (s *SelectBox) trackHover() bool {
 }
 
 func (s *SelectBox) layoutMain(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	return s.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+	dims := s.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
 		if s.open {
 			// 持有焦点的 tag 必须本帧既有可聚焦过滤器、又有输入区，否则
 			// keyQueue.Frame 会判定它不可见并收回焦点。这里借用 click 已经
@@ -319,6 +334,8 @@ func (s *SelectBox) layoutMain(gtx gio.Context, th *theme.Theme) gio.Dimensions 
 			})
 		})
 	})
+	s.mainSize = dims.Size
+	return dims
 }
 
 func (s *SelectBox) layoutDropdown(gtx gio.Context, th *theme.Theme) gio.Dimensions {

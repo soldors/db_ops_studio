@@ -136,8 +136,13 @@ func (v *View) StatusText() string {
 		return "API调试 | " + v.status
 	}
 	env := ""
-	if v.active >= 0 && v.active < len(v.profiles) && v.profiles[v.active].Name != "" {
-		env = " | 环境: " + v.profiles[v.active].Name
+	// v.active 是页签下标，v.profiles 是资产列表下标，两者条数与顺序毫无关系：
+	// 拿前者索引后者，状态栏会报出一个和当前页无关的环境名。按页签自己记的
+	// EnvName 找，才是这一页真正发往的环境。
+	if page := v.currentTab(); page != nil {
+		if p := v.profileByName(page.EnvName); p != nil && p.Name != "" {
+			env = " | 环境: " + p.Name
+		}
 	}
 	return "API调试 | 就绪" + env
 }
@@ -314,6 +319,12 @@ func (v *View) closeTab(id string) {
 		}
 		v.requestTabs = append(v.requestTabs[:i], v.requestTabs[i+1:]...)
 		delete(v.tabChips, id)
+		// 删掉左边的页签会把后面所有页签整体左移一格，活动页下标不跟着退就会指到
+		// 右边邻页：编辑器正文、URL、响应面板全按错的 currentTab() 换掉，用户写到
+		// 一半的那个请求从屏上消失。下面那条夹取只在删的正是尾格时才碰巧对。
+		if i < v.active {
+			v.active--
+		}
 		if v.active >= len(v.requestTabs) {
 			v.active = len(v.requestTabs) - 1
 		}
@@ -612,10 +623,15 @@ func (v *View) layoutFavorites(gtx gio.Context, th *theme.Theme) gio.Dimensions 
 			if len(v.favorites) == 0 {
 				return v.layoutDrawerNote(gtx, th, "还没有收藏。点击 URL 右侧的星标即可保存当前请求。")
 			}
-			v.ensureFavRows(len(v.favorites))
+			// 排版期只读快照：gio.List 在 init 里一次抓住条数，而 IconButton.Layout
+			// 会在同一次回调里同步跑 OnClick —— 删掉一条收藏会把 v.favorites 当场缩短，
+			// 后面的下标就越界。抽屉里 2~5 条时全部落在视口内，List 会把旧条数排满，
+			// 于是除最末一行外点哪个垃圾桶都带走进程。真值留给下一帧。
+			favorites := append([]SavedRequest(nil), v.favorites...)
+			v.ensureFavRows(len(favorites))
 			list := gio.List{Axis: gio.Vertical}
-			return list.Layout(gtx, len(v.favorites), func(gtx gio.Context, index int) gio.Dimensions {
-				item := v.favorites[index]
+			return list.Layout(gtx, len(favorites), func(gtx gio.Context, index int) gio.Dimensions {
+				item := favorites[index]
 				row := v.favRows[index]
 				if row.click.Clicked(gtx) {
 					v.applyFavorite(item)
@@ -1138,7 +1154,12 @@ func (v *View) sendCurrent() {
 	v.status = "正在发送 " + spec.Method + " " + spec.URL
 	tabID := page.ID
 	go func() {
+		// 谁创建谁释放：正常跑完的请求也要 cancel。子 ctx 挂在 v.ctx 的 children 表里，
+		// drainResults 又把 page.cancel 置成 nil，于是这一节点既解不掉也调不动，
+		// 每发一次请求净漏一个，直到 Shutdown 才整体回收。
+		defer cancel()
 		data, err := v.client.DoRequest(ctx, spec, profileVariables(baseURL, token))
+		logAPIDebug(data)
 		select {
 		case v.results <- apiResult{tabID: tabID, data: data, err: err}:
 			if v.invalidate != nil {

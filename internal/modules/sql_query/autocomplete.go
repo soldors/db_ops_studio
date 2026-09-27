@@ -6,6 +6,8 @@ import (
 	"unicode/utf8"
 
 	"gioui.org/widget"
+
+	"db_ops_studio/internal/textformat"
 )
 
 const (
@@ -29,12 +31,26 @@ const (
 	completionFunction
 	completionTableKind
 	completionColumnKind
+	// completionSnippet 是用户自配的快捷输入模板（§6.19）。单列一档是因为它的
+	// Text 与要插入的内容不是一回事，弹层右侧的解释也不走 completionKindText。
+	completionSnippet
 )
 
 type completionItem struct {
 	Text   string
 	Detail string
 	Kind   completionKind
+	// Insert 是接受这一条时真正写进编辑器的文本，空表示与 Text 相同。
+	// 只有模板用它：弹层里读的是缩写，落进文档的是整段正文。
+	Insert string
+}
+
+// insertText 返回接受候选时要插入的文本。
+func (i completionItem) insertText() string {
+	if i.Insert != "" {
+		return i.Insert
+	}
+	return i.Text
 }
 
 type completionContext struct {
@@ -65,6 +81,12 @@ type completionState struct {
 	aliasVersion uint64
 	aliasApplied uint64
 	aliases      map[string]string
+
+	// snippets 是快捷输入模板的用户级副本（跨页签共享，由 View 每帧把切片头抄进来，
+	// 不复制条目）。增删都走 copy-on-write，所以本帧读到的切片不会在帧中被搬动。
+	snippets []SQLSnippet
+	// snippetDialect 是本页签当前引擎的方言键，用于过滤模板绑定。
+	snippetDialect string
 }
 
 type completionEditKind uint8
@@ -94,6 +116,10 @@ type completionCatalog struct {
 	loaded   bool
 	retryAt  time.Time
 	version  uint64
+	// dialect 决定内置词表吃哪一份。方言挂在目录上而不是挂在补全状态上，因为目录
+	// 本来就是「按 (资产, 库, Schema) 建、键里已经含了引擎」的那一份对象——
+	// 补全状态是每页签一份、而同一页签可以换资产，换资产时目录会跟着换。
+	dialect textformat.SQLDialect
 }
 
 type aliasParseRequest struct {
@@ -108,21 +134,9 @@ type aliasParseResult struct {
 	aliases map[string]string
 }
 
-var sqlKeywords = [...]string{
-	"SELECT", "FROM", "WHERE", "JOIN", "LEFT JOIN", "RIGHT JOIN", "INNER JOIN",
-	"OUTER JOIN", "FULL JOIN", "ON", "GROUP BY", "ORDER BY", "HAVING", "AS",
-	"INSERT INTO", "UPDATE", "SET", "DELETE FROM", "VALUES", "DISTINCT", "TOP",
-	"LIMIT", "OFFSET", "UNION", "UNION ALL", "CASE", "WHEN", "THEN", "ELSE",
-	"END", "AND", "OR", "NOT", "NULL", "IN", "EXISTS", "LIKE", "BETWEEN",
-}
-
-var sqlFunctions = [...]string{
-	"COUNT()", "SUM()", "AVG()", "MIN()", "MAX()", "COALESCE()", "ISNULL()",
-	"NVL()", "CAST()", "CONVERT()", "CASE", "CURRENT_TIMESTAMP", "GETDATE()",
-	"SYSDATE", "ROW_NUMBER()", "RANK()", "DENSE_RANK()", "SUBSTRING()", "LOWER()",
-	"UPPER()", "TRIM()", "LENGTH()", "LEN()", "ROUND()", "ABS()",
-}
-
+// 内置关键字与函数候选按方言取，表在 dialect_terms.go。这里刻意不再留全局数组：
+// 以前 `sqlKeywords`/`sqlFunctions` 两份数组被四家方言无条件吃，于是 Oracle 页签
+// 建议 `TOP`、MySQL 页签建议 `NVL`，挑中就是一次「无法识别的函数名」的白跑往返。
 func newCompletionCatalog() *completionCatalog {
 	return &completionCatalog{
 		entities: make([]string, 0, 256),
@@ -458,6 +472,14 @@ func (s *completionState) refresh(text string, caret int, catalog *completionCat
 		s.visible = false
 		return true
 	}
+	// 模板排在最前：与 sf / sel / user 这类天然重名的补全候选区分靠的是顺序，
+	// 不是把别人藏掉（§6.19.4）。
+	//
+	// 带限定符（dbo.、别名.）时不参与：completionContextAt 把 StartRune 定在点号
+	// 之后，接受候选会把正文插成 "dbo.SELECT ..."——一条能敲进文档的垃圾语句。
+	if ctx.Qualifier == "" {
+		s.addSnippets(matchSnippets(s.snippets, ctx.Prefix, s.snippetDialect))
+	}
 	switch ctx.Mode {
 	case completionTable:
 		s.addEntityPrefixMatches(catalog.entities, ctx.Qualifier, ctx.Prefix, completionTableKind, "表或视图")
@@ -469,9 +491,10 @@ func (s *completionState) refresh(text string, caret int, catalog *completionCat
 		s.addPrefixMatches(catalog.fieldsFor(table), ctx.Prefix, completionColumnKind, table)
 	case completionField:
 		s.addPrefixMatches(catalog.fields, ctx.Prefix, completionColumnKind, "字段")
-		s.addPrefixMatches(sqlFunctions[:], ctx.Prefix, completionFunction, "函数")
+		_, functions := builtinTerms(catalog.dialect)
+		s.addPrefixMatches(functions, ctx.Prefix, completionFunction, "函数")
 	default:
-		s.addBuiltins(ctx.Prefix)
+		s.addBuiltins(catalog, ctx.Prefix)
 		s.addPrefixMatches(catalog.fields, ctx.Prefix, completionColumnKind, "字段")
 		s.addEntityPrefixMatches(catalog.entities, "", ctx.Prefix, completionTableKind, "表或视图")
 	}
@@ -621,9 +644,10 @@ func (s *completionState) moveActive(delta int) {
 	}
 }
 
-func (s *completionState) addBuiltins(prefix string) {
-	s.addPrefixMatches(sqlKeywords[:], prefix, completionKeyword, "关键字")
-	s.addPrefixMatches(sqlFunctions[:], prefix, completionFunction, "函数")
+func (s *completionState) addBuiltins(catalog *completionCatalog, prefix string) {
+	keywords, functions := builtinTerms(catalog.dialect)
+	s.addPrefixMatches(keywords, prefix, completionKeyword, "关键字")
+	s.addPrefixMatches(functions, prefix, completionFunction, "函数")
 }
 
 func (s *completionState) addPrefixMatches(items []string, prefix string, kind completionKind, detail string) {
@@ -653,8 +677,9 @@ func (s *completionState) addFuzzyMatches(catalog *completionCatalog, ctx comple
 		s.addFuzzyItemMatches(catalog.entities, ctx.Prefix, completionTableKind, "表或视图")
 		return
 	}
-	s.addFuzzyItemMatches(sqlKeywords[:], ctx.Prefix, completionKeyword, "关键字")
-	s.addFuzzyItemMatches(sqlFunctions[:], ctx.Prefix, completionFunction, "函数")
+	keywords, functions := builtinTerms(catalog.dialect)
+	s.addFuzzyItemMatches(keywords, ctx.Prefix, completionKeyword, "关键字")
+	s.addFuzzyItemMatches(functions, ctx.Prefix, completionFunction, "函数")
 	s.addFuzzyItemMatches(catalog.fields, ctx.Prefix, completionColumnKind, "字段")
 	s.addFuzzyItemMatches(catalog.entities, ctx.Prefix, completionTableKind, "表或视图")
 }
@@ -682,7 +707,13 @@ func shortName(name string) string {
 func (s *completionState) add(text, detail string, kind completionKind) {
 	// 仅显示/插入表名（去掉 schema 前缀，如 dbo.orders → orders）；
 	// 匹配不受影响：匹配仍按 catalog 中完整限定名进行。
-	text = shortName(text)
+	s.addAs(shortName(text), detail, kind, "")
+}
+
+// addAs 是 add 的「文本原样收下」那一档，模板候选走它：缩写本身就是用户打出来的词，
+// 过一道 shortName 会把带点的键切成后半段，而切掉的正是匹配用的那一段。
+// insert 非空时是接受后要落进编辑器的正文（见 completionItem.Insert）。
+func (s *completionState) addAs(text, detail string, kind completionKind, insert string) {
 	if text == "" || s.count >= completionLimit {
 		return
 	}
@@ -691,8 +722,17 @@ func (s *completionState) add(text, detail string, kind completionKind) {
 			return
 		}
 	}
-	s.items[s.count] = completionItem{Text: text, Detail: detail, Kind: kind}
+	s.items[s.count] = completionItem{Text: text, Detail: detail, Kind: kind, Insert: insert}
 	s.count++
+}
+
+// addSnippets 把模板候选抄进结果区，名额单独限在 snippetCandidateLimit 条：
+// 总名额 completionLimit 是共享的，不限流的话一批同前缀的模板能把表名/字段挤光。
+// 上限由 matchSnippets 保证，这里只守总闸。
+func (s *completionState) addSnippets(items []completionItem) {
+	for _, item := range items {
+		s.addAs(item.Text, item.Detail, item.Kind, item.Insert)
+	}
 }
 
 func parseSQLAliases(text string) map[string]string {

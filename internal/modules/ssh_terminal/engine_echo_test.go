@@ -1,6 +1,7 @@
 package ssh_terminal
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"fmt"
@@ -191,7 +192,7 @@ func TestEngineConnectAndEcho(t *testing.T) {
 		t.Fatalf("Resize: %v", err)
 	}
 
-	engine.Stop()
+	engine.Stop(context.Background())
 	waitForState(t, engine, StateIdle, 3*time.Second)
 	if engine.Client() != nil {
 		t.Fatal("Stop 后 Client() 应为 nil")

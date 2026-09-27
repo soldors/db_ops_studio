@@ -144,6 +144,11 @@ type View struct {
 	status      string
 	statusSetAt time.Time
 
+	// profilesErr 记下启动时读取配置的失败原因。非空即代表内存里的 profiles 是
+	// 「没能读出来」而不是「确实没有」，此时落盘会把磁盘上仍完好的凭据整体覆盖掉，
+	// 所以 persist 必须拒绝写入，这条告警也必须一直显示着。
+	profilesErr string
+
 	DBTab     *components.Chip
 	SSHTab    *components.Chip
 	APITab    *components.Chip
@@ -195,9 +200,13 @@ type View struct {
 	fontSelect                 *components.SelectBox
 	sshTerminalFontSelect      *components.SelectBox
 	rowLimitSelect             *components.SelectBox
+	monitorIntervalSelect      *components.SelectBox
+	queryTimeoutSelect         *components.SelectBox
+	sessionIdleSelect          *components.SelectBox
 	sshTerminalFontSize        widget.Float
 	accentOptions              []accentChoice
 	confirmOnExit              widget.Bool
+	closeConnections           widget.Bool
 	editorAutoIndent           widget.Bool
 	editorWordWrap             widget.Bool
 	sshTerminalHighlight       widget.Bool
@@ -206,12 +215,20 @@ type View struct {
 	sshDownloadPath            components.TextField
 	sshDownloadPathLast        string
 	sshBrowseFolderBtn         *components.IconButton
-	sshFolderCh                chan sshFolderResult
-	sshFolderPickerOpen        bool
-	chooseSSHFolder            func() (string, error)
+	sshFolder                  *folderPicker
+	folderPickers              []*folderPicker
+	logDirPath                 components.TextField
+	logDirPathLast             string
+	logDirBrowseBtn            *components.IconButton
+	logDirFolder               *folderPicker
+	openConfigDirBtn           *components.IconButton
+	apiDebugLog                widget.Bool
 	sshDownloadPathChanged     func(string)
 	sshTerminalSettingsChanged func(font string, size float32, background string, highlight bool)
 	queryRowLimitChanged       func(int)
+	queryTimeoutChanged        func(int)
+	sessionIdleChanged         func(int)
+	monitorIntervalChanged     func(int)
 	settingsDiagContext        string
 	settingsDiagSSHBegin       bool
 	settingsDiagSSHDone        bool
@@ -219,11 +236,6 @@ type View struct {
 	settingsDiagPathBegin      bool
 	settingsDiagPathDone       bool
 	invalidate                 func()
-}
-
-type sshFolderResult struct {
-	path string
-	err  error
 }
 
 // NewView 创建设置中心视图，并从 %APPDATA%\DBOpsStudio2026\app_config.enc 加载数据。
@@ -283,14 +295,16 @@ func NewView() *View {
 	v.Token.Editor.Mask = '●'
 	v.settings = config.LoadAppSettings().WithDefaults()
 	v.confirmOnExit.Value = v.settings.ConfirmOnExit
+	v.closeConnections.Value = v.settings.EffectiveCloseConnectionsOnExit()
 	v.settingsNav.init()
 	v.settingsDetailList.Axis = gio.Vertical
 	v.settingsDetailHList.Axis = gio.Horizontal
 	v.uiScale.Value = sliderValue(v.settings.UIScale, settingsUIScaleMin, settingsUIScaleMax)
 	v.editorFontSize.Value = sliderValue(v.settings.EditorFontSize, settingsEditorSizeMin, settingsEditorSizeMax)
 	v.sshTerminalFontSize.Value = sliderValue(v.settings.EffectiveSSHTerminalFontSize(), settingsTerminalSizeMin, settingsTerminalSizeMax)
-	v.sshFolderCh = make(chan sshFolderResult, 1)
-	v.chooseSSHFolder = ssh_terminal.ChooseLocalFolder
+	v.sshFolder = v.registerFolderPicker(newFolderPicker("ssh", "SSH 下载目录", func(path string) {
+		v.sshDownloadPath.Editor.SetText(path)
+	}))
 	v.sshDownloadPath.Placeholder = `本地下载目录，如 C:\Users\admin\Downloads\DBOpsStudio`
 	v.sshDownloadPath.Editor.SingleLine = true
 	v.sshDownloadPathLast = v.settings.EffectiveSSHDownloadPath()
@@ -301,6 +315,21 @@ func NewView() *View {
 	// 避免原生模态选择器阻塞 Gio 当前帧。
 	// 原生选择器不能从 IconButton.Layout 的调用栈启动，否则系统模态
 	// 消息循环可能与 Gio 当前帧重叠，表现为主窗口卡死。
+
+	// 「日志存放位置」复用同一套选目录接线：按钮只回填编辑框，
+	// 校验与落盘走 layoutLogDirRow 那一条路径，两个入口不会写出两种值。
+	v.logDirFolder = v.registerFolderPicker(newFolderPicker("log_dir", "日志目录", func(path string) {
+		v.logDirPath.Editor.SetText(path)
+	}))
+	v.logDirPath.Placeholder = "留空则用默认目录（与配置目录同一处）"
+	v.logDirPath.Editor.SingleLine = true
+	v.logDirPathLast = v.settings.EffectiveLogDir()
+	v.logDirPath.Editor.SetText(v.logDirPathLast)
+	v.logDirBrowseBtn = components.NewIconButton(icons.IconFolder, "选择日志目录")
+	v.logDirBrowseBtn.Ghost = true
+	v.openConfigDirBtn = components.NewIconButton(icons.IconFolder, "在资源管理器中打开配置目录")
+	v.openConfigDirBtn.Ghost = true
+	v.apiDebugLog.Value = v.settings.APIDebugLog
 
 	v.initStore()
 
@@ -330,6 +359,12 @@ func NewView() *View {
 	v.sshTerminalFontSelect.Width = unit.Dp(settingsDetailSelectWidth)
 	v.rowLimitSelect = components.NewSelectBox(queryRowLimitLabels(), "")
 	v.rowLimitSelect.Width = unit.Dp(settingsDetailSelectWidth)
+	v.monitorIntervalSelect = components.NewSelectBox(monitorIntervalLabels(), "")
+	v.monitorIntervalSelect.Width = unit.Dp(settingsDetailSelectWidth)
+	v.queryTimeoutSelect = components.NewSelectBox(queryTimeoutLabels(), "")
+	v.queryTimeoutSelect.Width = unit.Dp(settingsDetailSelectWidth)
+	v.sessionIdleSelect = components.NewSelectBox(sessionIdleLabels(), "")
+	v.sessionIdleSelect.Width = unit.Dp(settingsDetailSelectWidth)
 	v.densitySelect.Selected = densityIndex(v.settings.Density)
 	v.fontSelect.Selected = fontIndex(v.settings.EditorFont)
 	v.sshTerminalFontSelect.Selected = fontIndex(v.settings.EffectiveSSHTerminalFont())
@@ -346,6 +381,11 @@ func NewView() *View {
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
 
 func (v *View) ConfirmOnExit() bool { return v.confirmOnExit.Value }
+
+// CloseConnectionsOnExit 供 Shell 读取「退出时关闭所有连接」当前档位。
+// 与 ConfirmOnExit 同一条理由：退出路径上要的是 UI 这一格的值，
+// 不能去重读偏好文件（那会读到与界面不一致的旧值，且每次调用都读盘）。
+func (v *View) CloseConnectionsOnExit() bool { return v.closeConnections.Value }
 
 func (v *View) Shutdown(ctx context.Context) error {
 	select {
@@ -382,6 +422,35 @@ func (v *View) SetQueryRowLimitChanged(fn func(int)) {
 	v.queryRowLimitChanged = fn
 	if fn != nil {
 		fn(v.settings.WithDefaults().EffectiveQueryRowLimit())
+	}
+}
+
+// SetQueryTimeoutChanged 注册「执行超时」的下游（SQL 查询模块）。注册时立即发一次
+// 当前档位，形状与上面那条相同：用户从没进过设置中心，第一次执行也要按持久化档位挂看门狗。
+func (v *View) SetQueryTimeoutChanged(fn func(int)) {
+	v.queryTimeoutChanged = fn
+	if fn != nil {
+		fn(v.settings.WithDefaults().EffectiveQueryTimeoutSec())
+	}
+}
+
+// SetSessionIdleChanged 注册「页签保持连接」的下游（SQL 查询模块）。注册时立即发一次
+// 当前档位，形状与上面两条相同：用户从没进过设置中心，第一次执行也要按持久化档位决定
+// 这条连接是留着还是用完就关。
+func (v *View) SetSessionIdleChanged(fn func(int)) {
+	v.sessionIdleChanged = fn
+	if fn != nil {
+		fn(v.settings.WithDefaults().EffectiveSessionIdleSec())
+	}
+}
+
+// SetMonitorIntervalChanged 注册「监控采集间隔」的下游（Shell 把这一个回调同时下发给
+// SQL 跟踪与 Oracle 跟踪两个视图）。注册时立即发一次当前值，形状与上面那条相同：
+// 用户从没进过设置中心，两个监控页也要按持久化档位建引擎。
+func (v *View) SetMonitorIntervalChanged(fn func(int)) {
+	v.monitorIntervalChanged = fn
+	if fn != nil {
+		fn(v.settings.WithDefaults().EffectiveMonitorIntervalMS())
 	}
 }
 
@@ -426,7 +495,11 @@ func (v *View) applyTheme(m theme.Mode) {
 
 func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.logSettingsContext()
-	v.drainSSHFolderResults()
+	// 所有「选目录行」共用这一处回收：新增一行只要登记进 folderPickers，
+	// 不需要在这里再加一条 drain 调用。
+	for _, picker := range v.folderPickers {
+		picker.drain(v.setStatus)
+	}
 	v.drainSSLFileResults()
 	// 所有按钮点击必须先于布局处理，避免弹窗/删除等状态变化延迟到下一帧才显示。
 	v.processButtons(gtx)
@@ -473,72 +546,9 @@ func (v *View) logSettingsContext() {
 }
 
 func (v *View) openSSHFolderPicker() {
-	if v.sshFolderPickerOpen {
-		diagnostics.Pickerf("settings.open.skip reason=already_open")
-		return
-	}
-	choose := v.chooseSSHFolder
-	usingDefault := choose == nil
-	if choose == nil {
-		choose = ssh_terminal.ChooseLocalFolder
-	}
-	v.sshFolderPickerOpen = true
-	diagnostics.Pickerf("settings.open.begin using_default=%t channel_ready=%t", usingDefault, v.sshFolderCh != nil)
-	v.setStatus("正在选择 SSH 下载目录…")
-	if v.invalidate != nil {
-		v.invalidate()
-	}
-	go func() {
-		workerStarted := time.Now()
-		diagnostics.Pickerf("settings.worker.begin")
-		path, err := choose()
-		diagnostics.Pickerf("settings.worker.done elapsed_ms=%d path_len=%d err=%v", time.Since(workerStarted).Milliseconds(), len(path), err)
-		if v.sshFolderCh != nil {
-			select {
-			case v.sshFolderCh <- sshFolderResult{path: path, err: err}:
-				diagnostics.Pickerf("settings.worker.result.queued path_len=%d err=%t", len(path), err != nil)
-			default:
-				diagnostics.Pickerf("settings.worker.result.dropped reason=channel_full")
-			}
-		} else {
-			diagnostics.Pickerf("settings.worker.result.dropped reason=channel_nil")
-		}
-		if v.invalidate != nil {
-			diagnostics.Pickerf("settings.worker.invalidate")
-			v.invalidate()
-		} else {
-			diagnostics.Pickerf("settings.worker.invalidate.skip reason=nil_callback")
-		}
-	}()
+	v.sshFolder.begin(v.invalidate, v.setStatus)
 }
 
-func (v *View) drainSSHFolderResults() {
-	if v.sshFolderCh == nil {
-		return
-	}
-	for {
-		select {
-		case res := <-v.sshFolderCh:
-			v.sshFolderPickerOpen = false
-			diagnostics.Pickerf("settings.result.received path_len=%d err=%v", len(res.path), res.err)
-			if res.err != nil {
-				v.setStatus("选择 SSH 下载目录失败: " + res.err.Error())
-				diagnostics.Pickerf("settings.result.failed")
-				continue
-			}
-			if res.path != "" {
-				v.sshDownloadPath.Editor.SetText(res.path)
-				diagnostics.Pickerf("settings.result.applied path_len=%d", len(res.path))
-			} else {
-				diagnostics.Pickerf("settings.result.cancelled")
-			}
-		default:
-			return
-		}
-	}
-}
-
-// sslSectionVisible 是「SSL 分区此刻画在界面上吗」的唯一判据：布局与点击消费都读它，
 // 不各自再推一遍引擎档位，否则会出现「按钮没画出来但点击仍被消费」的错位。
 func (v *View) sslSectionVisible() bool {
 	if v.category != CategoryDB {
@@ -629,10 +639,21 @@ func (v *View) drainSSLFileResults() {
 
 func (v *View) processButtons(gtx gio.Context) {
 	if v.category == CategoryGlobal && v.currentSettingsGroup() == nodeSSH &&
-		v.sshBrowseFolderBtn != nil && !v.sshFolderPickerOpen &&
+		v.sshBrowseFolderBtn != nil && !v.folderPickerBusy() &&
 		v.sshBrowseFolderBtn.Clicked().Clicked(gtx) {
 		diagnostics.Pickerf("settings.button.click category=%d group=%d", v.category, v.currentSettingsGroup())
 		v.openSSHFolderPicker()
+	}
+	if v.category == CategoryGlobal && v.currentSettingsGroup() == nodeStorage &&
+		v.logDirBrowseBtn != nil && !v.folderPickerBusy() &&
+		v.logDirBrowseBtn.Clicked().Clicked(gtx) {
+		diagnostics.Pickerf("settings.button.click category=%d group=%d", v.category, v.currentSettingsGroup())
+		v.openLogDirPicker()
+	}
+	if v.category == CategoryGlobal && v.currentSettingsGroup() == nodeStorage &&
+		v.openConfigDirBtn != nil && v.openConfigDirBtn.Clicked().Clicked(gtx) {
+		diagnostics.Pickerf("settings.button.click category=%d group=%d", v.category, v.currentSettingsGroup())
+		v.openConfigDir()
 	}
 	v.pollSSLBrowseButtons(gtx)
 	if v.NewItem.Clicked().Clicked(gtx) {
@@ -972,6 +993,63 @@ func (v *View) layoutGlobalSettings(gtx gio.Context, th *theme.Theme) gio.Dimens
 	})
 }
 
+// layoutCloseConnections 是「退出时关闭所有连接」那一行。
+//
+// 副标题必须把 OFF 的真实代价写出来：MSSQL 那个 XEvents 会话是**服务器对象**，
+// 不 DROP 就一直挂在 sys.server_event_sessions 里、ring_buffer 持续占服务器内存，
+// 而建会话的 DDL 写的是 STARTUP_STATE = OFF，只有重启实例才没掉。
+// 一台实例挂十几个科室库的现场，这一档不是「个人偏好」级别的开关。
+func (v *View) layoutCloseConnections(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	// 与偏好比对，而不是与「变化前的格子值」比对：格子由 applyRuntimeSettings 从偏好回灌，
+	// 任何一侧变化都会在这里收敛，不需要易漏的前后快照（layoutQueryRowLimit 同形）。
+	changed := v.settings.CloseConnectionsOnExit == nil || *v.settings.CloseConnectionsOnExit != v.closeConnections.Value
+	// 与「退出确认」那一行同宽，两行在页面上对得上；约束只吃这一行，
+	// 其余设置行仍占满详情区宽度。
+	rowWidth := gtx.Constraints.Max.X
+	if rowWidth <= 0 {
+		rowWidth = gtx.Constraints.Min.X
+	}
+	if rowWidth > 1 {
+		rowWidth /= 2
+		gtx.Constraints.Min.X = rowWidth
+		gtx.Constraints.Max.X = rowWidth
+	}
+	dims := gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					lbl := material.Body1(th.Theme, "退出时关闭所有连接")
+					lbl.Color = theme.ColorOnSurface
+					lbl.TextSize = unit.Sp(12.5)
+					lbl.Font.Weight = font.SemiBold
+					return lbl.Layout(gtx)
+				}),
+				gio.Rigid(gio.Spacer{Height: unit.Dp(3)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					lbl := material.Body1(th.Theme, "退出时断开全部 SSH 终端会话与 SFTP 通道、停止监控并删除 XEvents 会话、清理数据库连接池。关闭后这些清理不再执行：XEvents 会话会留在服务器上，直到重启实例或手动删除。")
+					lbl.Color = theme.ColorOnSurfaceVariant
+					lbl.TextSize = unit.Sp(11)
+					return lbl.Layout(gtx)
+				}),
+			)
+		}),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return components.Switch(gtx, th, &v.closeConnections, "退出时关闭所有连接")
+		}),
+	)
+	if changed {
+		v.settings.CloseConnectionsOnExit = config.BoolPtr(v.closeConnections.Value)
+		if err := v.saveSettings(); err != nil {
+			v.setStatus("退出清理已修改，但保存偏好失败: " + err.Error())
+		} else if v.closeConnections.Value {
+			v.setStatus("退出时关闭所有连接已开启，偏好已保存")
+		} else {
+			v.setStatus("退出时不再关闭连接，XEvents 会话会留在服务器上")
+		}
+	}
+	return dims
+}
+
 func (v *View) layoutConfirmOnExit(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	before := v.confirmOnExit.Value
 	// Keep the exit-confirmation row aligned with the SSH download-path row.
@@ -1078,18 +1156,21 @@ func (v *View) layoutThemeCard(gtx gio.Context, th *theme.Theme, idx int) gio.Di
 func (v *View) initStore() {
 	key, err := config.LoadOrCreateMasterKey()
 	if err != nil {
-		v.setStatus("配置目录初始化失败: " + err.Error())
+		v.setBlockingStatus("配置目录初始化失败: " + err.Error())
 		return
 	}
 	store, err := config.NewProfileStore(key)
 	if err != nil {
-		v.setStatus("加密存储初始化失败: " + err.Error())
+		v.setBlockingStatus("加密存储初始化失败: " + err.Error())
 		return
 	}
 	v.store = store
 	profiles, err := store.Load()
 	if err != nil {
-		v.setStatus("读取 app_config.enc 失败: " + err.Error())
+		// v.store 已经赋好了，这是唯一一条「存储可用但内容未知」的路径。不记下
+		// 这次失败，接下来任何一次保存都会把还是 nil 的 profiles 当成新配置加密
+		// 写回 app_config.enc，把磁盘上那份没能解开的凭据永久盖掉。
+		v.setBlockingStatus("读取 app_config.enc 失败，本次修改不会落盘: " + err.Error())
 		return
 	}
 	v.profiles = profiles
@@ -1101,22 +1182,43 @@ func (v *View) setStatus(msg string) {
 	v.statusSetAt = time.Now()
 }
 
+// setBlockingStatus 记下一条既不能被页签切换清掉、也不能被 3 秒超时清掉的告警：
+// layoutStatus 只在 statusSetAt 非零时才排队过期，所以这里刻意留零值。
+func (v *View) setBlockingStatus(msg string) {
+	v.profilesErr = msg
+	v.status = msg
+	v.statusSetAt = time.Time{}
+}
+
 func (v *View) clearStatus() {
+	if v.profilesErr != "" {
+		// 凭据没能读出来不会因为切了页签、或超时把瞬时提示清掉就过去。
+		v.status = v.profilesErr
+		v.statusSetAt = time.Time{}
+		return
+	}
 	v.status = ""
 	v.statusSetAt = time.Time{}
 }
 
-func (v *View) persist() {
+// persist 把内存副本整体加密写回，返回是否真的落盘。调用方要靠这个布尔值决定还
+// 能不能报「已删除 / 已保存」——落盘被拒绝时内存改动仍在，但文案不能声称写进去了。
+func (v *View) persist() bool {
 	if v.store == nil {
 		v.setStatus("加密存储不可用，本次修改仅保留在内存中")
-		return
+		return false
+	}
+	if v.profilesErr != "" {
+		v.setStatus("读取已有配置失败，已拒绝保存以免覆盖凭据")
+		return false
 	}
 	if err := v.store.Save(v.profiles); err != nil {
 		v.setStatus("保存失败: " + err.Error())
-		return
+		return false
 	}
 	config.SetProfiles(v.profiles)
 	v.setStatus("已加密保存到 app_config.enc")
+	return true
 }
 
 func (v *View) switchCategory(c Category) {
@@ -1436,6 +1538,12 @@ func (v *View) performDelete() {
 		return
 	}
 	id := list[v.selected].ID
+	if id == "" {
+		// Load 不跑 Validate，历史文件里的无 ID 配置会原样进来。这里照常匹配会
+		// 把所有同样无 ID 的配置一起删掉，而不只是选中那一条。
+		v.setStatus("该配置项缺少标识，无法定位删除")
+		return
+	}
 	out := v.profiles[:0]
 	for _, p := range v.profiles {
 		if p.ID != id {
@@ -1446,8 +1554,11 @@ func (v *View) performDelete() {
 	if v.selected >= len(v.filtered()) {
 		v.selected = len(v.filtered()) - 1
 	}
-	v.persist()
-	v.setStatus("已删除配置项")
+	// 「已删除」必须在 persist 之后：落盘被拒绝时磁盘上那条配置还在，先报删除成功
+	// 等于把失败文案整条盖掉。
+	if v.persist() {
+		v.setStatus("已删除配置项")
+	}
 	v.refresh()
 	v.loadSelectedIntoForm()
 }

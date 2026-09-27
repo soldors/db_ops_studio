@@ -106,6 +106,9 @@ func (v *View) startRefresh() {
 	if v.refreshing {
 		return
 	}
+	// Invalidate every expansion callback before replacing the root. A stale
+	// callback must not delete loading state belonging to the new tree.
+	v.schemaLoadEpoch++
 	// 关掉元数据连接池：不关的话刷新读到的还是旧连接上的会话状态与元数据缓存，
 	// 等于没刷。旧实现也这么做。
 	v.closeSchemaDBs()
@@ -117,6 +120,13 @@ func (v *View) startRefresh() {
 	for path := range v.loading {
 		delete(v.loading, path)
 	}
+	for path := range v.loadingEpoch {
+		delete(v.loadingEpoch, path)
+	}
+	// A search worker also belongs to the old tree. Let the next frame start a
+	// fresh search against the replacement root.
+	v.schemaSearchLast = ""
+	v.schemaSearchLoading = false
 	// refreshing 现在是**异步**的：逐层恢复期间一直为真，树右上角的加载指示
 	// （view.go 里 `v.refreshing || len(v.loading) > 0`）因此能覆盖层与层之间的空档。
 	v.refreshing = true

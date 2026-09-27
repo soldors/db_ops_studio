@@ -4,7 +4,7 @@
 > 更新日期：2026-09-25
 > 关联文档：`/doc/AGENT.md`（唯一权威开发规范）、`/doc/db_ops_studio_complete_suite.html`（UI 一比一复刻原型）、`/doc/index.html`（早期 MD3 原型，仅作参考不再对齐）
 
-> 本文对应副本版本 **`1.15.3+ui`**（语义化版本，规则见 8.4；2026-09-23 起弃用 `20260903a-ui` 这类日期标记）。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
+> 本文对应副本版本 **`1.16.0+ui`**（语义化版本，规则见 8.4；2026-09-23 起弃用 `20260903a-ui` 这类日期标记）。本文档描述的是 **UI 重构副本** `d:\Codes\DevTools\db_ops_studio_ui`；发布基线 `d:\Codes\DevTools\db_ops_studio` 的文档保持原样，见下一节。
 
 ---
 
@@ -1195,7 +1195,7 @@ db_ops_studio_ui/
 | Phase 6 | SQL 跟踪工具栏那格**预填主机名的文本框换成「本机」勾选框**（默认勾上＝只看本机、去掉＝查全部主机，见 6.6.2） | ✅ 已完成（`1.14.0+ui`）。那一格读起来像信息、实际是一条**从不显示的默认过滤**：`HostInput` 在 `NewView` 里被 `os.Hostname()` 预填，进页面第一眼的列表已经按本机名**子串**裁过一轮。换成与 Oracle 页同形的 `material.CheckBox`（`ColorOnSurfaceVariant` + `FontSmall`）。三条口径写进代码并各自钉住：① **无 `client_hostname` 的事件必须放行**——`xml_deadlock_report` 在会话 DDL 里没带 ACTION 子句，筛掉它就让「死锁/阻塞」芯片永远查不出东西且不报错；② `os.Hostname()` 失败⇒这一档不启用，不能把整张列表判成空；③ 勾「本机」又手填主机名时**手填那格赢**，两档同时生效是一条必空的合取。匹配口径同时从子串换成**取主机主体相等**（FQDN 与短名同机、撞前缀的别机不混进来）。净增 4 条闸门 / 14 个采样点，六处负对照逐条翻红。**没顺手统一**：Oracle 页的同名控件默认**未勾选**且字号是非 token 的 `Sp(10.5)`，本轮只点名 SQL 跟踪，留作待拍（见 10.3） |
 | Phase 6 | 修 SQL 跟踪「高级筛选」面板的**三条症状**：面板不在按钮下方、移出后点别处不收起、只有点模糊搜索才收起（见 6.6.3，即 6.6.1 末段那条待拍项） | ✅ 已完成（`1.14.1+ui`）。**根因与 6.6.1 那三条不是同一个**：收起区此前继承的是工具栏带子那层裁剪（`Band` 重放时套 `clip.Rect{Max: 带子尺寸}`），所以「带子里点得动、带子以下点不动」——用户那句「只有点击模糊搜索才会消失」正是这个形状；水平位置则把「高级筛选」**左边**那几段的宽度算进了锚点（9dp 内衬在按钮左沿之外），面板被推到窗口右沿、盖住「导出」那一列。**改法**：复用 6.6.1 抽出的 `components.DismissArea`（整窗 −1e6~1e6 透传矩形，与弹层分两次 `op.Defer`）＋ 卡片自己一块**排在内容之前**的不透传命中区（内衬与圆角缺口不该收起面板）＋ 锚点只加按钮右边那几段，`advancedPanelX` 再按内容区右沿夹取。**闸门净增 9 条**（`advanced_panel_test.go`，此前那一屏只测过纯函数 `advancedPanelX`，点击链一条没有），七处负对照逐条落点见 6.6.3。**两条取证值得记**：负对照「删掉卡片命中区」第一次写出来是**恒绿**的——`Router.collect` 会给任何 tag 建处理态，用死 tag 冒充控件挡不住下面，必须换成 `pointer.PassOp` 才算真拆；以及这份 vendored Gio 的 `Constraints.Constrain` **没有**「`Max==0` 视作无界」那道判断，把高度写成 0 会把卡片夹成零高、连里面每一格的命中区一起没了。MSSQL 那一页的三处弹层（下拉／导出菜单／高级筛选）至此**都在同一条不变量上**；Oracle 页没有对应面板，不涉及 |
 | Phase 6 | SQL 跟踪筛选行最右那颗**目标库下拉**接上真条件（见 6.6.4） | ✅ 已完成（`1.15.0+ui`）。报回的原话是「全库事件是什么功能，下拉只有一个，根据下拉的筛选增加下条件」——查清是**这颗控件从原型阶段起就改不动结果**：`NewView` 把候选写死成一项「全库事件」，而那串字面量恰好就是旧 `filter.go:103` 里「不按库筛」的哨兵，于是**唯一可选项等于「不筛选」**，选它和不选它完全一样；哨兵在两处各写一遍字面量也是它一直没接上的由来。**改法**四条：哨兵常量化并改名「全部数据库」（用户看到它第一句是问「这是什么功能」，旧名既不指库也不指事件类型）；候选取自留存事件（`databaseOptions`，第 0 项恒为哨兵、大小写去重保留首次拼写、空库名不入列、码位序定序），**刻意不查 `sys.databases`**——要凭据、多一条查询，而现场实例几百个库会把要选的那几个埋掉；重建**按名字**恢复选中（按下标会让新库插到前面时悄悄换掉条件），只在 `rowsDirty` 时跑且排在 `Layout` 的 filter 比较之前（`rowsDirty` 由 `refreshRows` 清掉，放它之后就再也进不来）；库名与主机名的不可见字符清理合成一份 `stripInvisible`（少裁一边就是「选了下拉里那一行、列表却空掉」）。**两条刻意保留的不对称**：这一档不豁免无库字段的事件（与 §6.6.2 的「本机」相反，那格是默认值、这格是显式收窄），下拉与高级筛选的库名子串走**合取**。净增 8 条闸门（`target_db_test.go`，含真点开下拉、真点弹层那一行的完整点击链），七处负对照逐条翻红，其中 N6「哨兵当成真库名」正是报回的那个形状、N7 红得比预想更早（重建整个不再跑）。Oracle 页没有这颗控件，全仓库再无第二处「单项且哨兵自指」的下拉 |
-| Phase 6 | 修**勾选框点完那一圈「取消不掉」的背景**（用户口径「程序里所有的按钮」，见 6.6.5／6.6.5-b） | ✅ 已完成（第一轮 `1.15.1+ui`，用户当场二次报回「还是没去掉」⇒ 第二轮 `1.15.2+ui`）。报回原话是「取消勾选之后背景多一圈背景，再就取消不掉背景了」——查清那一圈**不是勾选框的状态，而是一笔没人收回的焦点**：vendored material 把「持焦」与「悬停」当同一件事画（`checkbox.go:38` 的 `Hovered() || gtx.Focused(...)`，开关同形），而 `widget.Clickable` 在鼠标按下时执行 `key.FocusCmd` 把焦点抢到自己身上（`button.go:157-160`，只在 `Source == pointer.Mouse` 时），于是 `checkable.go:43-57` 那颗直径 34px 的 27% 蒙色椭圆一直点亮到用户点界面别处为止；**它不挂在 `Value` 上**，所以「再点一下取消勾选」消不掉它，截图里那格是未勾选态却照样带圈。**第一轮改法**：新增 `components.CheckBox`／`components.Switch`，在被包控件排完版后、本帧被指针按住（`b.Pressed()`）时调用 §3.13 既有的 `releaseClickFocus` 把焦点还给最近持焦的输入框；全仓库 9 处裸调用点（8 勾选框＋1 开关）一起收口，**不动 vendored Gio**（删那次 `FocusCmd` 会让对象树双击闸门翻红，09-21 实测过）。**闸门选在 `Pressed()` 而不是「值翻转」**是第一轮唯一有分岔的选择：键盘那条路只置 `pressedKey`、不碰 `gesture.Click.pressed`，按「翻转就归还」写会顺手废掉键盘激活与它唯一的焦点指示（负对照 N2 就是它）。净增 4 条闸门（含一条走全仓库源码的**绕过即红**扫描，它钉住「所有的」这两个字）＋ 2 处像素断言，`themecheck` 93→**97 项 PASS / 21 图**。四组负对照逐条翻红，落点见 6.6.5。**第二轮为什么还要再来一次**：那个 `hovered` 是「悬停**或**持焦」合成后的**一个** bool，落笔只看它——归还焦点只关掉了一半，指针还压在框上时圈照旧画（而「刚点完」正是指针必然还在的一刻）；开关另有一种与焦点无关的圈（`switch.go:70-82` 按 `History()` 补的按下墨盘，记录满一秒才剪，设置页无自绘循环 ⇒ 一直留在最后一帧）。判据与落笔都在**非导出**的 `checkable.layout` 里，外面关不掉，于是 `components/checkbox.go` 从「包一层 material」改成**照抄 material 的几何与配色、只撤掉那几行落笔**（34dp 命中盒与开关的回报尺寸原样保留，9 处调用点一像素不挪）。净增 2 条真视图闸门＋ 4 项像素断言（每模式 `:drawn` 正对照加三条 `ring-hover`/`ring-focus`/`ring-uncheck`），`themecheck` **101 项 PASS / 0 FAIL / 21 图**；负对照 N5 把三行落笔抄回去，两条 `ring-*` 立刻在暗/亮各红一次而 `ring-uncheck` 照旧绿。代价写明白：**勾选框与开关从此没有悬停反馈**（那一圈就是 material 唯一的悬停档），要补得给悬停单开一档。基线同源（6 处裸调用点、无封装，那一圈含悬停档原样存在），**回补需另行授权** |
+| Phase 6 | 修**勾选框点完那一圈「取消不掉」的背景**（用户口径「程序里所有的按钮」，见 6.6.5／6.6.5-b） | ✅ 已完成（第一轮 `1.15.1+ui`，用户当场二次报回「还是没去掉」⇒ 第二轮 `1.15.2+ui`）。报回原话是「取消勾选之后背景多一圈背景，再就取消不掉背景了」——查清那一圈**不是勾选框的状态，而是一笔没人收回的焦点**：vendored material 把「持焦」与「悬停」当同一件事画（`checkbox.go:38` 的 `Hovered() \|\| gtx.Focused(...)`，开关同形），而 `widget.Clickable` 在鼠标按下时执行 `key.FocusCmd` 把焦点抢到自己身上（`button.go:157-160`，只在 `Source == pointer.Mouse` 时），于是 `checkable.go:43-57` 那颗直径 34px 的 27% 蒙色椭圆一直点亮到用户点界面别处为止；**它不挂在 `Value` 上**，所以「再点一下取消勾选」消不掉它，截图里那格是未勾选态却照样带圈。**第一轮改法**：新增 `components.CheckBox`／`components.Switch`，在被包控件排完版后、本帧被指针按住（`b.Pressed()`）时调用 §3.13 既有的 `releaseClickFocus` 把焦点还给最近持焦的输入框；全仓库 9 处裸调用点（8 勾选框＋1 开关）一起收口，**不动 vendored Gio**（删那次 `FocusCmd` 会让对象树双击闸门翻红，09-21 实测过）。**闸门选在 `Pressed()` 而不是「值翻转」**是第一轮唯一有分岔的选择：键盘那条路只置 `pressedKey`、不碰 `gesture.Click.pressed`，按「翻转就归还」写会顺手废掉键盘激活与它唯一的焦点指示（负对照 N2 就是它）。净增 4 条闸门（含一条走全仓库源码的**绕过即红**扫描，它钉住「所有的」这两个字）＋ 2 处像素断言，`themecheck` 93→**97 项 PASS / 21 图**。四组负对照逐条翻红，落点见 6.6.5。**第二轮为什么还要再来一次**：那个 `hovered` 是「悬停**或**持焦」合成后的**一个** bool，落笔只看它——归还焦点只关掉了一半，指针还压在框上时圈照旧画（而「刚点完」正是指针必然还在的一刻）；开关另有一种与焦点无关的圈（`switch.go:70-82` 按 `History()` 补的按下墨盘，记录满一秒才剪，设置页无自绘循环 ⇒ 一直留在最后一帧）。判据与落笔都在**非导出**的 `checkable.layout` 里，外面关不掉，于是 `components/checkbox.go` 从「包一层 material」改成**照抄 material 的几何与配色、只撤掉那几行落笔**（34dp 命中盒与开关的回报尺寸原样保留，9 处调用点一像素不挪）。净增 2 条真视图闸门＋ 4 项像素断言（每模式 `:drawn` 正对照加三条 `ring-hover`/`ring-focus`/`ring-uncheck`），`themecheck` **101 项 PASS / 0 FAIL / 21 图**；负对照 N5 把三行落笔抄回去，两条 `ring-*` 立刻在暗/亮各红一次而 `ring-uncheck` 照旧绿。代价写明白：**勾选框与开关从此没有悬停反馈**（那一圈就是 material 唯一的悬停档），要补得给悬停单开一档。基线同源（6 处裸调用点、无封装，那一圈含悬停档原样存在），**回补需另行授权** |
 | Phase 6 | 修「编辑数据库连接里，文本框内的英文下半部被挡住了」（定高输入框纵向内缩吃掉拉丁降部，机制与闸门见 3.10.4） | ✅ 已完成（`1.15.3+ui`）。**根因不在字体、也不在居中公式，而在调用方给编辑器的高度**：vendored `widget/editor.go` 先按 `clip.Rect{Max: visibleDims.Size}` 入栈裁剪、**再**套 `VerticalOffset`，而 `visibleDims.Size == Constraints.Constrain(内容高)` ⇒ **裁剪高就是传给编辑器的那条约束带**，`VerticalOffset` 向下平移还会从带底再吃掉等量像素。`components.TextField` 与 API 调试的 `layoutEditorBox` 此前都是 `Inset{Top:6, Bottom:6}`，28dp 的格被压成 16dp 的带；这套 UI 用 CJK 字族，12.5sp 拉丁墨水总高实测约 1.5em（1.45 缩放下 19px），`g/p/q/y` 的降部恰好落在那条线以下——**不是画歪，是被夹掉**。两处现在只留横向内缩（带高 == 整格高）。顺带订正一条容易走错路的性质：**`LineHeight` 从不移动字形**（首行基线恒在 `ceil(lineAscent)`，它只按 `(L-contentHeight)/2` 决定选区/光标那一格多高，还要 `SelectionLineHeight=true` 才生效），所以带高小于墨水时**没有任何 L 写法能救回像素**，不要为此加「行高下限」。闸门：`cmd/themecheck` 新增 9 项（7 档缩放 `field-ink` ＋ 2 条 `field-ink-ctl`），判据是**同一取样窗内**「真框里的墨迹行数 == 裸 `material.Editor` 参照的自然行数」，负对照走修复前的旧几何（1.00 档 11<14、1.45 档 17<19）；旧几何在 1.40/1.50/2.00 恰好装得下，那三档**不拿它当对照**（恒绿的负对照等于没断言）。**同批报回的第二句「下拉框的文本显示也是下半部分被裁切了」没有复现**：设置中心那几颗下拉全是 `NewSelectBox(options, "")`（无图标）走 `material.Body1` 标签路径，而**标签与编辑器受同一条不变量约束**（`widget.Label` 的裁剪同样是 `clip.Rect{Max: cs.Max}`，`label.go:73`），区别只在于**没人把收起态那一格的约束带压小**：实测格高 28～56px、墨水 12～23px，最紧的一档（1.45）下沿仍留 11px。探针逐缩放量下拉主框一律「完整」，用户自己那张截图里 "PostgreSQL (Pure Go / lib/pq)" 四行降部也完好。两处**已点名的残留风险**：① 展开态弹层**最后一行**在 `popupLimit` 夹高时常是半行（这是既有设计的断言，见 `select_box_popup_test.go`「7 行满 + 1 行半」，要改需拍板）；② 带图标的下拉（工具栏族，非设置页）走 `IconText` 那条重放宏的路径，本轮未量但同样不推裁剪。**同一族缺陷没有第四处藏身处**：`SingleLineEditor` 全仓库只有三个调用点（`textfield.go:62`、`api_client/view.go:1042`、`datagrid_filter.go:477`），前两个是本轮改的，第三个（列筛选面板）本来就只留横向内缩。**vendored `third_party/` 一字未改**；基线同源（那两处纵向内缩是基线就有的写法），**回补需另行授权** |
 | Phase 6 | 原型独有功能（格式化输出面板、执行计划图、锁等待时间线） | ⏸ 按约定搁置，待产品确认 |
 | Phase 6 | Win7 SP1 裸机视觉验收与回并基线 | ⏳ 未开始 |
@@ -1403,8 +1403,8 @@ db_ops_studio_ui/
   浮层是延迟绘制的真命中区，压在弹窗上会跟弹窗的「确认」按钮抢按下）、`len(v.pages) == 0`
   （否则 `tabOverflowOpen` 悬在 true，而 `layoutTabOverflow` 的早退分支只清几何不清标志位，
   下次新建页签时浮层会自己冒出来）。
-- **行内布局靠 `Flexed(1)` 把「×」顶到右端**，标题那一项必须如实回报拿到的整宽（`gtx.Constraints.Min.X =
-  gtx.Constraints.Max.X`），否则按 3.9 那条「Flex 按回报尺寸累加」的规矩，「×」会贴回文字后面。
+- **行内布局靠 `Flexed(1)` 把「×」顶到右端**，标题那一项必须如实回报拿到的整宽
+  （`gtx.Constraints.Min.X = gtx.Constraints.Max.X`），否则按 3.9 那条「Flex 按回报尺寸累加」的规矩，「×」会贴回文字后面。
   闸门里这条不是靠眼看：`revealClose` 从浮层右边缘往左扫，命中点若不在右端 40px 内就直接失败。
 - 悬停档沿用 `IconButton` 的口径（`ColorPrimaryHighlight` 底 + `ColorPrimary` 墨 + 手型光标），
   与「所有可点条目划过都要有主题色背景」那条要求一致。
@@ -1431,7 +1431,7 @@ db_ops_studio_ui/
   | 方言 | 执行形态 | OUT 回读 |
   |---|---|---|
   | MSSQL | 单批处理：`DECLARE @p …; EXEC [dbo].[x] @p = @p OUTPUT; SELECT …` | 同一次调用的**最后一条**语句是 `SELECT N'名' AS [参数], CONVERT(nvarchar(max), @p) AS [值]`（多参数用 `UNION ALL` 串成一条）。`readProcedureBatch` 就是靠「它是批量里的最后一个结果集」把它从业务结果集中分出来的 |
-  | MySQL / MariaDB | `CALL db.p(7, @P_SP_OUT_1)` | go-sql-driver 不支持 OUT 参数，服务端却认会话变量：在**同一条 `*sql.Conn`** 上补发 `SELECT @P_SP_OUT_1 AS \`p_cnt\``，再由 `narrowMySQLOutParams` 把宽表收成与另两家同形的「参数 / 值」两列。`INOUT` 先 `SET @P_SP_OUT_n = <字面量>;`。第二次查询必须用同一条连接，换个连接会话变量就是 NULL |
+  | MySQL / MariaDB | `CALL db.p(7, @P_SP_OUT_1)` | go-sql-driver 不支持 OUT 参数，服务端却认会话变量：在**同一条 `*sql.Conn`** 上补发 ``SELECT @P_SP_OUT_1 AS `p_cnt` ``，再由 `narrowMySQLOutParams` 把宽表收成与另两家同形的「参数 / 值」两列。`INOUT` 先 `SET @P_SP_OUT_n = <字面量>;`。第二次查询必须用同一条连接，换个连接会话变量就是 NULL |
   | Oracle | 执行走绑定变量：`sql.Named(槽位, sql.Out{Dest: &x, In: dir==IN OUT})` + `BEGIN … END;` | 复制/页签里那份脚本用 `DECLARE` + 局部变量，**不回显 OUT 值**（PL/SQL 的 OUT 只能靠宿主变量带出来）。弹窗里想看 OUT 就走「执行」，别抄脚本 |
 - **值一律按类型落成字面量**（仓库里没有参数化 SQL 的构造惯例，脚本要能整段复制去 SSMS 跑）：空值恒为 `NULL`；
   MSSQL 宽文本加 `N'…'`；Oracle `DATE` 用 `DATE 'YYYY-MM-DD'`／`TO_DATE(…)`，`BOOLEAN` 用 `TRUE`/`FALSE`
@@ -1474,8 +1474,8 @@ db_ops_studio_ui/
 |---|---|---|---|
 | **D1** | **「·已截断」标记从来没在屏幕上出现过** | `applyResult` 写一次带后缀的页签文案，`layoutResultBand` **每帧无条件重写**成不带后缀的版本；旧单测只调 `applyResult` 不排版，于是假绿。用户把前 1000 行当全量结果 | 文案收口到 `resultTabLabel(page)` 唯一来源，`Truncated` 留在 `page.Result` 上；闸门 `TestTruncatedMarkerSurvivesLayoutFrame` **必须走一帧真实排版**（第一版夹具没写 `page.Status`，结果框整块不排版，负对照当场戳穿假绿） |
 | **D2** | **DML 影响行数被丢掉** | `executeQuery` 里 `rs, hasResult, _, err := executeSQLStatement(...)` 用 `_` 接掉 `RowsAffected`；UPDATE 之后只有「执行成功: 耗时 N ms」 | 新增 `executionSummary{Statements, DML, RowsAffected}` 聚合 + 纯函数 `executionStatusText`；闸门 `TestExecutionStatusTextReportsRowsAffected`（5 档文案）与 `TestExecuteQueryRunsEveryStatementAndReturnsLastResult` 的 DML 断言 |
-| **D3** | **`EXEC`/`CALL`/`GO` 三种常用写法失效** | `isQueryStatement` 只认 7 个首关键字，`EXEC`/`CALL` 走 `ExecContext` → **过程返回的结果集被丢弃**；切分器完全不认 `GO` 批分隔符，`USE [db];\nGO\nSELECT 1` 会把 `GO\nSELECT 1` 整段发出去 | **本轮未修**（要改语句切分与执行分派，需单独回归批执行），欠账见 10.2 |
-| **D4** | **多语句只留最后一个结果集** | 页签文案「结果集 1」**写死**；`view.go` 的批执行用「最后一个有结果的语句」覆盖 `lastResult`，前几个静默消失 | **本轮未修**（产品语义未定，见 10.2 与 6.10 的同类欠账） |
+| **D3** | **`EXEC`/`CALL`/`GO` 三种常用写法失效** | `isQueryStatement` 只认 7 个首关键字，`EXEC`/`CALL` 走 `ExecContext` → **过程返回的结果集被丢弃**；切分器完全不认 `GO` 批分隔符，`USE [db];\nGO\nSELECT 1` 会把 `GO\nSELECT 1` 整段发出去 | **本轮未修**（要改语句切分与执行分派，需单独回归批执行），欠账见 10.2。<br>**09-26 订正：这条已经修完了**，别再按欠账开发。`GO` / `GO N` 批分隔符在 `script_exec.go:333-356`（接线 `:162-175`，闸门 `script_exec_test.go:157-166`），Oracle 的 `/` 在 `:157/:329`，MySQL 的 `DELIMITER` 在 `:150/:316`；`EXEC`/`EXECUTE`/`CALL` 已归入查询类走 `QueryContext`（`:601-602, 624-642, 676-688`），每个结果集经 `NextResultSet` 收全（`executor.go:107-170`，尤其 `:128/:163`），闸门 `script_exec_test.go:317-345` 断言一次 `EXEC` 出**两个**结果集。仍未修的只剩一项：**编辑器路径里没有 OUT 参数回读**（只有存储过程弹窗有，见 6.3.5 与 §6.21） |
+| **D4** | **多语句只留最后一个结果集** | 页签文案「结果集 1」**写死**；`view.go` 的批执行用「最后一个有结果的语句」覆盖 `lastResult`，前几个静默消失 | **本轮未修**（产品语义未定，见 10.2 与 6.10 的同类欠账）。<br>**09-26 订正：也已经修完**。批执行不再覆盖成"最后一个有结果的语句"，而是全部留存并按下标寻址：`page.ResultSets []queryResultView` + `page.ActiveResultSet`（`view.go:98-99`，装配在 `applyResults` `:986-1045`，切换 `setActiveResultSet` `:1047` / `nextResultSet` `:1063-1069`），页签文案由 `resultTabLabel` 统一出 **`结果集 N/M (x 行)`**（`:1073-1090`），状态栏另有「N 个结果集」（`:892/:906/:913`）。今天还缺的是**导航形态**（没有下拉、没有"上一个"、没有快捷键、每格没有来源语句名、导出只认当前格），记在 §6.20 第 13 项 |
 | **D5** | **对象树「刷新」把整棵树重置回连接列表** | `startRefresh` 直接 `schemaRoot = newConnectionSchemaRoot()`，用户每次刷新都要从连接一路点回目标表 | 改成**原地刷新**：先按路径记下展开分支，重建连接列表（新增/删除的资产立刻反映）后**逐层**恢复——恢复动作挂在每次加载完成的回调上，因为父节点的子节点是加载完成那一刻才被整体替换的。分类文件夹名里带计数（`表 (Tables - 12)`），路径比对走 `normalizeSchemaPath` 归一化。实现与纯逻辑在新增的 `schema_refresh.go`，四条闸门（归一化、收集口径、恢复清单、失效收尾） |
 | **D6** | **MySQL 连接的执行条显示「T-SQL」** | `dialectLabel(sqlText)` 只看文本里有没有 `PL/SQL`，其余一律 `T-SQL`——方言由**连接**决定，不由用户写的字决定 | 改 `dialectLabelForProfile(v.profileForPage(page))`，未连接显式画成「未连接」；闸门 `TestDialectLabelFollowsConnectionNotText` |
 | **D7** | **有结果行时状态反馈全部看不见** | 底部状态带让「最近一次动作」与「行数耗时统计」**互斥**（`page.Status != "" && page.ResultRows == 0` 才画状态），而这个模块没有 toast；同时 `MessageTab.Selected` 只在 `applyResult` 里被置 `false`、**从未置 true**，点「执行消息」页签看不出切没切过去 | 状态带改成左右两端同时给（左＝动作反馈，右＝行数统计，`resultFooterText` 纯函数）；两个页签的选中态改为**由 `page.ShowMessage` 派生**；闸门 `TestResultFooterKeepsStatusVisibleWithRows` 与 `TestResultTabsSelectionFollowsShowMessage` |
@@ -1484,6 +1484,8 @@ db_ops_studio_ui/
 **没有做的两件事**（本轮刻意留下，见 10.2）：导出目录仍是 `~/Downloads` + 时间戳命名、没有文件选择框——
 原生目录选择器现在住在 `ssh_terminal`（`ChooseLocalFolder`），复用要跨模块引用并新增一个持久化设置项
 （按 8.4 那是 MINOR 档），值得单独一笔做完；D3/D4 分别是执行分派与结果集语义，都要先定产品口径。
+<br>**09-26 订正**：这两件里只剩**导出文件选择框**没做（`~/Downloads` + 时间戳命名今天仍是事实，全仓也没有
+`SaveDialog` 组件；`ssh_terminal` 只有 `ChooseLocalFolder` 这一颗目录选择器）。D3/D4 都已修完，见上面两行的订正与 §6.20。
 
 **闸门纪律**：六项各自都做了「改坏即红」的负对照（D1 还因为第一版闸门假绿而重写过一次），
 `themecheck` 未受影响（93 项断言、19 张截图条数不变——本轮只改文案与元数据加载，没有像素级改动）。
@@ -2257,8 +2259,8 @@ api_client 那处无标签、设置页两处默认档的调用点画出来逐像
 假绿。`themecheck` 因此 **97 → 101 项 PASS / 0 FAIL / 21 图**，亮色两帧改存 `checkbox-hover.png`／
 `checkbox-checked.png`（第一轮的 `checkbox-halo-on/off.png` 不再产出）。
 
-**先红后绿**：换掉画法之后、改闸门之前，旧的那条正对照立刻在深浅两板各红一次（`[FAIL] halo-dark:ring-on
-持焦帧与静止帧只差 0(<8)`、`halo-light` 同）——「只差 0」就是一圈不再被画出的直接证据，其余断言照旧全绿。
+**先红后绿**：换掉画法之后、改闸门之前，旧的那条正对照立刻在深浅两板各红一次（`[FAIL] halo-dark:ring-on`
+持焦帧与静止帧只差 0(<8)、`halo-light` 同）——「只差 0」就是一圈不再被画出的直接证据，其余断言照旧全绿。
 
 **负对照 N5（这一轮的关键）**：把 `checkable.go:43-57` 那三行原样抄回 `layoutCheckIcon`，判据也照抄 material
 的 `b.Hovered() || gtx.Focused(b)`，然后跑闸门：
@@ -3142,6 +3144,7 @@ vendored `widget/editor.go` 的 command 分支把 `"\n"` 换成 `" "` 插进文�
 - **不做服务端限行**：PG 与另三家一致走**读侧截断**（`executor.go:188-205`），这是已定产品口径（SQL 结果集不做翻页、行数只由设置里的上限决定），本笔不得回退成注入 `LIMIT n`。
 - **高亮与补全零成本**：两处关键词都是**跨方言合并表**（`sql_highlight.go:70-86`、`autocomplete.go:111-124`），`gvcode` 不承担着色（着色是手写词法器 `sql_highlight.go:91-192` → `buildDisplayRuns` → `gvcode_styles.go:20-70`），所以 PG **不需要注册新语言**。已知不完美处会新增一条：`$1` 占位符会被当标识符字符扫（`sql_highlight.go:179-184`），与「反引号不涂色」「`[列]` 不涂色」同族（后者今天已有闸门在钉它的**不涂色**行为，`sql_format_test.go:62-64`，动它要一起过板）。
 - **`GO` 批分隔符**：`script_exec.go` 从来没有批分隔符概念（全模块唯一的 `GO` 出现在高亮关键词里），所以 T-SQL 脚本带 `GO` 今天就报语法错——这条已作为 D3 记在 6.3.6/§10.2，PG 不新增同类问题，但也不会被这次顺手修掉。
+  <br>**09-26 订正**：这一句只对**立项当日**成立。`GO` / `GO N` 后来已在 `script_exec.go:333-356` 落地（闸门 `script_exec_test.go:157-166`），今天 T-SQL 脚本带 `GO` 不再报语法错；D3 的完整现状见 6.3.6 那行的订正。
 
 #### 6.12.6 V1 落地结果（2026-09-24，`1.10.0+ui`）
 
@@ -3722,7 +3725,7 @@ ORDER BY datname
 
 ---
 
-### 6.15 设置项「退出时关闭所有连接」：现状、口径与待拍（2026-09-25，**方案待拍板，未动代码**）
+### 6.15 设置项「退出时关闭所有连接」：现状、口径与落地（2026-09-25，**代码已落地，产物未出**）
 
 **缘起**：用户给了一张设置中心截图，红框圈住一行「退出时关闭所有连接 (Close Connections On Exit)」，
 副标题「退出时断开全部 SSH 终端会话与 SFTP 通道、停止监控并删除 XEvents 会话、清理数据库连接池」，开关 On。
@@ -3854,7 +3857,83 @@ API 的 `http.Transport` 空闲连接（全仓没有 `CloseIdleConnections`）�
 | ⑦ | 截图里那两行（状态栏时钟 / 未保存标签关闭确认） | **不在本批**。要哪一行请单独点名：第二行是「给已有行为加开关」，第一行是新能力（状态栏现在没有时钟） |
 | ⑧ | 版本号 | `1.16.0+ui`（MINOR：新增设置项与偏好字段，不动存储格式，无破坏性变更）。若与 §6.16 同批交付，两条共用一个 MINOR 号；分开交付则本条 `1.16.0`、§6.16 顺延 `1.17.0` |
 
-### 6.16 设置项「监控采集间隔」：从 100 毫秒起档（2026-09-25，**方案待拍板，未动代码**）
+**09-26 追记**：①–⑥ 与 ⑧ 已随 6.15.7 的落地结果生效。**⑦ 那两行仍按建议不做**——状态栏时钟是新能力、"未保存标签关闭确认"是给已有行为加开关，两者都要单独点名才动。
+
+#### 6.15.7 落地结果（2026-09-25，**代码已进副本，产物未出**）
+
+6.15.6 那八条按建议档全部成立：① 三处缺陷同批、② 纯中文标题、③ 页标题不动、④ OFF 保留但把代价写进
+副标题与状态提示、⑤ Oracle 的 `Engine.Stop()` 不动、⑥ 总预算 8 秒具名常量、⑦ 截图里那两行不做。
+⑧ 版本号留给本批（§6.15–§6.19）那一次交付构建统一递增，所以标题上还没有 `1.16.0+ui`——**这一批代码在、产物不在**。
+
+**代码落点**（行号是落地当日的实测值）：
+
+| 位置 | 落成的样子 |
+|---|---|
+| `config/appsettings.go:53` | `CloseConnectionsOnExit *bool`，键 `close_connections_on_exit` |
+| `config/appsettings.go:130-132` | `WithDefaults` 里补 `BoolPtr(true)` |
+| `config/appsettings.go:232-234` | `EffectiveCloseConnectionsOnExit()`：`return s.X == nil \|\| *s.X` |
+| `settings/view.go:206, 360` | 格子 `closeConnections widget.Bool` + 读数口 `CloseConnectionsOnExit()` |
+| `settings/view.go:993-1050` | `layoutCloseConnections`：`components.Switch` ＋ **与偏好比对**的收敛判据（`:996`），改动即 `saveSettings()`，OFF 的状态提示直接写「XEvents 会话会留在服务器上」 |
+| `settings/global_settings.go` | 叶子 `nodeCloseConnections` **插在 `nodeExitConfirm` 之后**而不是追加到枚举末尾——`clicks` 按 `nodeSSHTerminalHighlight+1` 定长，插在前面数组不用改，而顺序要和「通用」页上那行的视觉顺序一致。`groupOfNode`/`selectedNodeTitle`/`selectedNodeHint`/树/`applyRuntimeSettings`/`layoutGeneralSettings` 六处一起接 |
+| `ui/layout/shell.go:373` | `shutdownStageBudget = 4s`：**每个模块一份**子预算 |
+| `ui/layout/shell.go:384-395` | `shutdownTargets(views, enabled)` 纯函数：OFF ⇒ `nil`，ON ⇒ 按注册顺序挑出实现了 `ShutdownView` 的 |
+| `ui/layout/shell.go:397-440` | `Shutdown`：无条件停采样协程 → 等 `runtimeWG` → **复查 ctx** → 逐个关闭，错误带 `%T` 后收集、`errors.Join` 汇总；每步之间查 `ctx.Err()`，预算没了就 `break` |
+| `cmd/studio/main.go:88, 162` | `shutdownBudget = 8s` 具名常量（原来是一句散着的 `5*time.Second`） |
+| `ssh_terminal/workspace.go:344-369` | 各页签**并行**停机，抽成 `shutdownTabsConcurrently(ctx, stops)` 好单独断言；错误按下标归位，汇总顺序仍等于页签顺序 |
+| `ssh_terminal/engine.go:44-47, 340-361` | `stopWaitGrace = 2s`；`Stop(ctx)` 的等待改成 `run.done` / `ctx.Done()` / 宽限三档谁先到算谁 |
+| `ssh_terminal/view.go:469-476` | `Shutdown` 开头查 ctx：预算用尽就不再开始 `sftpClient.Close()` 与等 run |
+| `ssh_terminal/view.go:803-805` | `teardownEngine`（用户主动关页签）传 `context.Background()`：那条路径不在退出预算里，等满 2 秒可接受 |
+
+**与 6.15.4/6.15.5 的三处订正**（施工时发现的，文档以这一节为准）：
+
+1. 6.15.5 第 1 条写「ON 返回五档」。实测 `NewShell` 的注册表里实现 `ShutdownView` 的有**六**份：前五档之外还有
+   `settings.View`（`:350-357` 是只查 ctx 的空壳）。闸门按 `%T` 把六个名字写死，所以「新模块漏接 Shutdown」仍会红；
+   准确说法是**五档真关东西 + 一档空壳**。
+2. 每模块子预算（4 秒）这一档不在 6.15.4 的改动面表里，是落地时补的：总预算 8 秒只保证「进程最多再留 8 秒」，
+   挡不住**第一个**卡死的模块吃光它。有了子预算，`wg.Wait()` 那一类等待的上界才从「模块数 × 各自内部超时」
+   变成「子预算」。
+3. SSH 的并行落地成了 `shutdownTabsConcurrently` 这个可单独调用的函数——6.15.4 只说「WaitGroup + 每页一个子 ctx」。
+   实际**共用一份 stage ctx**（不再每页再切一层）：一页一份子预算等于把预算按页签数放大，而 `View.Shutdown`
+   开头已经有 ctx 检查，页与页之间不需要互相设防。
+
+**闸门 18 条**（新增，全部进程内、不碰网络。`CGO_ENABLED=0` ⇒ `-race` 跑不了，所以并行的那条按**峰值并发计数**判，
+不是只掐墙钟）：
+
+- 关闭计划（`internal/ui/layout/shutdown_test.go`）：`TestShutdownTargetsPlanIsSwitchControlled`（OFF ⇒ 空、
+  ON ⇒ 恰好按注册顺序）、`TestNewShellPlansEveryConnectionHolder`（真实 `NewShell` 的六档名字写死）
+- 收集与预算（同上）：`TestShutdownCollectsEveryModuleError`、`TestShutdownSwitchOffSkipsModulesButStopsSampler`、
+  `TestShutdownGivesEachModuleItsOwnBudget`、`TestShutdownStopsStartingNewWorkAfterBudget`、
+  `TestShutdownNeverStartsCleanupAfterCallerGaveUp`
+- SSH 并行（`ssh_terminal/workspace_shutdown_test.go`）：`TestShutdownTabsRunsPagesInParallel`（峰值必须 == 3）、
+  `TestShutdownTabsCollectsEveryPageError`、`TestShutdownTabsHonoursCallerContext`、`TestWorkspaceShutdownWithNoTabsIsNoop`
+- 引擎与视图吃 ctx（`ssh_terminal/engine_stop_test.go`、`view_shutdown_test.go`）：
+  `TestEngineStopGivesUpWithCallersBudget`（`run.done` 永不关闭，断言 Stop 在**宽限用完之前**返回）、
+  `TestEngineStopWithoutRunIsNoop`（负对照护栏：没跑过 run 不许发状态回调）、
+  `TestViewShutdownSkipsCleanupAfterBudget`（两半都断言，防「守卫改成无条件早退」）
+- 开关接线（`settings/close_connections_test.go`）：`TestCloseConnectionsTogglePersistsForShellReader`（格子/偏好/
+  落盘/Shell 读数四处双向一致）、`TestCloseConnectionsReflectsExternalChange`、`TestGeneralSettingsPageRendersCloseConnections`
+- 偏好默认（`config/appsettings_test.go`）：`TestCloseConnectionsOnExitDefaultsOn`，另把往返闸门
+  （`:30, 33`）的字段清单补上这一项
+
+**负对照 10 条，逐条真跑红再改回绿**（这一串是 6.15.5 要求的形式，不是推演）：① `errors.Join` 换回首个错误就
+`return` ⇒ `TestShutdownCollectsEveryModuleError` 红（「只关闭了 [oracle]」）；② 删掉循环里的 `break` ⇒
+`TestShutdownStopsStartingNewWorkAfterBudget` 红；③ 把子预算换成直接传 `ctx` ⇒
+`TestShutdownGivesEachModuleItsOwnBudget` 红（「拿到的 ctx 没有超时」）；④ `shutdownTargets` 的 `enabled` 写死 `true`
+⇒ `TestShutdownSwitchOffSkipsModulesButStopsSampler` 红；⑤ 抽掉 select 之后那次 `ctx.Err()` 复查 ⇒
+`TestShutdownNeverStartsCleanupAfterCallerGaveUp` 红（那条闸门要跑 64 轮才压得住 select 的随机挑拣，单轮是抛硬币）；
+⑥ 页签 fan-out 改回同步 for ⇒ `TestShutdownTabsRunsPagesInParallel` 红（「同时在停的页数=1」）；
+⑦ 删掉 `WithDefaults` 里那三行 ⇒ `TestCloseConnectionsOnExitDefaultsOn` 红（**只有非空那一支抓得住**：
+`Effective...` 对 `nil` 也返回 true，光断言默认值开是恒绿的）；⑧ `layoutCloseConnections` 的 `if changed` 短路成
+永假 ⇒ `TestCloseConnectionsTogglePersistsForShellReader` 红；⑨ 抽掉 `Engine.Stop` 等待里的 `case <-ctx.Done()` ⇒
+`TestEngineStopGivesUpWithCallersBudget` 红（实测等满 2.01 秒）；⑩ 抽掉 `View.Shutdown` 开头那道 ctx 检查 ⇒
+`TestViewShutdownSkipsCleanupAfterBudget` 红。⑨⑩ 之间夹了一次**假阳性教训**：第一次用 `perl -0pi` 做 ⑩ 时替换
+静默没命中，测试当然还是绿的，我差点把「绿」记成「这条断言抓不到」——grep 复核文件之后改用 Edit 重做才见到真红。
+**sed/perl 之后必须 grep 确认落没落地**，这条仓库里已经记过一次，这次是它自己又犯了一遍。
+
+**§8.3 全量**：gofmt 干净、`go test ./internal/... ./cmd/studio` 全绿、vet amd64/386 零告警、`themecheck` 110 项
+PASS / 0 FAIL / 21 图（本批无像素面，计数与 1.15.3 相同）。**实机三项未验**，见 §10.3。
+
+### 6.16 设置项「监控采集间隔」：从 100 毫秒起档（2026-09-25 立项，09-26 落地，**代码已落地，产物未出**）
 
 **缘起**：用户的第二张原型图，「数据库与查询」页第四行「监控采集间隔 (Monitor Interval)」，档位显示 1 秒，
 副标题「SQL Server / Oracle 活动监控的轮询频率（最低 300 毫秒）」；口头口径把下限压到 **100 毫秒**（比原型更低）。
@@ -3966,7 +4045,109 @@ API 的 `http.Transport` 空闲连接（全仓没有 `CloseIdleConnections`）�
 | ⑥ | 文案 | 标题「监控采集间隔」，副标题「SQL 跟踪与 Oracle 会话监控向服务器取数的频率。间隔越短，服务端读放大越高。」；原型那句「最低 300 毫秒」按你的口径改成 100 毫秒 |
 | ⑦ | 与 §6.15 的交付关系 | 两条**无耦合**，可单独做。同批出则共用一个 MINOR 号；分开出则 §6.15 `1.16.0+ui`、本条 `1.17.0+ui` |
 
-### 6.17 设置项「存储与日志」：查看配置 / 日志位置 / API 调试日志（2026-09-25，**方案待拍板，未动代码**）
+#### 6.16.7 落地结果（2026-09-26，**代码已进副本，产物未出**）
+
+6.16.6 那七条按建议档全部成立：① 档位表照 6.16.2 六档，**没加 10 秒**（要加是一行的事，但没人提过这个需求）；
+② 默认档 500 毫秒；③ 亚秒档把 `MAX_DISPATCH_LATENCY` 显式写成 0；④ 生效时机走 A（下一次点「捕获」时生效 + 说明文字），
+不做服务端热重建；⑤ 范围只管两个轮询 ticker，`tnsproxy.go` 那几个协议节流常量一字未动；⑥ 文案照 6.16.6 那一条落地，
+原型那句「最低 300 毫秒」按口头口径改成 100 毫秒；⑦ 号留给本批（§6.15–§6.19）那一次交付构建统一递增，
+所以标题上还没有 MINOR 号——**这一批代码在、产物不在**。
+
+6.16.1 那三个「现状数字」到这里已经全部成为历史：MSSQL 不再是 33 毫秒一询（`RefreshFPS` 常量随本项删除，
+今天仓库里只剩 `engine.go:411` 一句解释性注释提到它），Oracle 的 `EngineConfig.Interval` 槽位接上了，
+`MAX_DISPATCH_LATENCY` 不再无条件憋 3 秒。
+
+**代码落点**（行号是落地当日的实测值）：
+
+| 位置 | 落成的样子 |
+|---|---|
+| `config/appsettings.go:57` | `MonitorIntervalMS *int`，键 `monitor_interval_ms`；用指针的理由与 `QueryRowLimit` 同一条（0 与「没设置过」必须分得开，而 0 毫秒建 ticker 会 panic） |
+| `config/appsettings.go:137-139` | `WithDefaults` 补 `IntPtr(DefaultMonitorIntervalMS)` |
+| `config/appsettings.go:248-253` | `EffectiveMonitorIntervalMS()`：`nil` **或低于 `MinMonitorIntervalMS`** 都回默认档 |
+| `config/appsettings.go:333, 336` | `DefaultMonitorIntervalMS = 500`、`MinMonitorIntervalMS = 100`。**默认档只有这一处真值**，两个引擎的兜底都读它 |
+| `settings/global_settings.go:55` | `nodeMonitorInterval` **紧跟 `nodeRowLimit`** 而不是追加到枚举末尾：`clicks` 数组按 `nodeSSHTerminalHighlight+1` 定长，插在前面数组不用改 |
+| `settings/global_settings.go:136, 184, 229, 630` | 归组 / 标题 / 副标题 / 树叶子四处一起接 |
+| `settings/global_settings.go:326-380` | `monitorIntervalOption` 五件套。档位值**写成字面量**（见下面订正 2），列表外的历史值与越界下标都回落默认档 |
+| `settings/global_settings.go:491, 500-505` | `applyRuntimeSettings` 从偏好回灌下标；`notifyMonitorInterval()` 走 effective 读数下发 |
+| `settings/global_settings.go:968-996` | 「数据库与查询」页第二个分节：表头 + 下拉 + 说明文字「正在捕获的会话按原间隔继续……间隔低于 1 秒时，SQL 跟踪的服务端派发延迟一起降到「尽快派发」」；`layoutMonitorInterval` 与**偏好比对**（不是与上一帧下标比对），改动即落盘 |
+| `settings/view.go:203, 222, 342-343, 407-412` | `monitorIntervalSelect` + 回调字段 + `SetMonitorIntervalChanged`（注册时立即下发一次当前档位） |
+| `ui/layout/shell.go:178, 243-246` | `settingsView.SetMonitorIntervalChanged(s.applyMonitorInterval)`，方法体两行同时下发给 SQL 跟踪与 Oracle 跟踪（订正 4 说明为什么要抽成方法而不是就地写闭包） |
+| `mssql_profiler/engine.go:190-196` | `dispatchLatencyFor(interval)`：**派生**而非配默认值——亚秒 ⇒ 0（尽快），整秒以上取 `Truncate(time.Second)` |
+| `mssql_profiler/engine.go:171-175` | `withDefaults` 不再给 `DispatchLatency` 兜默认：那一档原来的两个分支（`<1s ⇒ 1s` 的夹取、以及 3 秒默认）正是 6.16.1 末段说的「让低档位变成假值」的东西，现在由 `dispatchLatencyFor` 一处决定 |
+| `mssql_profiler/engine.go:210, 233` | `EngineConfig.Interval time.Duration`；`NewEngine` 的 `Interval <= 0` 兜底读 `config.DefaultMonitorIntervalMS`；`RefreshFPS = 30` 删除 |
+| `mssql_profiler/engine.go:344-349, 414` | `startSessionConfig()` 把「会话设置 + 派生的派发延迟」配成一对（自己取锁，见订正 1）；`pollRingBuffer` 的 ticker 改读 `e.cfg.Interval` |
+| `mssql_profiler/view.go:132, 198, 347-351, 1050-1058` | 模块内读数 `monitorIntervalMS`（`NewView` 起于偏好）、`SetMonitorInterval` / `MonitorIntervalMS`、建引擎抽成 `newEngine(p)` |
+| `oracle_profiler/engine.go:91-95, 613-618` | 兜底改成读 config（原来写死 500）；`StartPolling` 里 `interval := e.cfg.Interval` 取一次，取证日志与 ticker 同读它（订正 3） |
+| `oracle_profiler/view.go:93, 187, 276-279, 675-683` | 同 MSSQL 那三件；6.16.1 里「`:667` 建引擎没传 `Interval`」那一格现在是 `newEngine(p, service)` 里的一行 |
+
+**与 6.16.4/6.16.5 的四处订正**（施工时发现的，文档以这一节为准）：
+
+1. `startSessionConfig` 落地时**自己取锁**（6.16.4 只说「抽成方法」）。原因是 `e.session` 会在
+   `StartXEventSession` 的成功路径上被改写，读它必须持锁；而 `e.cfg` 在 `NewEngine` 之后不再改，
+   所以 ticker 那一侧直接读字段不算竞态。调用点也因此不能夹在 `e.mu` 里面。
+2. 档位表里的 500 写成**字面量**，不是 `config.DefaultMonitorIntervalMS`。这不是风格选择：表里引常量的话，
+   「默认档必须在档位表里」那条闸门结构上永远绿（常量改成多少，表里就跟着是多少），而下拉里那一行的标签
+   是手写的「500 毫秒」——负对照 ⑨ 第一次跑**没红**就是这个原因。改完照 `queryRowLimitOptions` 的写法，
+   另外补一条「标签上的数字必须等于这一档的值」的闸门（负对照 ⑨-b 管它）。
+3. Oracle 的 `poller.start interval_ms=%d` 那行取证日志与下面的 ticker 现在**同读一个 `interval` 局部变量**。
+   之前两处各写一遍 `e.cfg.Interval`，闸门验的是日志那一份，改了 ticker 参数它照样绿；
+   收成一个变量之后，日志写的数字就是轮询用的数字，6.16.5 那条「实机判据」在离线也能先验一半。
+4. Shell 那条下发抽成 `s.applyMonitorInterval` 具名方法，注册点挪到 `s` 建好之后。抽出来是为了让闸门能
+   **构造性地**证明「两页都收到」：负对照 ⑫ 第一次跑也没红——两个视图的 `NewView` 自己会读偏好，
+   只看 `NewShell` 之后的状态分不清「回调到了」和「构造读到了」，少接一页会被另一页掩盖。
+   现在那条闸门跑两段：注册时立即下发的一次 + 之后经回调改档的一次。
+
+**闸门 16 条**（新增，全部进程内、不连真库。`CGO_ENABLED=0` ⇒ `-race` 跑不了）：
+
+- 偏好（`internal/config/monitor_interval_test.go`）：`TestMonitorIntervalDefaultsAndFloor`
+  （默认档、`WithDefaults` 补齐成显式值、0/负数/低于下限都回默认、2000 往返落盘）
+- 档位与接线（`settings/monitor_interval_test.go`）：`TestMonitorIntervalOptionMapping`（往返、列表外回落、
+  越界上下标回落、**默认档必须在表里**、最低档与 `MinMonitorIntervalMS` 同值）、
+  `TestMonitorIntervalLabelsMatchValues`、`TestMonitorIntervalSelectPersistsAndNotifies`、
+  `TestMonitorIntervalSelectReflectsExternalChange`、`TestDatabaseSettingsPageRendersMonitorInterval`
+  （整页布局必须走这一行的落盘路径，防「行存在但没接线」）
+- 配对（`mssql_profiler/monitor_interval_test.go`）：`TestMonitorIntervalDispatchLatencyTiers`
+  （100/200/500ms ⇒ 0，1s/1500ms/2s/5s ⇒ 整秒）、`TestStartSessionConfigPairsDispatchLatency`
+  （DDL 里必须出现 `MAX_DISPATCH_LATENCY = N SECONDS`；**含 2 秒与 5 秒两行**，因为 0 既是亚秒档的正确值
+  也是 Go 零值，只断言亚秒档那条会恒绿）、`TestNewEngineMonitorIntervalFallback`、
+  `TestViewEngineUsesMonitorInterval`、`TestViewMonitorIntervalFollowsPreference`
+- Oracle（`oracle_profiler/monitor_interval_test.go`）：`TestViewEngineCarriesMonitorInterval`、
+  `TestViewMonitorIntervalFollowsPreference`、`TestNewEngineIntervalDefaultIsConfigured`、
+  `TestPollerTicksAtConfiguredInterval`（`StartPolling` 只跑到建 ticker，间隔取 5 秒 ⇒ 不等跳表、不碰库）
+- 扇出（`ui/layout/monitor_interval_test.go`）：`TestShellFansMonitorIntervalToBothProfilers`。
+  这条开头必须先碰一次 `diagnostics.RuntimeLogPath()`：那是个 `sync.Once` 单例，句柄开在哪个目录就不搬家，
+  而 `NewShell` 会起 2 秒采样协程——晚一步 `t.TempDir` 的清理就撞在开着的句柄上，**红在清理不是红在断言**
+
+**负对照 15 次，逐条真跑红再改回绿**（⑨⑫ 两次是「第一次没红」，见订正 2/4）：① Oracle 视图 `newEngine` 删 `Interval:` ⇒
+「视图建出的引擎间隔=500ms，期望 2 秒」；② MSSQL 视图同删 ⇒ 两条视图闸门各红一次；
+③ 删 `cfg.DispatchLatency = dispatchLatencyFor(e.cfg.Interval)` ⇒ 「间隔 1s ⇒ 会话派发延迟 0s，期望 1 秒」；
+④ `dispatchLatencyFor` 换回「< 1 秒 ⇒ 1 秒」夹取 ⇒ 「间隔 100ms ⇒ 派发延迟 1s，期望 0s」；
+⑤ Oracle 引擎兜底改回字面量 `500 * time.Millisecond` 并把常量调到 400 ⇒ 「缺省间隔=500ms，期望 config 默认档 400ms」；
+⑥ 删 `EffectiveMonitorIntervalMS` 里的下限判据 ⇒ 「0 毫秒低于最低档，应回默认档，实得 0」；
+⑦ 删 `WithDefaults` 那三行 ⇒ 「WithDefaults 没把 monitor_interval_ms 补齐成显式值」；
+⑧ `notifyMonitorInterval` 改成空函数 ⇒ 「下发给监控模块的值=500，期望 2000」；
+⑨ 只把常量改成 400：**第一次绿**（表里引常量），改字面量后红在「未知档位=100，期望回落默认 400」；
+⑨-b 把 200 那一档的标签写成「100 毫秒」⇒「档位 200 毫秒的标签="100 毫秒"，期望 "200 毫秒"」；
+⑩ Oracle 视图 `NewView` 删偏好读 ⇒ 「NewView 读数=0，期望按偏好起于 5000」；⑪ MSSQL 视图同删 ⇒ 同一条红；
+⑫ `applyMonitorInterval` 少接一条腿：**第一次绿**（NewView 掩盖），二段驱动后删 Oracle 腿红在
+「改档之后：Oracle 跟踪读数=2000，期望 1000」，删 MSSQL 腿红在「SQL 跟踪读数=2000，期望 1000」；
+⑬ `layoutDatabaseSettings` 少排一次 `layoutMonitorInterval` ⇒ 「整页布局没走这一行的落盘路径，偏好里还是 500」；
+⑭ `applyRuntimeSettings` 的回灌写死一档 ⇒ 「下拉档位=2，期望 3」；
+⑮ `StartPolling` 的 `interval` 写死 `time.Second` ⇒ 「轮询线程没写下 "poller.start interval_ms=5000"，
+本次追加="… poller.start interval_ms=1000 …"」。⑨ 与 ⑫ 是同一类错（**闸门拿的就是被测那份状态**），
+记进 §6.8 那条「恒绿负对照」的清单。
+
+**离线没验到的三段（别当成已验）**：① MSSQL `pollRingBuffer` 那一行 ticker 没有对应取证日志，
+闸门只到「`EngineConfig.Interval` 建对了」，「间隔真的变成心跳」这一句要 §10.3；
+② `StartXEventSession` 里 `cfg := e.startSessionConfig()` 这个**调用点**由读码与编译保证，
+闸门测的是方法本体；③ 「正在捕获时改档不影响当前会话」是**没接线**才成立的性质（档位只在 `startCapture` 建引擎时读一次），
+只有实机能证明它符合 6.16.3 的 A 档口径。
+
+**§8.3 全量**：gofmt 干净、`go test ./internal/... ./cmd/studio` 14 个包全绿、vet amd64/386 零告警、
+`themecheck` **110 项 PASS / 0 FAIL / 21 图**（与 1.15.3 相同：下拉与说明文字都是既有组件，本批无新像素面）。
+**实机四项未验**，见 §10.3。
+
+### 6.17 设置项「存储与日志」：查看配置 / 日志位置 / API 调试日志（2026-09-25 立项，09-26 落地，**代码已落地，产物未出**）
 
 **缘起**：用户第三张原型图，「存储与日志 (Storage)」页五行，点名做其中三行——
 查看配置、修改日志存放位置、API 调试日志开关。
@@ -4088,7 +4269,96 @@ iota 追加（`:41-61`）、`settingsNodeState.clicks` 定长（`:71`）、`setS
 | ⑦ | 「选目录」接线 | 先把 SSH 那一套抽成可复用的「选目录行」，再给日志目录用。**不抄第二份 channel 接线** |
 | ⑧ | 版本号 | 三行同批 → 一个 MINOR。与 §6.15／§6.16 互不依赖，可任意组合交付；三批分开则依次 `1.16.0` / `1.17.0` / `1.18.0+ui` |
 
-### 6.18 结果网格表头右键菜单：「复制列名」（2026-09-25，**方案待拍板，未动代码**）
+**八条全部按建议档拍定**（用户「全部开发，你是决策者，按医疗现场需求来，不用问我」的授权下自取建议列），
+落地与偏差记在 6.17.8。
+
+#### 6.17.8 落地结果（2026-09-26，**代码已进副本，产物未出**）
+
+6.17.7 那八条按建议档全部成立：① 「查看配置」= (a) 打开配置目录，界面上不出现程序内查看器，**这一行不读也不解密**
+`app_config.enc` / `app_config.key`（它们照旧只在 `config` 装载凭据时被读，设置页从不展示明文）；② 跟随范围＝八份 `.log` + `heap-*.pprof`
+（画像是 `runtime_log.go:62` 拿 `filepath.Dir(RuntimeLogPath())` 拼的，天然跟着 runtime 日志搬家），
+`oracle-raw/` 转储与 `font-cache/` 一字未动；③ 日志目录＝重启后全量生效，API 开关＝即时生效；
+④ 轮转只做在 API 那一份；⑤ 请求体与响应体都落、各截 16KB、副标题明写「正文会明文落盘、可能含患者数据」；
+⑥ 那句「DPAPI 已启用」没进界面，「加密状态展示」那一行本批不做（设置树里也就没有第五行）；
+⑦ 抽了公共「选目录行」，SSH 下载目录那一行改为走同一套；⑧ 三行同批，号仍留给 §6.15–§6.19 那一次交付构建，
+所以标题上还没有 MINOR 号——**这一批代码在、产物不在**。
+
+**代码落点**（行号是落地当日的实测值）：
+
+| 位置 | 落成的样子 |
+|---|---|
+| `diagnostics/log_dir.go:14, 38, 45, 56, 62, 73` | 新增的一处真值：`appDirName`（与 `config.AppDirName` 是两份声明，靠 `config/log_dir_test.go:16` 比对**取值**钉住）、`SetLogDir` / `LogDir` / `logPath` / `LogPathCandidates` / `OpenLogAppend`（目录 0700、文件 0600，返回**真正落盘的那条**路径而不是请求的那条） |
+| 六份 `sync.Once` logger：`editor_log.go:47`、`mssql_log.go:33`、`oracle_log.go:31`、`runtime_log.go:38`、`schema_log.go:37`、`ssh_log.go:33` | 各自内联的 `UserConfigDir` + 目录名拼装全部删掉，改 `logPath("…")`。这就是 6.17.3 说的「八处收成一处」——之前改设置只改得到 1/8 |
+| `picker_log.go:15, 30`、`startup_log.go:35`、`api_log.go:82` | 走 `OpenLogAppend`（首选目录 → 系统临时目录兜底）。选这三份的理由是它们**每会话或每条记录开一次句柄**，兜底走得到；六份长句柄那份仍只取首选路径（见本节末「不对称」） |
+| `cmd/studio/main.go:65-69` | 顺序写死：`LoadAppSettings` → `SetLogDir(EffectiveLogDir())` → `SetAPIDebugLog`，全部早于第一份 logger 的 `sync.Once`。目录选择器子进程读同一份偏好，父子两边解析到同一个 `picker.log` |
+| `config/appsettings.go:63, 67, 267, 278` | `log_dir,omitempty`（空串＝默认目录，**普通 string 就够**）、`api_debug_log` 用普通 `bool`（默认关，`false` 不需要与「没设置过」分开——与 §6.15/§6.16 那两条**相反**，那两条默认 On 才必须用指针）、`EffectiveLogDir` 只去空白不碰文件系统、`NormalizeLogDir` 用探针文件判可写（`O_TRUNC` 不用 `O_EXCL`：崩在半路留下的探针不该让一个目录永远选不上） |
+| `diagnostics/api_log.go:17, 27, 33, 60, 104` | `apiDebugMaxBodyBytes = 16 << 10`（**不是** `client.go:14` 那个 8 MiB 的响应读取上限，复用等于每请求写 8 MiB）、进程内 `atomic.Bool`、月份取**记录自己的时间戳**（跨月那一刻写入的记录仍进它所属的月份文件）、`APIDebugLog` 第一步就判开关、`truncateAPIBody` 按 `utf8.RuneStart` 退回码位边界 |
+| `api_client/debug_log.go:15` ＋ `api_client/view.go:1162` | `logAPIDebug(data)` 在**调用点**判开关（所以关掉不留空文件，也不漏句柄），请求头/响应头各过 `redactHeader` 再 `HeaderText`，正文原样。脱敏只能做在 `api_client` 侧——`diagnostics` 已被 `config` import，反向引用成环 |
+| `settings/folder_picker.go:33, 48, 56, 67, 115` | 公共「选目录行」：`newFolderPicker(row, title, apply)`，`registerFolderPicker` 注入 `conflict = v.folderPickerBusy`，两行**共用一把原生模态锁**；`begin` 挡两次（`already_open` / `another_picker_open`），`drain` 分 apply/error/cancel 三态且只有 error 写状态栏。SSH 原有的取证字符串一字未动，只多一个 `row=` |
+| `settings/storage_settings.go:20, 51, 84, 123, 147, 168, 179, 189, 206` | 三行页面 + `commitLogDir` 单一校验落盘路径 + `revealDirArgs`/`openInExplorer` |
+| `settings/global_settings.go:68-71, 117, 134, 151, 186-192, 241-245, 680-689, 731-734, 870-871` | 设置树那八处：枚举追加、`clicks` 定长随 `nodeAPIDebugLog+1`、归组、组标题、三行标题/副标题、树分组与三片叶子、组点击、详情分派 |
+| `settings/view.go:218-223, 317-328, 621-627` | 五个新控件 + 第二颗 picker 注册（回填**只写编辑框**）+ `processButtons` 两条腿：浏览那颗带 `!v.folderPickerBusy()`，「打开配置目录」那颗不带——它不开模态 |
+
+**顺手清掉的两处**：`settingsNodeState.groupOpen(id)` 是个**没有任何调用点**的死方法（每棵树分组渲染时直接读
+`xxxOpen` 字段），本批删掉；`layoutEditorToggle` 的 `onChange` 补了 `!= nil` 判据（`:1537`）——理由写在函数上：
+那一类行自己与偏好比对后落盘，勾一格不该有两条写入路径。这不是防御性编程，是**跑红之后**才加的：
+`TestAPIDebugToggleTakesEffectWithoutRestart` 第一版按 `nil` onChange 写，直接 panic，暴露出「onChange 只在
+本帧内变化才触发 ⇒ 外部改了值就永远不落盘」。
+
+**闸门 24 条**（全部进程内、不连库、不真开资源管理器；`CGO_ENABLED=0` ⇒ `-race` 跑不了）：
+
+- 偏好（`config/log_dir_test.go`）：`TestDefaultLogDirMatchesAppDataDir`（两份 `appDirName` 声明的**取值**必须相同，
+  否则日志目录与凭据目录分家）、`TestEffectiveLogDirOnlyTrims`、`TestNormalizeLogDir`（表驱动：空白/相对/绝对/
+  父路径是文件）、`TestLogDirAndAPIDebugLogRoundTrip`
+- 一处真值（`diagnostics/log_dir_test.go`）：`TestSetLogDirMovesEveryDiagnosticLog`（8 个 `XxxLogPath()` 全落在 `d` 下——
+  6.17.6 第 2 条那条「改了只改到 1/8」的守门）、`TestLogDirDefaultsToUserConfigDir`、
+  `TestOpenLogAppendFallsBackWhenDirUnusable`（兜底**真的走到**且返回值是走到的那条；断言按「本次追加的字节」切片，
+  日志是跨会话追加的）、`TestSetLogDirTrimsToDefault`
+- API 日志（`diagnostics/api_log_test.go`）：`TestAPIDebugLogDisabledWritesNothing`（**路径不存在**而非「文件为空」）、
+  `TestAPIDebugLogRotatesByMonth`（1 月与 9 月两条各进自己的文件）、`TestAPIDebugLogTruncatesBody`
+  （超限截断 + 退到码位边界 + 三小节齐）
+- 凭据不落盘（`api_client/debug_log_test.go`）：`TestAPIDebugLogKeepsBearerTokenOffDisk`——**闸门里先在 httptest
+  服务端断言 `Authorization == "Bearer "+secret`**，证明凭据确实上了线，再把日志文件读回来断言不含明文、`********` 在位、
+  `Set-Cookie` 会话值同样被脱敏、响应体在位（明文落盘是拍板过的取舍）、关掉后字节数不再增长；
+  `TestRedactValueCoversEveryCredentialKey`（七种键名 + 空值占位）
+- 选目录行（`settings/folder_picker_test.go`）：`TestFolderPickersShareOneNativeModal`（A 挂着时 B 起不了第二个选择器，
+  被挡下的 B **不残留 open**，A 收完 B 能起）、`TestFolderPickerDrainAppliesReportsAndCancel`（三态各自的对错，
+  回填不写状态栏）、`TestFolderPickerBeginDoesNotBlockCaller`（`begin` 返回耗时要短——原生模态拖死当前帧就是 §6.4 那类卡死）
+- 三行（`settings/storage_settings_test.go`）：`TestLogDirRowPersistsNormalizedAndWaitsForRestart`（归一化 + 落盘 +
+  状态栏含「重启」+ **`diagnostics.LogDir()` 不变**）、`TestLogDirRowRejectsUnusableDirectory`（偏好不动、编辑框退回原值、
+  状态栏报原因）、`TestLogDirBrowseFeedsTheSameRow`（先断 `len(v.folderPickers)==2`，再断回填只写编辑框、
+  **没过这一行的布局就不许改偏好**）、`TestLogDirBrowseButtonDisablesWhileModalIsOpen`、
+  `TestAPIDebugToggleTakesEffectWithoutRestart`、`TestAPIDebugSwitchReflowsFromPreferences`、
+  `TestStorageSettingsPageRendersThreeRows`（整页冒烟：三行的分组/标题/副标题都非空，防「函数存在但没人排」）、
+  `TestRevealDirArgsKeepsThePathInOneArgument`（带空格 + `&` + 引号的路径**仍是一个 argv 元素**）
+
+**负对照 8 条，逐条真跑红再改回绿**（四份被改文件改完 `cmp` 回原样）：① 删 `APIDebugLog` 的关闭早退 ⇒
+`TestAPIDebugLogDisabledWritesNothing`「开关关着但 … 的 stat 返回 …，期望不存在」；② 摘掉 `logAPIDebug` 里的
+`redactHeader` ⇒ `TestAPIDebugLogKeepsBearerTokenOffDisk`「请求头里的 Authorization 没被换成 `********`」；
+③ `16<<10` 换成 `8<<20` ⇒ `TestAPIDebugLogTruncatesBody`「截断说明不对，正文长度=…」；④ 拆掉 `begin` 的
+`another_picker_open` 判据 ⇒ `TestFolderPickersShareOneNativeModal`「A 的模态还挂着，B 行却起了第二个原生选择器」；
+⑤ `commitLogDir` 的退回值从偏好里的旧值换成刚输入的新值 ⇒ `TestLogDirRowRejectsUnusableDirectory`
+「编辑框停在写不进去的 …，没退回偏好里的值」；⑥ 在 `commitLogDir` 里顺手补一句 `SetLogDir(normalized)` ⇒
+`TestLogDirRowPersistsNormalizedAndWaitsForRestart`「运行中的日志目录被改成了 …：八份日志会分居两处」
+（这一条最容易被当成"更贴心"写进去，而拍板口径正是③）；⑦ 浏览按钮的禁用写死 `false` ⇒
+`TestLogDirBrowseButtonDisablesWhileModalIsOpen`；⑧ 删掉 `layoutAPIDebugLog` 里的 `applyRuntimeSettings()` ⇒
+`TestAPIDebugToggleTakesEffectWithoutRestart`「勾上后运行中的开关没跟上，还要重启才算生效」。
+
+**两处不对称与四段离线没验到的（别当成已验）**：
+① 首选目录不可写时，走候选的那三份跳到系统临时目录，**六份长句柄 logger 是落到 `io.Discard` 静默丢弃**。
+设置行有 `NormalizeLogDir` 的探针挡着，所以正常路径不会走到这一步；能走到的只剩「手工改 `app_settings.json`
+指向一个当时不可写的目录」与「目录在运行期间被删/盘被拔」。要做齐就得让六份也走 `OpenLogAppend`，代价是每份
+一个 `sync.Once` 的重置口子——**本批未做，记在这里，别把 §6.17.6 实机那条「回落兜底」读成八份都兜底**；
+② SSH「本地着色」那一行至今用的还是 `onChange` 写法，**没有落盘闸门**（`ssh_settings_test.go:154` 只断回灌），
+是这次改 `layoutEditorToggle` 时顺手读出来的既有缺口，未动。
+实机未验的四项见 §10.3：资源管理器真的把窗口开到那一层、改目录后重启八份真的搬家且旧目录不再增长、
+只读/ACL/OneDrive 占位盘的可写判定、开着 API 日志发真请求后的脱敏与截断。
+
+**§8.3 全量**：gofmt 干净、`go test ./internal/... ./cmd/studio` **15 个包**全绿（本批给 `internal/diagnostics`
+补了测试，它原先是零测试文件，所以从 14 变 15）、vet amd64/386 零告警、`themecheck` **110 项 PASS / 0 FAIL / 21 图**
+（与 1.15.3 相同：文本框、图标按钮、开关、只读标签全是既有组件，本批无新像素面）。
+
+### 6.18 结果网格表头右键菜单：「复制列名」（2026-09-25 立项，09-26 按建议档拍定，**2026-09-27 代码已落地、未发版**，落地记录见 6.18.7）
 
 **缘起**：用户口头需求「sql 查询结果，增加右键复制列名功能」，无原型图。
 
@@ -4144,13 +4414,17 @@ iota 追加（`:41-61`）、`settingsNodeState.clicks` 定长（`:71`）、`setS
 - **顺序仍要"先收后开"**：`Layout` 开头那道 `processFilterDismiss`（`:220-222`）旁边加菜单的同类判定，
   且**同帧**执行。这条不是洁癖——`TestFilterHeaderRightClickOpensPanel` 的注释（`:95-98`）记的就是
   反了会被自己那一帧的按下关掉。
-- **焦点**：菜单行是 `widget.Clickable`，不领键盘焦点，所以不碰 IME 那条线；
-  但要留意 `clearSelectionIfUnfocused`（`datagrid.go:347-359`）——它每帧检查网格是否持焦，
-  右键表头**不该**改这个行为，加一条断言守住"开完菜单后选中格还在"。
+- **焦点**：~~菜单行是 `widget.Clickable`，不领键盘焦点~~ **这条写错了，落地时取证证伪**：
+  vendored `widget/button.go:157-160` 让每一颗 `Clickable` 在鼠标**按下**那一步就发出
+  `key.FocusCmd` 抢焦（只在 `Source == pointer.Mouse` 时），与 #29 修的是同一笔。
+  后果正是下面这条：`clearSelectionIfUnfocused`（`datagrid.go:347-359`）每帧检查网格是否持焦，
+  焦点一走格级选中就被抹掉。改法与断言见 6.18.7。
 - **反馈**：新回调 `OnColumnCopy func(name string)`（**不复用 `OnCellCopy`**：
   它的文档与宿主文案都是"已复制字段结果"，混用会让状态栏说不清复制了什么）。
   SQL 结果宿主接 `v.setStatus("已复制列名 " + name)`，与 `:4003` 同一口径。
 - **Esc**：菜单不抢焦点 ⇒ 没有 Esc 也可用（点别处即收起）。建议不加，加了要新写焦点归还逻辑。
+  *（前半句按上面的订正已经站不住——菜单行确实抢焦；后半句仍然成立，本批没给菜单加 Esc，
+  点别处收起够用。这条不是被证伪的判据，是理由换了。）*
 
 #### 6.18.4 改动面
 
@@ -4197,7 +4471,75 @@ iota 追加（`:41-61`）、`settingsNodeState.clicks` 定长（`:71`）、`setS
 | ⑤ | 另外四张表要不要一起写状态栏文案 | 组件默认不报，宿主各接一行；先只接 SQL 结果，其余等实机觉得缺再说 |
 | ⑥ | 交付顺序与版本号 | 本条不依赖 §6.15／§6.16／§6.17，改动面也互不重叠（那三条动 `config`/`settings`/`diagnostics`，本条动 `components`/`sql_query`），**可以插队先做**。四条同批则一个 MINOR `1.16.0+ui`；分开按交付先后依次取号 |
 
-### 6.19 SQL 查询「快捷输入」：可配置语句模板 + 缩写展开（2026-09-25，**方案待拍板，未动代码**）
+**09-26 拍板结果**：六条**全部取建议列**（① 走 A1 扩共享 `ActionMenu`；② 接受"筛选从 0 击变 1 击"；③「#」列保持无反应、既有断言不动；④ 复制原样 `Title`；⑤ 先只接 SQL 结果一张表；⑥ 插队但**不与 `1.16.0+ui` 同批**——那一版必须先只带 §6.15–§6.17，本条落到下一号）。
+
+#### 6.18.7 落地记录（2026-09-27，代码已完成、**未发版**）
+
+**落到的位置**（路径按当前树，行号是此刻的）：
+
+| 文件 | 落成了什么 |
+|---|---|
+| `components/action_menu.go` | `Layout:71-73` 变成 `layoutAt(gtx, th, nil)` 的一行包装；新增**非导出**的 `layoutAt:82`（`anchor *image.Point`，nil 即原行为）与非导出的 `show:60`。锚点分支只在 `:124-128`，仍只往左夹。两位跟踪页宿主一行未改 |
+| `components/datagrid_header_menu.go`（**新文件**） | `headerMenuItems:28`（纯函数，不可筛选列返回 nil）、`openHeaderMenu:40`、`processHeaderMenuDismiss:67`、`layoutHeaderMenuOverlay:78`、`onHeaderMenuSelect:114` |
+| `components/datagrid.go` | `Filterable` 文档改成"右键弹动作菜单"（`:44-47`）；`OnColumnCopy:82-85`；`headerMenu/headerMenuCol/headerMenuHadGridFocus:134-145`；`NewDataGrid` 里 `headerMenuCol: -1`（`:224`）；`Layout` 排两道 dismiss（`:239` 面板、`:243` 菜单）与两块浮层（`:363` 面板、`:366` 菜单）；表头调 `processHeaderRightClick`（`:629`） |
+| `components/datagrid_filter.go` | `processHeaderFilter` 改名 `processHeaderRightClick:257`，命中的目标从 `openFilterPanel` 换成 `openHeaderMenu(gtx, col)`（`:277`）；`openFilterPanel:283` 保留为"菜单第二行的动作"并先 `headerMenu.Close()`（`:290`）；`ClearFilters:132` 两块一起收（`:135-136`） |
+| `modules/sql_query/view.go` | `:1106` 接 `OnColumnCopy` → `setStatus("已复制列名 " + name)`。建格点只有这一处（`:1101`），`page.Grid = view.Grid`（`:1156`），所以一份接线覆盖 SQL 结果全部页签 |
+| `cmd/themecheck/main.go` | 见下面的"像素链路" |
+
+**与文档原案的三处偏差**（都是落地时的判断，不改口径）：
+
+1. `layoutAt` 与 `show` 都**不导出**。原案说"加一个可选锚点入参"，若直接给 `Layout` 加参数就改了两位在别的包里的宿主的调用点，而它们要求逐字节不变；`show` 同理——右键宿主没有那颗可点按钮，`Toggle` 的语义（"翻"）在这里是错的（同列再右键该换列而不是收起）。
+2. 菜单位置每帧重算（`columnLeftPx` 已扣横滚），不缓存像素。原案 6.18.4 写的"越界夹进取宿主给的可视宽"落成 `:91-97`：左沿取该列左沿、右端夹进 `g.viewportW`。
+3. `NewDataGrid` 里**不**绑 `OnSelect`。回调签名 `func(index int)` 里没有 `gtx`，而剪贴板只能经 `gtx.Execute` 发出；改成 `layoutHeaderMenuOverlay` 每帧重绑一次闭包（`:90`），排在 `layoutAt` 内部第一次消费点击之前，不存在"带着上一帧闭包被点中"的窗口。
+
+**焦点那一笔（对 6.18.3 的订正）**：菜单存续期间每帧发 `key.FocusCmd{gridTag}`（`datagrid_header_menu.go:105-107`），
+前提由 `openHeaderMenu` latch 住（`:54` 记 `gtx.Focused(&g.gridTag)`）。承重的是**每帧那一道**而不是消费回调里那一道：
+`widget.Clickable` 的抢焦命令与浮层末尾的归位命令落在**同一帧**，后发的赢，所以只在 `onHeaderMenuSelect` 里补一次不够——
+按下那一帧（菜单已开、行还没点）焦点就已经被抢走了。原来那句"菜单行不领键盘焦点"是错的，已就地订正。
+
+**闸门 10 条**（`datagrid_header_menu_test.go`，全部走进程内 `input.Router` 合成事件、一次点击跨帧注入；
+本包 top-level 112→**122**、全仓 754→**764**）：
+行形状（表驱动 4 档）、右键到菜单而不是面板（含"空转 4 帧不自己收起"与两条负对照：不翻排序、不改列宽）、
+点第一行回报 `Title` 原样、三列各右键一次各自报各自的名字、点第二行进面板且回填该列条件、
+两块浮层互斥、点菜单外只收起浮层而条件不动、「#」列既不给行也不延迟出现、
+浮层前后逐列像素宽与可见行数全等、格级选中全程不消失。
+另有三条既有断言按 6.18.5 第 3 条**改名并加一跳**而不是放宽：`TestFilterHeaderRightClickOpensPanelViaMenu`、
+`TestFilterHeaderMenuSwitchesPanelColumn`、`TestFilterClickOutsideDismissesKeepingConditionViaMenu`。
+
+**负对照五处（2026-09-27 逐条实跑，两条红、三条绿，绿的那三条下面写明为什么不承重）**：
+
+| # | 撤掉什么 | 结果 |
+|---|---|---|
+| A | `layoutAt` 里那次 `DismissArea` 登记（`action_menu.go:113`） | **红** `TestHeaderMenuClickOutsideDismissesKeepingCondition:205 「点菜单外没收起菜单」` |
+| B1 | `openHeaderMenu` 里的 `g.CloseFilter()` | 绿——同一次右键的按下同时命中面板的整窗收起区，`processFilterDismiss`（`datagrid.go:239`）排在表头判定之前，面板在那之前就关了 |
+| B2 | `openFilterPanel` 里的 `g.headerMenu.Close()` | 绿——`ActionMenu` 的契约本就是"回调时已收起"（`layoutAt:93-97` 先 `m.Close()` 再 `OnSelect`） |
+| C1 | 菜单存续期间那道每帧 `FocusCmd{gridTag}` | **红** `TestHeaderMenuKeepsSelectedCell:299 「点「复制列名」把格级选中抹掉了」` |
+| C2 | `onHeaderMenuSelect` 末尾的归位块 | 绿——同一帧里 C1 那道命令排在它后面，后发的赢 |
+
+B1/B2/C2 三行**都保留了**，并把"今天不承重"写在各自注释里（与 `action_menu.go:87-91` 那条既有先例同一口径）：
+它们把"同帧只有一块浮层""任何抢焦 clickable 都要归位"两条不变式落在代码上，撤走达成它的那条既有机制时这里不会变成第二个坑。
+诚实的代价也说清：**互斥那两条闸门是"结果"断言，归因不到某一行**，这点别再对外说成"负对照已证明其必要"。
+
+**像素链路（一处必改，不是新增）**：`cmd/themecheck/main.go:621-636` 的筛选夹具今天要多跳一次——
+右键只到菜单，得把指针移到 `(filterMenuX, filterMenuRowY)`（`:571-572`，由 `ActionMenuWidth`/`HeaderRowHeight`/
+`Pad4`/`DropdownRowHeight` 推出，无硬编码）再走完一次按下-抬起，面板才出现。
+**改之前那四条先红了**：`filter-band`、`filter-w`、`filter-panel`、`filter-row1-gone`（这正好证明这四条像素闸门
+是真的在驱动交互链路，不是读了个测试后门）。改完后 `go run ./cmd/themecheck` **116 项 PASS / 0 FAIL / 22 图**
+（图张数是本次运行新写入 temp 的 png 实数，`find -mmin -3` 得 22）——与 §6.20 那批持平，**净增 0 项 / 0 图**，
+因为菜单用的全是 `ActionMenu` 既有 token 与既有卡片底色。
+
+**全量**：`go test ./internal/... ./cmd/studio -count=1` **15 个包全 `ok`、0 FAIL**（实跑，不是沿用）；
+`gofmt -l internal cmd` 无输出；`go vet` windows/amd64 与 windows/386 各零告警。
+
+**实机（§10.3，只有用户能验）**：见该节新增那一行。剪贴板真值尤其只能实机——headless 下
+`clipboard.WriteCmd` 不落系统剪贴板，闸门只能证明"交给它的那串字是列名"。
+
+**顺带发现、本批没动的开口**：那两位跟踪页宿主（MSSQL / Oracle 的「导出 →」）走的是同一份 `ActionMenu`，
+行同样会抢键盘焦点（`widget/button.go:157-160`）——它们没有"格级选中"这种具体后果，但"点完菜单行之后
+焦点悬空、快捷键全无接收者"这条与 #29 同形。修法是往 `layoutAt` 里加与 `Button` 同样的
+`releaseClickFocus`，那会**改动两位宿主的焦点行为**，而本批只点名 SQL 结果，故记下不动（归 #137 review 台账）。
+
+### 6.19 SQL 查询「快捷输入」：可配置语句模板 + 缩写展开（2026-09-25 立项，09-26 按建议档拍定，**09-27 已落地，落地记录见 §6.19.7**）
 
 **缘起**：用户截图（SQL 查询页，红框圈住工具条上的 执行 / 停止 / 美化 三颗图标按钮）＋
 「美化 sql 按钮旁边，增加快捷输入配置的按钮，可以配置常用的查询语句，可以通过输入指定文本，然后加上快捷键生成语句」。
@@ -4241,7 +4583,7 @@ SSH 终端那颗同名按钮 `快捷脚本`（`ssh_terminal/view.go:328`、`:388
 | **`sql_snippets.enc`（AES-256-GCM）** | `config.LoadEncryptedJSON` / `SaveEncryptedJSON` **已经是通用函数**，API 收藏整份就是走它（`api_client/favorites.go:82`、`:90`） | **建议这一档**。接线成本与明文几乎一样（同一对函数、同一个文件名常量），换来与凭据同一档的保护 |
 
 建议照抄 `favorites.go` 的三条既有纪律，不要自己发明：
-① 条数上限（那里是 `maxFavorites = 200`，模板建议 **100**，超出淘汰最旧）；
+① 条数上限（那里是 `maxFavorites = 200`，模板建议 **100**；**「超出淘汰最旧」这句落地时改成「超出拒绝新增」，理由见 §6.19.7 口径订正第 1 条**）；
 ② `ensureXxx` 懒加载 + 内存副本（`:125-138`）；
 ③ **读失败就冻结写入**（`:133-137` 记 `favoritesErr`、`:188-194` 失败即停）——
 否则解密失败后用空列表保存一次，就把用户的模板全清了。这条是真实数据丢失路径，必须有闸门。
@@ -4287,6 +4629,8 @@ Band 不折行，溢出直接被裁（MSSQL 跟踪筛选行折行那一笔是另
    （「住院」→ 命中，且**不能**被 `fuzzyMatchASCII` 的逐字节匹配从别的串里拼出来）。
 2. **展开真值**：`insertSnippetAt` 之后断言编辑器文本 = 前缀之前的部分 + Body + 前缀之后的部分，
    且光标在 Body 末尾。这条守的是"替换而不是追加"——`acceptCompletion` 已经踩过一次。
+   *（落地订正：`insertSnippetAt` 这个函数**不存在**，展开按待拍 ② 复用 `acceptCompletion`，
+   所以这条改在那一条路径上断言，见 §6.19.7 口径订正第 2 条。）*
 3. **跨帧点击 + 按键**（`input.Router` 合成事件，一次点击跨帧注入）：打 `sf` → 弹层第一行是模板；
    按 Tab → 正文整段落进编辑器且弹层收起；**按 Enter 同样**（`:4790` 两条键并列，别只测一条）。
 4. **负对照三条**：① 撤掉方言过滤 ⇒ 那条 Oracle 模板必须让闸门红；② 撤掉"读失败冻结写入" ⇒
@@ -4295,6 +4639,9 @@ Band 不折行，溢出直接被裁（MSSQL 跟踪筛选行折行那一笔是另
 5. **Esc 抑制仍然有效**：模板走同一条 `suppressed` 路径（`:4792-4797`），别给它开后门。
 6. **窄窗**：固定高度 Band 里第 4 颗按钮在窄约束下仍完整可见（像素或尺寸断言），
    且**几何不变量**：加按钮前后 `ExecBarHeight` 与三颗老按钮的位置不许动。
+   *（落地订正：写这条时工具条左侧还是三颗，§6.20 第一批④ 的「执行计划」先落了，
+   所以本条量的是**第 5 颗**；「加按钮前后」是一次历史 diff，树里没有可比对象，
+   改成断言「五颗在 1180 与 960 两档下坐标逐点相同且同行同序」，见 §6.19.7 口径订正第 3 条。）*
 7. `themecheck` 项数不变（scrim、卡片、按钮、表格都是既有 token）；`go vet` amd64+386 零告警。
 8. **实机才能验**：真按 Tab 展开、模板文件跨重启还在、删掉 `app_config.key` 后模板读不出来时
    程序不崩且报"快捷输入不可用：…"、中文输入法组合期打缩写不留残字（[[§10.3 IME 九项]]同一条)。
@@ -4310,6 +4657,1184 @@ Band 不折行，溢出直接被裁（MSSQL 跟踪筛选行折行那一笔是另
 | ⑤ | 配置界面：弹窗还是设置中心新页 | 弹窗（`components.ModalDialog`，存储过程弹窗已用） |
 | ⑥ | 条数上限与名额 | 模板 100 条；补全弹层里最多占 4 个名额，其余留给表/字段/关键字 |
 | ⑦ | 与 §6.18／§6.15–6.17 的排期 | 本条与 §6.18 **同属 `sql_query`+`components`**，但改的文件不同（§6.18 动 `datagrid*`/`action_menu`，本条动 `sql_toolbar.go`/`autocomplete.go`/`view.go` 补全段），不冲突。四批若分开交付，版本号按实际先后取 MINOR；同批则合一个号 |
+
+**09-26 拍板结果**：七条**全部取建议列**（① 密文 `sql_snippets.enc` 走 `config.LoadEncryptedJSON/SaveEncryptedJSON`；② 展开用补全列表 + Tab/Enter，不新增热键；③ 带方言绑定、默认「全部」；④ V1 不做 `${1}` 槽位；⑤ 配置界面用 `components.ModalDialog` 弹窗；⑥ 模板 100 条、弹层最多占 4 个名额；⑦ 与 §6.18 不冲突，排在其后）。
+
+#### 6.19.7 落地记录（2026-09-27，代码已完成、**未发版**）
+
+**落到的位置**（路径按当前树，行号是此刻的）：
+
+| 文件 | 落成了什么 |
+|---|---|
+| `modules/sql_query/snippets.go`（**新文件**，321 行） | 数据层。`sqlSnippetsFileName:19`、`maxSQLSnippets:22`、`snippetCandidateLimit:25`、`snippetDetailPrefix:27`；方言键 `snippetDialectAll/MSSQL/Oracle/MySQL/Postgres:33-37` 与只读用的 `snippetDialectUnknown:39`；下拉项 `snippetDialectOptions:43-52`；`SQLSnippet:55`；`snippetBinding:68`、`snippetDialectOf:82`、`snippetDialectMatches:101`、`snippetDetail:112`；纯函数 `matchSnippets:125`；`validateSQLSnippet:201`、`upsertSQLSnippet:225`、`removeSQLSnippet:241`；密文读写 `loadSQLSnippets:253`/`saveSQLSnippets:262`；`ensureSQLSnippets:271`、`snippetItems:285`、`persistSQLSnippets:301`、`snippetUnavailable:315` |
+| `modules/sql_query/snippet_dialog.go`（**新文件**，458 行） | 弹窗。状态机 `toggleSnippetDialog:66`、`openSnippetDialog:74`、`closeSnippetDialog:84`、`resetSnippetForm:89`、`loadSnippetIntoForm:99`、`snippetForm:110`、`saveSnippetFromForm:121`、`deleteSnippet:145`、`processSnippetKeys:171`、`ensureSnippetRows:189`；布局 `layoutSnippetModal:201`（700x460dp，窗口更小则向内收）、`layoutSnippetHeader:235`、`layoutSnippetBody:256`、`layoutSnippetList:265`、`layoutSnippetEmptyList:294`、`layoutSnippetRow:328`、`snippetCell` 与定宽列 `:35-41`；正文预览 `snippetPreview:56`（按 rune 截 42） |
+| `modules/sql_query/autocomplete.go` | 新候选档 `completionSnippet:36`；`completionState.snippets:87` 与 `snippetDialect:89`；注入点 `:475-481`（排在**所有**既有来源之前，且 `ctx.Qualifier` 非空时不投）；`addSnippets:732`；`completionItem.Insert:45` 与 `insertText():49` |
+| `modules/sql_query/view.go` | 字段 `:246-267`；构造与接线 `:389`（`IconZap` 入口）、`:546-559`（`OnClick`、`Ghost`、三颗弹窗按钮）；键链 `:3078-3085`（弹窗开着时 `processSnippetKeys` 顶掉编辑器快捷键）；`modalVisible:3094` 计入 `snippetOpen`，整页在 `:3099-3105` 走 `gtx.Disabled()`；浮层 `:3141-3147`；`completionKindText:5360` 给模板固定「快捷输入」；`refreshCompletion:5370` 每帧抄用户级切片头（`:5376`）并按**本页签**连接算方言（`:5377`）；展开仍走 `acceptCompletion:5320-5348` |
+| `modules/sql_query/sql_toolbar.go` | `:52` 那颗第 5 颗按钮，位置按 §6.19.3 落在「美化」之后 |
+| `modules/sql_query/snippets_test.go`（**新文件**，738 行） | §6.19.5 全部闸门 + 三条负对照的可执行版本，逐条对应见下 |
+
+**口径订正三条**（都是落地时发现的、文档原案与代码不符，不改口径而是把口径写对）：
+
+1. **§6.19.2 ①「超出上限淘汰最旧」改成「超出拒绝新增」**。`snippets.go:20-21` 记了理由：收藏那条能淘汰，是因为它本来就是自动记录的历史、少一条不心疼；模板是用户一条条手写的资产，静默吃掉一条比拒了重。落点在 `validateSQLSnippet:219`（新增撞上限才报，改自己不算）。闸门：`snippets_test.go:539` 的「到上限拒绝新增」与「到上限仍可改」两支——只有两支都在，才排除掉"永远拒绝"这种假通过。
+2. **§6.19.5 第 2 条点名的 `insertSnippetAt` 不存在**，展开按待拍 ② 复用 `acceptCompletion`（`view.go:5320`）。这不是换个名字：它意味着模板与表名候选走的是同一次 `SetCaret(start, caret)` + `Insert` 替换（`:5331/5334`），所以"替换而不是追加"由同一道实现保证、也由同一道闸门守（`snippets_test.go:149`）。为此新增的是 `completionItem.Insert` 与 `insertText()` 这一对：弹层里的 `Text` 保持缩写（高亮、去重、替换区间全按它算），落进文档的才是正文。
+3. **§6.19.5 第 6 条量的是第 5 颗而不是第 4 颗**（写那条时工具条左侧还是三颗，§6.20 第一批④ 的「执行计划」先落了）。且"加按钮前后位置不许动"是一次**历史 diff**，树里没有可比对象，断言不了；改成可执行的等价形状：五颗在两档窗宽下**都有命中点、横向严格递增、纵差不到 2px、且坐标逐点相同**（`snippets_test.go:703`）。窄档取 `cmd/studio/main.go:115` 的 `app.MinSize(960, 600)`。720 那一档也实测了：整条工具栏下移 4px（上面的页签带先折），但它低于程序允许的最小窗口宽，**不在支持范围内**，所以只把数字留在测试注释里，不当闸门也不对外说"窄到 720 也没事"。
+
+**两处"红过才算取证完"的测试写法修正**（改的是测试不是实现，但结论值得记）：
+
+- 第一版在**从未布局过的 `Editor`** 上直接 `SetText` + `SetCaret`，展开结果成 `...ordersf;`、弹层也根本不开。根因在 vendored gvcode：`textView.Replace`（`third_party/gvcode/editor/text.go:349`）两端都经 `closestToRune` 解算，没有有效 layouter 时把 `(0, 2)` 的选区解成 1 个 rune；而首次布局会把 `SetCaret` 存的原值按**行尾**解算掉（探针：`sf` 到 2、`sf;` 到 3、`sf; -- x` 到 8）。修法是夹具改成逐帧驱动，并在布局之后用 `appendThenStepBack`（`snippets_test.go:284`）接文本再退回插入点——**不是**把断言改成"当前这个值"。
+- `TestBrokenSnippetStoreRefusesToOverwrite` 第一版红在「状态栏没报『快捷输入不可用』」。查下来是 `snippetItems()` 根本不写状态栏，报的人是 `openSnippetDialog()`。改成**先开弹窗再读状态栏**，而不是给一个 getter 加副作用。
+
+**闸门 16 条**（`snippets_test.go`；top-level 计数一律用 **PASS + SKIP** 口径，SKIP 是 live 闸门离线不计通过）：
+全仓 **764（757 PASS + 7 SKIP）→ 780（773 PASS + 7 SKIP）**，净增 16 全在本包——
+`internal/modules/sql_query` 的 PASS **205 → 221**（205 是把新文件临时移出树后同一棵树实测的，不是减法推的）。
+`internal/ui/components` 仍 **122**（本批未动组件）。那 7 条 SKIP 一字未动：6 条 live 闸门在本包（`exec_procedure_live_test.go` 3、`mssql_ssl_live_test.go` 1、`postgres_live_test.go` 2），1 条是 `cmd/studio/window_transitions_windows_test.go`。对 §6.19.5 的覆盖：
+
+| §6.19.5 | 闸门 |
+|---|---|
+| 1 纯函数 | `TestMatchSnippetsRankingAndDialectFilter:61`（表驱动 11 支：精确优先、mssql 挡 oracle、oracle 挡 mssql、未连接全放行、空绑定、认不出绑定、中文前缀命中、中文看方言、空前缀不投、无命中、名额四条）+ `TestSnippetsMatchPrefixOnly:128` |
+| 2 展开真值 | `TestAcceptingSnippetReplacesPrefix:149`、`TestSnippetWithQualifierIsNotOffered:175` |
+| 3 跨帧按键与鼠标 | `TestSnippetPopupAndKeyExpansion:296`（Tab / Enter / Return 三个子档）、`TestClickingSnippetRowInsertsBody:348` |
+| 4 负对照 | 见下面三条，另 `TestSnippetDialectFollowsPageProfile:364` 是 ① 的端到端版 |
+| 5 Esc 抑制 | `TestEscapeSuppressesSnippetPopup:395` |
+| 6 窄窗 | `TestSQLToolbarStaysOneRowWhenNarrow:703` |
+| 存储与校验 | `TestSQLSnippetsRoundTripIsEncrypted:428`、`TestBrokenSnippetStoreRefusesToOverwrite:485`、`TestValidateSQLSnippet:539`、`TestSnippetUpsertAndRemoveCopyOnWrite:579`、`TestSnippetPreviewFoldsAndTruncates:610`、`TestSnippetDialectOptionRoundTrip:624` |
+
+**中文那条要单独说清**（§6.19.5 第 1 条要求「不能被 `fuzzyMatchASCII` 从别的串里拼出来」）：`TestSnippetsMatchPrefixOnly` 的写法是先断**另一个**匹配器会命中（`fuzzyMatchASCII("住院医嘱", "院医")` 为真），再断 `matchSnippets` 返回 0 条。只写后半句的话，一条"永远不匹配"的实现也能过——这与 [[闸门证据必须归因到被测对象]] 是同一条坑。
+
+**负对照三条真跑**（§6.19.5 第 4 条，逐条改源、真红、再从 `/tmp` 副本还原）：
+
+| # | 改动 | 实测红输出 |
+|---|---|---|
+| ① | 撤 `matchSnippets:137` 的 `snippetDialectMatches` | 表驱动四支红：`mssql_页签挡掉_oracle_模板` 得 `[sf sfo sf_top]` want `[sf sfo]`；`oracle_页签挡掉_mssql_模板` 同理；`中文缩写也要看方言` 得 `[住院医嘱]` want `[]`；`精确排在前面` 也红（多出的那条正是 Oracle 档）。端到端那条红在 `snippets_test.go:385`「MSSQL 页签里出现了绑定 Oracle 的模板」 |
+| ② | 撤 `persistSQLSnippets:302-305` 的 `snippetsErr` 守卫 | 先红在 `snippets_test.go:514`「读失败期间居然写盘成功」。因为那是 `t.Fatal`，**临时**把这一条降成 `t.Log` 让执行走到文件比对，第二红是 `:516`「文件被写成 `"\x1cX\xf9ZL&\xfd...."`，用户原有的模板没了」——这就是这条闸门存在的全部理由：一次解密失败后的保存会清掉用户全部模板。**源文件与测试文件都已还原**（还原后 16 条重跑全绿） |
+| ③ | 撤 `matchSnippets:134-136` 的名额上限 | `TestSnippetsLeaveRoomForTableCandidates:221` 红在「模板占了 16 个名额, want 4」——16 就是 `completionLimit`，表名候选被整批挤光；表驱动那支红在「返回 6 条，超过名额 4」 |
+
+**未断言的一项（如实记下）**：密文文件的 0600 权限位**没有闸门**。Windows 上 `os.Stat` 拿不回 POSIX 模式位，全仓也没有任何一条测试断言过它（写了必红在环境而不是红在实现）。这一档改由两条守：`TestSQLSnippetsRoundTripIsEncrypted` 断密文里读不出四条明文指纹，`TestBrokenSnippetStoreRefusesToOverwrite` 断读坏了不写。与 §6.19.2 建议照抄的 `favorites.go` 是同一处境——那里同样没断言权限位。
+
+**§8.3 全量实跑**：`gofmt -l` 干净、`go build ./...` 通过、`go test ./internal/... ./cmd/studio -count=1` **15 个包全绿 / 0 FAIL**、vet windows/amd64 与 windows/386 各零告警、`themecheck` **116 项 PASS / 0 FAIL / 22 图**（与 §6.18 逐项一致，净增 0 项 0 图：弹窗、卡片、下拉、表格行、按钮全是既有 token，本批无新像素面——即 §6.19.5 第 7 条成立）。
+
+**实机六项未验**（§6.19.5 第 8 条那四项，加两条本批才确认"离线结构上碰不到"的，只有用户能验，已进 §10.3 同日条）：真按 Tab 展开、模板跨重启还在、密钥不在位时不崩且报「快捷输入不可用：…」、中文输入法组合期打缩写不留残字、方言绑定在真连接上那一刀、工具条第 5 颗与弹窗在真 DPI 下的形状。
+
+**版本号未动**（仍 `1.16.0+ui`）：产物留给下一次交付构建统一递增，下一个 MINOR 取 `1.17.0+ui`。**基线同源**：`db_ops_studio` 没有 §6.18/§6.19 这两批，回补要连 `Insert`/`insertText()` 那道"Text 留缩写、Insert 存正文"的分叉与 `refreshCompletion` 每帧抄切片头的写法一起搬，**回补需另行授权**。
+
+
+
+### 6.20 用户路线十三项的逐条取证与落地顺序（2026-09-26，**取证已完成、六条待拍全部按建议档拍定**）
+
+**缘起**：用户交来一份 P0/P1/P2 十三项路线（SQL 查询为主）＋ 推荐顺序，另附一份对象模型八条简报（并入 §6.21）。
+按「先取证再改业务逻辑」，我先做四路只读核查，把每条**前提**对到代码上，而不是先接受清单。
+判定结果按上表的"判定"列可数：**八条成立**（1、2、3、5、6、8、9、10），**三条部分成立**（4、12、13 —— 地基已在，缺的不是"没做"而是"只覆盖一半"或"做歪了"），**两条的前提与代码不符**（7 点名的"导出没流式"里 CSV 今天就是流式的；11 点名的"没有格式化器/没有方言引号处理"其实两件都有）。另有两处"缺"实际是**已加载只是树上读不出来**（PG 的物化视图与分区表），一处"缺"实际是**已经有了**（多结果集的「N/M」文案）。
+**引用口径**：本节与 §6.21 指回本文档时一律用节号（如 6.12.3、§10.2），不用绝对行号——同一份文件一直在长，行号必漂；指代码仍用 `path:line`。
+
+| # | 项 | 判定 | 关键证据 | 剩余工作 |
+|---|---|---|---|---|
+| 1 | 事务与会话模式 | **成立**（2026-09-27 整项已落地，未发版） | `executeQuery` 每次 `sql.Open` → `Conn` → `defer Close()`（`sql_query/view.go:802-813`），热池只管元数据且**按 profile+DSN 键、不按页签**（`view.go:1204-1249`）；全仓 `BeginTx`/`autocommit`/`IMPLICIT_TRANSACTIONS` 零命中<br>**2026-09-27 订正：这一项的「会话连接」那一半已落地**（第二批②）——每个页签独占一条 `*sql.Conn`（`sql_query/session.go` 新文件，467 行），身份判据四项＋DSN 摘要（**存摘要不存明文连接串**）、空闲按档位回收（设置中心「页签保持连接」，默认 10 分钟，`0`＝不保持＝恢复本批之前的行为）、失败／取消／超时那一次收尾把会话关掉、每次保持的运行结束后先发一句**方言各自的回滚安全网**（MSSQL 带 `@@TRANCOUNT` 守卫，三家不裸发 `ROLLBACK` 报错）、工具栏右端露出服务端给的会话编号（SPID／PID／SID，读不回来就整段不画）。落地记录、**35 条新闸门与 25 处变异**见 **§6.20.8**<br>**2026-09-27 同日第三笔订正：「事务模式」那一半也落地了**（第二批③）——工具栏那一排长出「开始事务／提交／回滚」三颗，事务开在**页签**上且**不嵌套**，`BEGIN` 由**驱动本体**发（四家形各不相同：MSSQL 走 TDS `BeginXact`、PG `BEGIN READ WRITE`、MySQL `START TRANSACTION`、**Oracle 一个字节都不发**），事务开着时用户的语句发在 `*sql.Tx` 上而不是 `*sql.Conn` 上，收尾**不撤会话、不发安全网回滚、空闲回收让路**，改动只由「提交」落库；目标变更时**拒绝执行**而不是按旧路换连接。落地记录、**19 条新闸门与 11 处变异**见 **§6.20.9**。**这一项整项做完（未发版）**，实机那一段仍欠（§10.3 同日条目） | ~~大：会话连接 + 事务模式 + 回滚~~ **整项已完成（未发版）** |
+| 2 | 查询超时与页签级取消 | **成立（且今天是 bug 不是限制）** | 运行态全在 `View` 上：`queryRunning` `:241`、`queryCancel` `:245`、`queryPage` `:246`、`queryEpoch` `:247`；`QueryPage`（`:86-116`）**没有**运行字段。守卫 `if v.queryRunning { return }`（`:679-681`，直接 `return`、连一句状态提示都没有）**静默丢弃**第二页签的执行，而工具栏那个按钮永远看着可点（`sql_toolbar.go:29` 排 `v.Execute`，全文件唯一一处 `Disabled` 写的是 `:32` 的 `CancelQuery`）⇒ 点了没反应也没提示。取消只有一份共享槽（`:707-708`）；关页签会取消当前页（`:2527-2539`）；**查询路径没有任何 deadline**（现存超时全在别处且硬编码：元数据 5s `:1785`、补全 15s `:1705`、schema 动作 20s `schema_actions.go:187/228/266`、弹窗 20s `exec_procedure.go:903`）。<br>**2026-09-26 订正：这一项的前半已落地**（状态搬进 `QueryPage.Running/Cancel/Epoch`、守卫改成按页签并给出提示、「停止」跟着当前页停用、关页签先换代再取消；另修掉一个连点「+」造同 ID 页签的真缺陷）——落地记录、10 条新闸门与 8 条负对照见 **§6.20.3**。**后半（查询超时档）仍未做**，按计划留在第二批<br>**2026-09-27 订正：后半也已落地**（第二批①）——看门狗到点**由本工具自己**把这一页从「执行中」放回来（不等驱动认账：MSSQL／PG 在预登录拨号段不认 ctx，§6.20.3 量过），取消通路仍是 `page.Cancel` 那一份、**不另建第二套真值**，「执行」与「执行计划」共用同一份 `tabRun` 簿记；设置中心新增「执行超时」六档（默认 60 秒、`0`＝不超时＝恢复本批之前的行为）。落地记录、**18 条新闸门与 19 处负对照**见 **§6.20.7** | ~~中：只剩超时档~~ **整项已完成（未发版）** |
+| 3 | 错误定位增强 | **成立，但贵的不是解析** | 失败只有 `setStatus("查询失败: " + err.Error())`（`view.go:735-738`），页脚 `MaxLines=1`（`:5571-5587`）。语句序号与影响行数**已经算出来了却在失败分支被丢掉**（`execution, summary, err :=` 绑在 `view.go:723`，聚合结果 `executionSummary{Statements,DML,RowsAffected,ResultSets}` 在 `script_exec.go:415-420`，成功文案由 `executionStatusText`/`executionStatusTextForResults` 一处产出（`view.go:873/:877`，多结果集那三条措辞在 `:892/:906/:912`）；失败分支 `view.go:735-738` 直接 return，这些一个字都没进状态栏）；`errors.As`/`.Number`/`SQLSTATE` 全仓零命中。**真正的结构成本**：切分器返回的是纯 `[]string`、没有偏移（`script_exec.go:83/110/129-135`），所以「第几行第几列」现在**在数学上不可求** | 分两档：序号/错误码/已执行数 = 小；行列号 = 要先给切分器加偏移 |
+| 4 | 真实库集成测试矩阵 | **部分成立** | live 测试只住在一个包 `internal/modules/sql_query`，闸门 `liveDialectEnabled`（`exec_procedure_live_test.go:30`），四家都有腿（MSSQL `:308`、MySQL `:398`、Oracle `:431`、TLS `mssql_ssl_live_test.go:54`、PG `postgres_live_test.go:25/:295`）。**但覆盖的是过程 OUT 回读 / TLS / 作用域 / 目录形状**，没有超时、取消、事务、中文对象名、超大结果集 | 取凭据才能跑：只有用户能验（见待拍 ④） |
+| 5 | 执行计划（文本版） | **成立，且比路线说的便宜一半** | `EXPLAIN` **今天已经是白名单里的查询类语句**（`script_exec.go:627`），MySQL/PG 手打 `EXPLAIN …` 已能出结果集；`DBMS_XPLAN.DISPLAY_CURSOR(…, 'ALLSTATS LAST +PEEKED_BINDS')` **已经在 Oracle 跟踪里跑着**（`oracle_profiler/engine.go:737`）。真缺的是 MSSQL 的 `SET SHOWPLAN_TEXT` 与"一键取计划"的入口<br>**2026-09-27 订正：这一项已落地**（第一批④收尾）——「执行计划」那颗按钮接上了，MySQL/PG 走不带 `ANALYZE` 的 `EXPLAIN`、MSSQL 走会话级 `SET SHOWPLAN_TEXT ON/OFF`，**Oracle 那一档明确拒绝并说明理由**（`EXPLAIN PLAN FOR` 要往 `plan_table` 写行，收尾就得 `DELETE`，与待拍 ⑥ 撞）。计划结果照样进 `applyResults`，所以 §6.20.5 那套导航对计划窗口免费成立。落地记录、9 条闸门（含 11 个子用例）与 7 条负对照见 **§6.20.6** | ~~小：接入口 + 复用现成 SQL~~ **已完成（未发版）** |
+| 6 | 参数化查询 | **成立** | 编辑器把脚本文本原样发出、**不带 args**（`:835`）。`{{var}}` 那套只属于 API 调试器（`api_client/variables.go:8/12/28`，纯字符串替换）；过程弹窗的 IN 值也走 `execProcLiteral` 文本拼接（`exec_procedure.go:122`）。**所以现有两条路都不构成对注入顾虑的回答**，别标成"已覆盖" | 大：参数面板 + 驱动绑定 + 切分器识别占位符 |
+| 7 | 大结果集导出优化 | **部分与代码不符** | **CSV 今天就是流式的**（`view.go:2648-2674` 直接 `csv.NewWriter(*os.File)` 逐行写）。内存版只有 XLS（整份 `strings.Builder`，`:2681-2700`）与 XLSX（`excelize` 整本工作簿，`:2631-2646`）；进度只有布尔忙（`exportRunning` `:2549-2575`）；只导当前格（`:2553`）；**行数/体积预估的数据早就现成**（`ResultRows`/`ResultBytes` `:1001-1023`）；没有保存框，硬编码 `~/Downloads`（`:2566-2572`，全仓无 `SaveDialog` 组件）。**更要紧**：峰值出现在**查询读取时**（3.19 末段「削峰还剩两刀未授权」记的那份 78MB 双写），只把导出改流式**不降峰值**，还会破坏已定口径「导出内容＝屏幕内容」（3.19「三处限制写在脸上」的 ① 条、6.10 第 6 小节待拍表的 ③ 行） | 先拍口径再动；那两刀文档里已记为「未授权」 |
+| 8 | 对象树完善 | **成立，但两处命名问题** | 四家都只给四档分类（`categoryNodes` `view.go:2005-2023`），`SchemaKind` 五个值（`schema_tree.go:11-17`），索引/约束/触发器/序列**一家都没有**（唯一沾索引的 SQL 在 MSSQL DDL 生成器内部 `schema_actions.go:906-933`）。**但 PG 物化视图与分区表其实已经加载了**（`postgres.go:139-141` relkind `'m'`/`'p'`），只是并进「视图」/当普通表显示、看不出来；Oracle 的 MV 才是真缺（`ALL_VIEWS` `:2114` 不含 MV）。详见 §6.21 | 见 §6.21 分期 |
+| 9 | PG 过程/函数 V2 | **成立** | 弹窗与参数网格已就绪、方向支持 IN/OUT/IN OUT（`exec_procedure.go:45-68`），但 `execProcedureSupportedDialect` 只列三家（`:282-286`），`script()`/`readProcedureParameters`/`runProcedureCall` 全无 PG 分支（`:266-280`、`:489-500`、`:701-724`）。地基现成：`SchemaNode.ObjectID/RoutineSignature/RoutineKind`（`schema_tree.go:41-45`）+ `loadPostgresRoutines` 已保 oid 与签名（`postgres.go:182-192`） | 中：6.12.3 已把它单列为 **V2** 档 |
+| 10 | 历史 / 收藏 / 片段 | **成立** | `internal/db/history.go` 的 `OpenHistoryStore:38`/`Insert:76`/`Query:89`/`Close:117` **除本文件外零引用**（第二节技术栈表「历史存储」那一行已写「有库无接线」、6.17.4 那句「`history.db` 从不写入」已写「无调用者」）。SQL 侧**没有任何**收藏/片段（收藏只有 HTTP 那份 `api_client/favorites.go`）；§6.19 是"方案待拍板未动代码" | §6.19 已把片段那半设计好了，照它做 |
+| 11 | 方言感知补全/格式化/高亮 | **部分与代码不符** | 格式化器**已有**（`internal/textformat/format.go:229 FormatSQL`，接在 `view.go:1146`、按钮 `:389`），高亮**已有**（`sql_highlight.go`），**四家引号标识符 helper 也已各自存在**（`schema_actions.go:1015` `[]`、`:754` Oracle、`:758` 反引号、`postgres.go:14`），切分器也认全四种引号（`script_exec.go:119-280`）。真缺只有两条：候选词是两份**全局数组**（`autocomplete.go:111/119` 被 `:624`、`:656-657` 无条件吃），以及 `FormatSQL(input string)` 没有方言入参。**坑**：引号 helper 在 `sql_query` 不在 `internal/db`（那包里只有 `history.go`），写"复用 internal/db 的引号 helper"会编不过<br>**2026-09-26 订正：这一项已落地**——补全两张表与 `FormatSQL` 的方言入参都改完了，格式化与候选都按**当前页签资产的引擎**取词，见 **§6.20.4**。**唯一没做的是高亮那一档**：`sql_highlight.go:70 hlKeywords` 仍是全局并集，代价不在词表而在 per-View 的 token 缓存键（`view.go:154-156`），按 §6.20.1 留给下一批 | 小：两张表与签名 **已完成**；只剩高亮一档（中，牵动编辑器像素面） |
+| 12 | 对象树搜索限流 | **部分成立** | 已有：UI 线程快照 + 后台只碰私有数据（`:1475/:1520/:1581`）、过期结果丢弃（`:1549/:1562`）、只挑"可加载且未加载"的分支（`:1527/:1570`）。**没有**：时间防抖（唯一闸门是 `query == v.schemaSearchLast`，每个按键都发）、**在飞请求取消**（被取代的协程仍把所有元数据查询跑完，只在落盘时扔结果；`:1528` 拿的是 `lifecycleContext()` 不是每次搜索的 cancel）、范围选择、服务端名字搜索（匹配是客户端 `strings.Contains`，`schema_filter.go:41`；`postgres.go:115` 那个 `LIKE` 是系统 schema 过滤不是对象搜索）。**真正的代价是"为了本地匹配去整棵整棵加载分支"，所以防抖与取消必须同批做**，只做取消会把"只搜已加载"这句承诺做歪 | 中 |
+| 13 | 多结果集直接导航 | **部分成立** | 「当前/总数」**已经有了**：`结果集 N/M (x 行)` 页签文案（`view.go` 的 `resultTabLabel:1073-1090`）、成功文案里也带「N 个结果集」（`executionStatusText`/`ForResults` `:873/:877`，三条措辞 `:892/:906/:912`）、按下标寻址（`setActiveResultSet:1047`、`nextResultSet:1063-1069` 带环绕，<2 时禁用 `:5630`）。缺：下拉列表、**"上一个"**、快捷键、每格的来源语句名（`queryResultView` 只有 Result/Grid/Rows/Bytes `:118-123`）、逐格导出（导出只序列化当前格 `:2549-2560`）<br>**2026-09-27 订正：这一项已落地**——四件缺全接上了（下拉、`ResultPrev`、`Alt+←/→`、`ResultSet.Statement/StatementText`），导出的**口径没动**（仍"导出＝屏幕内容"，待拍 ③），只补了 `_setN` 命名与「已导出（结果集 2/2）」的播报。落地记录、14 条新闸门与 5 条负对照见 **§6.20.5**；顺带修掉一个不在路线里的真缺陷（点已展开的下拉主框关不掉，根因是页级收起区与组件收起区重复） | ~~小—中~~ **已完成（未发版）** |
+| — | 文档里 EXEC/CALL/GO 与多结果集「未修复」的过期说法 | **用户判断正确，本笔已订正** | 五处：6.3.6 的 D3 行、D4 行，同节末段「没有做的两件事」，6.12.5 那条「`script_exec.go` 从来没有批分隔符概念」，§10.2 的 ① ②。已按仓库"不抹历史、只加日期订正"的写法逐条钉上现状与证据行；§10.2 那笔欠账从四笔收窄成**两笔**（③ 导出保存框、④ `history.go` 与 `executor.go` 死代码） | 已完成（**只改文档，未动代码**） |
+
+**顺带查实的一条**：`executor.go:33-88` 那整套 `QueryTab`（每页签一份 `*sql.Conn`、带 `Open`/`Cancel`/`Close`）**是零调用者的死代码**，且 6.3 表下那条「2026-09-24 订正」注已明令不得把它当行为来描述。做第 1、2 项时它是**最容易顺手拿去当地基的东西**——要用就必须同时接上真路径并补闸门，否则等于把未验代码接成承重墙。
+**#1 落地时按这句话办了**：会话连接是新建的 `sql_query/session.go`，`executor.go` 那套 `QueryTab` **一个字都没接**，至今仍是零调用者的死代码（仍在 #137 review 台账上待撤）。
+
+#### 6.20.1 建议顺序（与用户给的顺序有三处不同）
+
+用户的顺序是「超时+页签状态+错误定位 → 事务与会话 → 参数化 → 流式导出 → 执行计划 → 对象树与 PG V2 → 历史与方言补全」。
+我建议调三处，理由都是**依赖方向和风险面**：
+
+1. **第一批（修 bug 与小刀，一次 PATCH/MINOR）**：#2 的**页签级执行状态**（今天那条静默丢弃是用户可感知的 bug，不是 enhancement）＋ #13 导航补齐 ＋ #11 方言轴 ＋ #5 执行计划。
+   理由：#2 的"状态搬家"同时是 #1 会话模型的**前置**（会话连接必然按页签存），先做它能把 #1 的风险摊薄；#11/#5 是小面且都不碰执行分派。
+   **进度（2026-09-26）**：①页签级执行状态 **已落地**（§6.20.3）；③#11 方言轴的**两条真缺已落地**（§6.20.4；高亮词表那一档明确留给下一批）；
+   ②#13 导航、④#5 执行计划 **未动**。实际动手顺序与这里列的不完全一致——③排在②之前，因为它不碰执行分派、风险最小，
+   而 #13 的逐格导出要等新结果集导航的形状定下来才好接。
+   **进度（2026-09-27）**：②#13 导航 **已落地**（§6.20.5，含"导出＝屏幕内容"口径不变下的命名与播报）。第一批只剩 ④#5 执行计划。
+   **进度（2026-09-27，同日第二笔）**：④#5 执行计划 **已落地**（§6.20.6）⇒ **第一批四条全部完成**（①§6.20.3、②§6.20.5、③§6.20.4、④§6.20.6），
+   仍未发版、版本号停在 `1.16.0+ui`。第一批里被明确推到后面的只剩 §6.20.4 末段那条**高亮词表的方言轴**（它挂在 #11 的"唯一没做的一档"上，不在第一批的四件里）。
+   下一批按 §6.20.1 第 2 条走：#1 事务与会话 ＋ #2 的超时（**必须落在自己的等待上**，理由见 §6.20.3 那段驱动实测差异）＋ #3 的便宜那一半。
+2. **第二批（一次 MINOR，一个连贯的"会话"故事）**：#1 事务与会话模式 ＋ #2 的查询超时 ＋ #3 的**便宜那一半**（语句序号 / 数据库错误码 / 已执行数与影响行数）。
+   理由：#3 这一半的判据与 #1 的回滚语义是同一件事的两面（"第 3 条失败，前 2 条是否还在事务里"），拆开做必然返工。超时**必须复用既有 `queryCancel` 通路**，否则"取消"与"超时"两套真值。
+   **进度（2026-09-27）**：第二批① **#2 的查询超时已落地**（§6.20.7，未发版）。那条硬约束是按字面落实的——看门狗到点调的就是
+   `page.Cancel` 那个闭包本身，没有第二条取消通路；簿记结构体 `tabRun` 同时被「执行」与「执行计划」共用（§6.20.6 那笔提前打的桩在这里收）。
+   第二批剩 **#1 事务与会话模式**（待拍 ② 的形态已定：每页签独占一条物理连接 ＋ 默认 10 分钟空闲回收 ＋ 页签显示 SPID/PID）
+   ＋ **#3 的便宜那一半**。
+   **进度（2026-09-27，同日第四笔）**：第二批② **#1 的「会话连接」那一半已落地**（§6.20.8，未发版）——待拍 ② 定的三件
+   （独占一条物理连接／10 分钟空闲回收／页签显示 SPID·PID·SID）全部照口径实现，另把「未提交的残余事务」折成每次
+   保持运行结束后的一句**方言各自**的回滚安全网。**#1 剩下的只有「事务模式」那一档**（要新工具栏动作按钮，排布只有真机判得），
+   它因此与 **#3 的便宜那一半** 一起构成第二批的收尾。
+   **进度（2026-09-27，同日第五笔）**：第二批③ **#1 的「事务模式」已落地**（§6.20.9，未发版）——三颗动作按钮、事务开在页签上、
+   `BEGIN` 交给驱动本体、执行改走 `*sql.Tx`、收尾与回收给未提交让路、目标变更时拒绝而不换连接。**至此 #1 整项完成**，
+   第二批只剩 **#3 的便宜那一半**（语句序号／数据库错误码／已执行数）与 **#11 挂着的高亮词表方言轴**。
+3. **第三批（结构战役，单独一轮）**：#3 的**贵那一半**（切分器带偏移 ⇒ 行列号）＋ #6 参数化查询 ＋ #12 搜索限流。
+   理由：#3 与 #6 都要动切分器输出类型，同批只回归一次；#12 自成一体但同期做能共用"取消"这套机制。
+4. **第四批**：§6.21 的对象树第一期 ＋ #9 PG 过程 V2 ＋ #10 历史/片段（§6.19 已设计好）。
+   理由：#8/#9 共用身份键（`schema_tree.go:41-45` 那三个字段），先把身份定了再长节点，否则每个新节点都要重做一遍寻址。
+5. **#4 真机矩阵与 #7 导出口径排在最后但**不**是最低**：#4 受凭据限制只有用户能跑；#7 卡在两个未拍的口径上（见待拍 ②③），没口径就先不要写代码。
+
+**与用户顺序的三处不同**：#2 拆成"先状态搬家、后超时"（搬家本身是修 bug，不该等超时）；#3 拆成两半（便宜的跟着事务走，贵的跟着切分器走）；#11 提前到第一批（它比路线说的小得多，且是 #5/#6 的文案与引号前置）。
+
+#### 6.20.2 待拍板清单
+
+| # | 事项 | 我的建议 |
+|---|---|---|
+| ① | 交付节奏：**先出一次交付构建**把已落地的 §6.15–§6.17 带出去，还是继续攒到路线做完？ | **先出**（`1.16.0+ui`）。现在源码已领先产物三批，路线又是按月的量级，攒着会让"实机未验"的账越滚越长 |
+| ② | 会话模式的产品口径：每页签**独占一条物理连接**（能留临时表/`SET` 状态）要不要成为默认？独占后"闲置连接保活多久""连接数上限"怎么定 | 建议**默认独占 + 显式空闲回收（默认 10 分钟）+ 页签上显示 SPID/PID**。医疗现场一屏常开 6–10 个页签，独占最坏情况是可预期的连接数，比"每次换连接导致会话态神秘消失"更好解释。**这条要拍**，它决定 #1 的整个形态 |
+| ③ | 导出口径：**「导出内容＝屏幕内容」是否让位给"能导全量"** | 建议**不让位**（保持既有已文档化口径），流式只做在 XLSX/XLS 的**编码**上（不改"导什么"只改"怎么写"），并把保存框补上。**若你要的是"导出可以超过屏幕"**，那是产品语义变更，要连带改截断提示的措辞与 §10.3 的验收判据 |
+| ④ | #4 真机矩阵：需要用户提供的东西 | 需要**四类凭据 + 一个可造的脏库**（中文对象名、超大表）。我按现有 `DBOPS_LIVE_PROFILE` 约定把腿写好，跑不跑由用户；**没有凭据的子项一律记「未验」，绝不把 Skip 当通过**（`postgres_live_test.go:74` 那条软跳过我会改成显式"未验"标记） |
+| ⑤ | 版本号 | 上面四批分开做则依次 `1.16.0`（含已落地三批）/ `1.17.0` / `1.18.0` / `1.19.0+ui`；同批合并则取一个号 |
+| ⑥ | 危险操作（路线没提，但 §6.21 第四条会撞上） | **本路线全程不新增删除/截断/改权限类动作**。确认框要印完整限定名（`[ERP].[sales].[orders]` 而不是 `orders`）这一条从 §6.21 第一期就生效 |
+
+**09-26 拍板结果**：六条**全部取建议列**，其中三条是要照着执行的硬约束，单独钉一下——
+① **先出一次交付构建 `1.16.0+ui`**，只带 §6.15–§6.17 那三批已落地代码，任何新写的东西都不许挤进这一版；
+② 会话模式定为**每页签独占一条物理连接 + 默认 10 分钟空闲回收 + 页签显示 SPID/PID**，#1 的形态据此展开，对象树"连接"那一层要跟着显示会话态；
+③ 导出口径定为**不让位**：仍"导出＝屏幕内容"，流式只做在 XLS/XLSX 的**编码**上（不改导什么、只改怎么写），另补保存框；截断提示与 §10.3 的判据措辞因此**不动**。
+④（live 矩阵腿照 `DBOPS_LIVE_PROFILE` 约定写好、无凭据一律记未验）、⑤（版本号依次 `1.16.0`→`1.19.0+ui`）、⑥（全程不新增破坏性动作，限定名确认框从第一期就生效）同取建议档。
+
+#### 6.20.3 第一批①「页签级执行状态」落地记录（2026-09-26，**代码与闸门已落，未发版**）
+
+**范围就是 §6.20.1 拆出来的前半**：只做"状态搬家"，超时留给第二批（「#2 拆成"先状态搬家、后超时"（搬家本身是修 bug，不该等超时）」）。
+这一笔修的是上面表里第 2 行钉的那个症状——「守卫 `if v.queryRunning { return }`…**静默丢弃**第二页签的执行，而工具栏那个按钮永远看着可点」，
+即第二个页签点「执行」没反应也没提示。§6.20.1 的理由在这里兑现了：搬家后的三份状态同时是 #1 会话模型的前置。
+
+**改了什么（生产代码，五处）**：
+
+| 位置 | 改动 |
+|---|---|
+| `sql_query/view.go:117-126` | `QueryPage` 新增 `Running bool` / `Cancel context.CancelFunc` / `Epoch uint64`。`Epoch` 是**执行代际**：结果回投时对一次，对不上就丢 |
+| `view.go:691-766` | `runQuery` 的守卫从全窗口一份改成 `if page.Running`，并且**说实话**：`setStatus("这个页签的查询还在执行中，可切到别的页签并行执行，或点「停止」取消")`（`:699`）⇒ 静默丢弃变成有出口的拒绝。取消函数按页签存，每次执行 `page.Epoch++` 并把该值绑进回调，回调首句 `if epoch != page.Epoch { return }` |
+| `view.go:770-776` | `cancelQuery` 只掐**眼前这一页**的 `page.Cancel`；`:780/:790` 新增 `runningPageCount()` / `anyQueryRunning()` 两个派生查询，状态栏那句「N 个页签正在执行」由计数而不是布尔产出 |
+| `sql_toolbar.go:31-36` | `v.CancelQuery.Disabled = page == nil \|\| !page.Running`：「停止」的亮/灰跟着**当前页签**，不再是全窗口共享一份 |
+| `view.go:2572-2594` | `closePage` 关运行中的页签时先 `p.Epoch++` 再 `p.Cancel()`、清 `Cancel`/`Running`，然后才把节点摘出切片 ⇒ 迟到的回投既写不进已摘除的页签，也不会清掉别人的取消槽 |
+
+**顺带查实并修掉的一个真缺陷（不在路线十三项里，是新闸门撞出来的）**：页签 ID 原本只由 `time.Now().UnixNano()` 构成，
+同一 tick 内连点两次「+」会造出两个**同 ID** 页签，而 `switchPage`/`closePage`/`pageChips` 全部按 ID 找、第一个匹配者赢 ⇒
+第二页既关不掉也切不到，页签胶囊还会互相顶掉。现由 `view.go:2359-2366` 的 `pageIDSeq atomic.Uint64` 兜一个单调剂数。
+**这一条不是防御性加固**：把 `pageIDSeq.Add(1)` 摘掉（负对照 M5）七条闸门里立刻红六条，且是同一个 ID 导致的，不是排版飘了。
+
+**为什么没接 `executor.go`**：§6.20 表下那条「顺带查实」警告的是零调用者的 `QueryTab`（每页签一份 `*sql.Conn`）。
+本次只搬 UI 侧状态，**没有**拿它当地基，物理连接仍按 `executeQuery` 的老路径开；#1 真要独占会话时再决定接不接、并补闸门。
+
+**离线怎么造出"真的在飞"的查询**：黑盒 TCP 监听（`net.Listen` 只不 `Accept`）＋ **真驱动**，不连真库、不要凭据。
+驱动选 MySQL 不是随手挑的，是量出来的（同一份夹具、同一个黑洞端口，取消后多久结束）：
+
+| 方言 | 实测 | 结论 |
+|---|---|---|
+| MySQL | **约 10ms** 就 `context canceled` | 取消在握手期可观测 ⇒ 用它做逐帧闸门 |
+| MSSQL（go-mssqldb 1.7.2） | 5s 仍未中止 | prelogin 拨号不吃 ctx |
+| PostgreSQL（lib/pq 1.10.9） | 5s 仍未中止 | 同上 |
+
+**这条差异不是测试细节，是给 #2 后半（查询超时）和 #1 提前打的桩**：只在"驱动肯吃 ctx"的路径上写超时，
+Dial 阶段的 hang 靠超时也解不了，第二批的超时档必须落在**自己的等待**上，不能假设 `ctx` 处处生效。
+
+**闸门净增 10 条**：
+
+- `sql_query/page_running_test.go`（新文件，7 条）：`TestSecondTabQueryRunsWhileFirstIsRunning`（并行不吞）、
+  `TestSameTabSecondExecuteSaysWhy`（拒绝必须留话，锁 `:699` 那句）、`TestStopButtonReflectsCurrentTab`、
+  `TestStopCancelsOnlyCurrentTab`（两页并行时点「停止」只掐眼前那页，另一页 `Running` 不变且**还能自己停**）、
+  `TestCloseRunningTabDoesNotSpeakInStatusBar`、`TestShutdownCancelsEveryRunningTab`、`TestStatusTextCountsRunningTabs`。
+- `ui/components/chip_busy_test.go`（新文件，3 条）：忙点回报自己的宽度（`X==12`/`Y==6`）、加忙点只变宽不变高、
+  只有文案的忙胶囊不会把关闭按钮顶走。配合 `components/chip.go` 新增的 `Busy` 字段（页签胶囊的会话态指示灯，#1 显示 SPID 时要吃它）。
+- `cmd/themecheck/main.go`：`busyDotStrip`（`:768-815`）竖排两颗一模一样的胶囊，上面 `Busy=true`；新增 `hexSpan`（`:817-835`）。
+  深浅两板 × {点存在、点跨 x∈[625,628] 且实心像素 4–8、静止那行品牌色像素=0} ＋ 蓝绿互换的 `:dot-accent` ⇒ **6 项新像素断言**，
+  themecheck 由 110 → **116 项 PASS / 0 FAIL**（图仍 21 张，新增的 `tab-busy-dot.png` 只在深色板存）。
+
+**负对照逐条真跑红再改回绿（8 条，全部 `git`-无关地按字节改回、md5 核对）**：
+M1 把守卫改回 `if v.anyQueryRunning()` → 并行与「停止」两条红；M2 删 `epoch != page.Epoch` 守卫 → 关页签那条红；
+M3 `cancelQuery` 改成扫第一个有 Cancel 的页签 → 「只掐眼前这页」红；M4 工具栏改回 `!v.anyQueryRunning()` → 停用状态那条红；
+M5 摘掉 `pageIDSeq.Add(1)` → 7 条红 6 条；N1 `chip.go:89` 不画忙点、N2 `:125` 忙点回报宽度记 0、N3 `:92` 换色 →
+分别红在 themecheck 的存在性、宽度增量、`:dot-accent`（N3 实测红字 `[FAIL] busy-dark:dot-accent a=#3B82F6 b=#3B82F6`）。
+
+**两处"看着对、其实恒绿"的坑，都是这次踩出来的**：
+
+1. **切片别名**：`closePage` 用的是 `v.pages = append(v.pages[:i], v.pages[i+1:]...)`，原地前移。夹具 `newRunningHarness`
+   最初直接把 `v.pages` 交出去，于是关页签之后调用方手里的 `pages[0]` 悄悄指向了另一个页签——症状是"迟到的回投改写了已关闭页签"，
+   一度被误读成 M2 那道代际守卫失效。判别信号很丑也很有效：**两份"不同页签"的 `Duration` 一模一样**。现在夹具返回的是副本。
+2. **`gio.Exact` 钉死宽度**：离屏量胶囊时若用 `layout.Exact`，回报宽度被约束钉住，任何"变宽了多少"的断言**读出来恒为 0**。
+   v0.6.0 只有 `Exact`（没有 `Max` 常量），所以量自然尺寸要写 `gtx.Constraints = gio.Constraints{Max: image.Pt(2000, 200)}`。
+   另记一条 Gio 行为：`components.Chip` 把内容**画满**传入的约束宽度（实测圆点落在 x∈[625,628]），而**回报**自然宽度
+   ⇒ 跨行像素断言只能按"这一行上有几个品牌色像素、在不在那里"来写，按固定坐标点采样会假红。
+
+**§8.3 全量实跑（2026-09-26）**：`gofmt -l` 无输出；`go test ./internal/... ./cmd/studio -count=1` **15 个包全绿、0 失败**；
+`go vet` amd64 与 386 零告警；`go run ./cmd/themecheck` **116 PASS / 0 FAIL**。
+
+**版本号仍未动**：`internal/version/version.go` 停在 `1.16.0+ui`。按 §6.20.2 ⑤ 这一档的号是 `1.17.0+ui`，
+但改号与交付构建是**同一笔**（改号 → §8.3 → 构建 → 回填第九节，且 `version.go` 与第九节必须同笔），
+所以本笔只落代码与闸门，发版另行安排。**实机未验**：以上全部是离线闸门（黑盒 TCP + 真驱动），
+"真库上并行两页签各自取消"没有凭据就没验，**未验就是未验**。
+
+#### 6.20.4 第一批③「补全／格式化的方言轴」落地记录（2026-09-26，**代码与闸门已落，未发版**）
+
+**范围就是 §6.20 表第 11 行钉的那两条真缺**（取证时已把这一项从简报里的一大坨"方言感知"收窄成两件事）：
+①候选词是两份**无条件共享的全局数组**，②`FormatSQL(input string)` 没有方言入参。
+做完之后的行为差异只有一句：**在 PG 页签里把列名写成 `top`，格式化不会再把它变成 `TOP`；在 Oracle 页签里候选不再躺着 `TOP`/`LIMIT`/`ISNULL`。**
+
+**改了什么（生产代码，五处）**：
+
+| 位置 | 改动 |
+|---|---|
+| `textformat/sql_dialect.go`（新，120 行） | `SQLDialect` 五档（`:7-20`，generic 是空串）＋ `sqlWords{clause,join,keyword}` 三份集合（`:24-28`）。**分成三份是因为换行与只是大写是两件事**：`clause` 会把前面有内容的那一行断开，`keyword` 只改大小写。`base` 是四家都认的词（`:32-49`），`extra` 只属于那一家（`:54-67`），`init` 里算成 `具名 = base ∪ 本家`、`generic = base ∪ 全部`（`:78-98`）。`sqlWordsFor` 对**不认识的方言落回 generic**（`:115-119`），落成空表会让整段脚本一个词都不大写 |
+| `textformat/format.go:207,212` | `FormatSQL` 加 `dialect` 入参，取词改走 `sqlWordsFor`；三份旧全局 map **整体删除**（grep 过无其他读者，删掉后全包编译通过）。`Format()` 的 SQL 分支（`:81`）显式传 generic 并写明理由：**「格式化工具」那一页没有连接上下文，也就没有方言可传** |
+| `sql_query/dialect_terms.go`（新，110 行） | `sqlDialectOf(profile)`（`:14-30`）把 `config.ProfileType` 映射成方言，**nil 与未知引擎一律 generic，不猜一家**。补全候选表拆成 `base`＋各家 `extra`（`:39-67`），`builtinTerms`（`:71-77`）取词，`unionBuiltin`（`:88-`）拼 generic 档 |
+| `sql_query/autocomplete.go` | 两份全局数组 `sqlKeywords`/`sqlFunctions` **删除**（原 `:111/:119`），三条候选路径改吃 `builtinTerms(catalog.dialect)`：`completionField` 分支 `:466`、`addBuiltins` `:620`、模糊匹配 `:652`。方言字段挂在 `completionCatalog`（`:99-102`） |
+| `sql_query/view.go:1657`、`:1190` | 建目录时 `catalog.dialect = sqlDialectOf(profile)` 一次定掉；工具栏「格式化」按**当前页签的资产**取词 |
+
+**为什么方言挂在目录上而不是 `completionState` 上**：目录本来就是「按 (资产, 库, Schema) 建、键里已含引擎」的那份对象，
+而补全是每页签一份、同一页签可以换资产。另一个不那么体面但同样真的理由——挂 `completionState` 就要给它的构造点喂 profile，
+而 `refresh` 在测试里有约十处直接 `newCompletionCatalog()` 的夹具；挂目录上既不用改夹具，也**不留"必须先设字段再调用"的隐式顺序依赖**。
+
+**generic 为什么是并集不是交集**：这条档服务两个入口（格式化工具页、未选资产的页签），
+把并集收窄成交集的症状是"今天大写、明天因为没方言而不再大写"——那是行为回归，不是方言感知。
+代价方向也是反的：**少一个词只是少个便利，多一个别家的词是一次白跑往返**，所以宁可宽。
+
+**与加轴之前的差异，逐字钉在闸门里**（四条锚点，两份旧表原样抄进测试文件当基准）：
+
+| 表 | 加轴前 | 现在的 generic | 现在的具名档 |
+|---|---|---|---|
+| `textformat` keyword | 58 词 | **一字不差**（`TestGenericWordTablesAreThePreAxisUnion`） | base 41 ＋ 本家 extra |
+| `textformat` clause | 14 词 | 14 ∪ {`MINUS`} —— **本批唯一一次加词**，因为 `MINUS` 进了 Oracle 的 clause 档 | base 12 ＋ Oracle{CONNECT,MINUS} ＋ PG{RETURNING} |
+| 补全关键字 | 37 条 | 超集：另加 7 条（`FETCH NEXT`/`ROWNUM`/`CONNECT BY`/`START WITH`/`MINUS`/`FETCH FIRST`/`ON CONFLICT`） | base 36 ＋ 本家 1～5 条 |
+| 补全函数 | 25 条 | −`CASE` ＋`IFNULL,NOW,GROUP_CONCAT,SUBSTR` | base 15 ＋ 本家 4～5 条 |
+
+**顺带查实并修掉的三条（都不是"路线里有"的）**：
+
+1. **`CASE` 在候选里出现两次**——旧的两份数组各写了一次，弹层连着两行一模一样的 `CASE`，一行标关键字一行标函数。
+   现在只在关键字档，并有一条断言钉住（`TestBuiltinTermsHaveNoDuplicateCandidates`）。
+2. **并集自己造了重复**：`unionBuiltin` 第一版直接按家拼接，`LIMIT` 出现两次（MySQL/PG 各一次）、`SUBSTRING()` 三次、
+   `LENGTH()` 两次、`NOW()` 两次。**这条是 14 条新闸门第一次跑就红出来的**，红在我本次新写的代码里——
+   记下来是为了说清闸门不是事后补的装饰。改成"重复的词只留第一次出现的位置"。
+3. **一处方言事实写错**：初版把 `FETCH/NEXT/ONLY` 只给了 Oracle 与 PG。`OFFSET n ROWS FETCH NEXT m ROWS ONLY`
+   正是 SQL Server 2012+ 的**官方分页写法**，四家里只有 MySQL 没有这一族，所以三者都要有。
+   （判据是 `TestDialectPrivateWordsDoNotLeak` 的 `{MSSQL,"FETCH",want=true}` 与 `{MySQL,"FETCH",want=false}` 一对。）
+
+**闸门净增 14 条**（6 ＋ 8，另含 3 个 `t.Run` 子用例）：
+
+- `textformat/sql_dialect_test.go`（新，6 条）：`TestGenericWordTablesAreThePreAxisUnion`（三份表各对一次锚点，报 missing/extra）、
+  `TestEachDialectHasANonEmptyWordTable`、`TestUnknownDialectFallsBackToGeneric`（除比对词表外还证输出逐字相同）、
+  `TestWordTableKeysAreUpperCaseLiterals`（键里混小写＝一条永不自匹配的僵尸词）、`TestDialectPrivateWordsDoNotLeak`（22 对正反判据）、
+  `TestFormatSQLDialectChangesOutput`（3 个子用例：只大写本家词 / `clause` 档真的决定断行 / Oracle `MINUS` 独立成行）。
+- `sql_query/dialect_terms_test.go`（新，8 条）：`TestSQLDialectOfMapsEveryDatabaseEngine`（含"新增引擎必须登记"那条：
+  遍历 `config.DatabaseProfileTypes`，谁漏了分支就落回 generic 并报错）、`TestSQLDialectOfNeverGuesses`（nil／API／SSH／`db2`／空串）、
+  `TestBuiltinTermsAreDialectScoped`（31 对正反）、`TestGenericBuiltinTermsCoverThePreAxisLists`、
+  `TestBuiltinTermsHaveNoDuplicateCandidates`、`TestBuiltinTermsHandOutIndependentSlices`（两条独立判据：跨方言不串词／交出去的必须是副本）、
+  `TestCompletionCatalogCarriesTheProfileDialect`（走真 `refresh`，看弹层候选）、`TestFormatSQLActionFollowsPageProfile`（走真「格式化」动作，含未连资产那一档）。
+
+**负对照九条逐条真跑红再改回绿**（每次都是 sed/perl 就地改一个字节级点位，跑完 `diff -q` 核对还原）：
+N1 从 `fmtDialects` 撤走 MSSQL → 并集锚点＋私有词泄漏两条红；N2 让未知方言落回空表 → `TestUnknownDialectFallsBackToGeneric` 红；
+N3 把 `RETURNING` 也喂给 MySQL → 端到端断行＋私有词两条红；N4 词表键改小写 → 大写键＋私有词两条红；
+N5 撤掉 `view.go:1657` 的接线 → `TestCompletionCatalogCarriesTheProfileDialect` 红（Oracle 档重新建议 `TOP`）；
+N6 `:1190` 改回硬传 generic → `TestFormatSQLActionFollowsPageProfile` 红（**这条是唯一能证到调用点的**，纯函数用例全都证不到）；
+N7 `builtinTerms` 直接交回共享 base 切片 → 副本判据红；N8 `sqlDialectOf(nil)` 猜一家 → `NeverGuesses` 红；
+N9 从 MSSQL 档撤走 `TOP` → 作用域表＋端到端候选两条红。
+
+**本批明确没做的一条（不是"顺手做完"，是另一次改动）**：**语法高亮的词表 `sql_highlight.go:70 hlKeywords` 仍是全局并集**，
+`top`/`limit`/`returning`/`session` 在任何一家页签里都会被着色。为什么单独留：着色只是颜色，代价却在一个 per-View 缓存上——
+`highlightTokens(text)` 没有方言参数（唯一读者 `:107`），而结果按 `v.hlText` 逐字比对复用（`view.go:154-156` 那份 token 缓存），
+加方言轴必须把方言并入比对键，否则换页签会读到上一页签的 token。这一改牵动编辑器像素面与 themecheck，
+风险与"两份候选表＋一个签名"不同批，按 §6.20.1 的顺序留给下一批，**不写成本批已完成**。
+（另：`oracle_profiler/tnsproxy.go:403` 那份 `sqlKeywords` 是跟踪面板抽 SQL 用的，与补全无关，本批未动。）
+
+**§8.3 全量实跑（2026-09-26）**：`gofmt -l internal cmd` 无输出；`go test ./internal/... ./cmd/studio -count=1` **15 个包全绿、0 失败**；
+`go vet` windows/amd64 与 windows/386 各零告警（两个 exit=0、输出 0 行）；`go run ./cmd/themecheck` **116 项 PASS / 0 FAIL / 22 图**
+——与上一批持平：**本批没有新增像素面**，格式化与补全都只改字符串内容，不改任何几何。
+
+**版本号仍未动**：`internal/version/version.go` 停在 `1.16.0+ui`；这一档与 §6.20.3 合并发版时才是 `1.17.0+ui`（改号与交付构建同一笔）。
+**实机侧**：本批 14 条判据全是离线的纯函数与动作路径，不连库、不新增像素面，但**仍有一条只有用户能验**（已记进 §10.3，
+是这批「实机未验六组」里的第 ⑥ 组，且**不需要凭据**）：请眼验的是口径而不是功能——Oracle／PG 页签里 `top`、`limit`
+这类别家关键字**不再被大写、也不再作为候选出现**，这是本批想要的变化本身，不是漏了个功能；读不读得惯由用户判。
+
+#### 6.20.5 第一批②「多结果集导航补齐」落地记录（2026-09-27，**代码与闸门已落，未发版**）
+
+**范围＝§6.20 表第 13 行点名的四件缺**：下拉列表、**"上一个"**、快捷键、每格的来源语句名，
+外加逐格导出的**命名与播报**。硬约束两条，都是先拍过的：
+**不做分页**（3.19 已把分页条整体撤掉，行数只由设置里的上限决定），以及待拍 ③
+「导出口径**不让位**：仍"导出＝屏幕内容"」——所以本批**没有**动导出序列化了什么，
+只让它报出"落盘的是第几份"并把文件名对上。
+
+**改了什么（生产代码，八处）**：
+
+| 位置 | 改动 |
+|---|---|
+| `sql_query/executor.go:25-28` | `ResultSet` 新增 `Statement int`（**1 基的语句序号**，0＝不记来源）与 `StatementText string`。记语句序号而不是结果集序号，因为一条语句可以产出多份结果 |
+| `result_nav.go:24-49` | `statementPreview`：折成一行、去尾分号、按 **rune** 截到 `statementPreviewRunes=48` 再加省略号（按字节截会把一个汉字劈开，而下拉是单行标签） |
+| `result_nav.go:42-49` | `attachStatementOrigin(results, ordinal, stmt)`：一次执行产出的**每**份结果共享同一序号。从 `executeQuery` 里抽出来，是为了让"一条语句多份结果"这条规则本身有闸门 |
+| `result_nav.go:52-158` | 四份文案的唯一来源：`shiftResultSet`（环绕，越界退回 0）、`resultSetOption(s)`（`结果集 2 · 语句 1：SELECT * FROM orders（23 行·已截断）`）、`resultSetSwitchText`（`已显示结果集 2/2（2 行），来自语句 2：…`）、`exportSetSuffix`/`exportSetLabel`/`exportDoneText`（文件名 `_set2`、状态栏 `已导出（结果集 2/2）: path`；少于两份时两处都**不报**，报一份反而让人以为还有别的） |
+| `view.go:1137-1160` | 原 `nextResultSet`（只有"下一个"）换成 `showResultSet(page, index)` ＋ `stepResultSet(delta)`：**状态每帧从当前页派生**，切换成功后才写状态栏，值没变就不刷（否则同一份重复点会反复改状态栏） |
+| `view.go:5747-5810` | `layoutResultBand` 左端排成 `结果集页签 · 上一 · 下拉 · 下一 · 执行消息`；`showSetSel := len(page.ResultSets) >= 2`——**只有一份结果时下拉根本不画**（§6.6.4 那条口径：唯一的可选项就是"不筛选"的哨兵，等于摆了颗结构上动不死的控件）；下拉宽度 200dp；两颗箭头的 `Disabled` 每帧跟着份数 |
+| `view.go:3135-3165` | `Alt+←` / `Alt+→` 直接导航。**不要求编辑器持焦**（用户点完表格某一格之后焦点就在网格上，限定持焦会让这条键一大半时间没反应且不响时没有提示）。为什么不是 Ctrl：gvcode 用 `key.Filter{Name: NameLeftArrow, Optional: ModShortcutAlt\|ModShift}` 认领了左右键（`third_party/gvcode/editor/event.go:211,213`），Windows 上 `ModShortcut == ModShortcutAlt == ModCtrl`（`io/key/mod.go`）⇒ Ctrl+← 与 Ctrl+Shift+← 已是编辑器的按词移动／选择，而 `gtx.Event` 是**先取走者赢**（`io/input/router.go:285` 会把命中的事件从队列删掉），挂 Ctrl 组合等于悄悄废掉编辑器导航。`Ctrl+Alt+←` 也不用——那是 Windows 显卡驱动的旋转屏幕热键 |
+| `view.go:2654-2690`、`2817-2830` | `exportResult` 取 `total, ordinal := len(page.ResultSets), page.ActiveResultSet+1`，把后缀与播报串带进后台协程（`exportCompletion` 新增 `label`）；`exportTargetPath` 多一个 `suffix` 参数。`_set` 前缀不是随手起的：防覆盖编号本身就是 `query_…_1.csv`，裸数字会和它撞成同一个形状 |
+| `internal/ui/icons/lucide_data.go:17-20` | 新增 `IconChevronLeft`（`"M 15 6 L 9 12 L 15 18"`＝`IconChevronRight` 沿 x=12 的镜像）。文件头写着 "Code generated from doc/index.html — DO NOT EDIT MANUAL"，但 `grep -o -i "chevron[a-z-]*" doc/index.html \| sort -u` 只有 `chevron-down` ⇒ **`IconChevronRight`／`IconChevronUp` 早就是手加的**，本行照同一先例 |
+
+**顺带查实并修掉的一个真缺陷（不在路线十三项里，是新闸门撞出来的）**：
+本页曾在 `View.Layout` 开头铺过一块**页级透传收起区**（`if 任一下拉开着 { 任何按下 → 四格全 Close }`），
+它缺了 SelectBox 自己那套 `processDismiss` 里的「按下落在主框内不算点外面」那道豁免（`select_box.go:176-181`，#141 就是为它修的）。
+后果是**点已展开的下拉主框关不掉**：按下那一帧页级那块先把弹层 `Close()`，抬起那一帧主框的 `Clicked()` 再判一次
+「未开→开」把弹层弹回来——正是 §6.6.4 之后用户还会报的"点两下才关得上"那一类。
+修法不是给它补豁免，而是**整块删掉**：`SelectBox` 早就各自带整窗透传收起区（`select_box.go:488-500`，
+走 `op.Defer` 才逃得开工具栏那条 44dp 裁剪），本包全量闸门在删掉后**仍全绿**（实测），说明它从头到尾是重复机制。
+`View.dismissTag` 那个字段随之删掉。负对照就是把那段补回去：`TestResultSetDropdownHighlightsSelectedRow` 立刻红在
+「再点一次主选择框没收起下拉」。
+
+**同一次变异里被证伪的一条（不写进代码注释里的因果，只写进文档）**：四格 `OnOpen` 的互斥钩子
+（`view.go:396-415`）**不承重**——把它们全删，本包全量闸门仍全绿。真正的互斥来自组件那条路。
+钩子**保留**：`Instance`/`Schema` 两格的候选由资产同步而来，空 APPDATA 的夹具里候选是空的、
+`len(s.Options) > 0` 让主框按下去根本不展开，所以那两格在离线闸门里既开不了也证不了岗。
+代码注释已改成这个口径，并明写"别照抄到别的模块去"。**这是一条待办**：要给那两格补互斥闸门，
+得先在夹具里塞真资产（走 `config.LoadProfiles()`，不抄取值表）。
+
+**闸门净增 14 条**（6 条纯函数 ＋ 8 条 `input.Router` 跨帧交互，全在 `sql_query/result_nav_test.go` 新文件）：
+
+- 纯函数：`TestStatementPreviewFoldsWhitespaceAndCaps`（折行／去尾分号／按 rune 截断且中文不劈开）、
+  `TestAttachStatementOriginNumbersByStatement`（同语句多份共享序号、不同语句不串号）、
+  `TestShiftResultSetWraps`（10 个用例：环绕、`|delta|>total`、越界下标、负下标）、
+  `TestResultSetOptionTextCarriesOrigin`（无来源那一档不许凭空造「语句 0」）、
+  `TestResultSetSwitchTextReportsTarget`、`TestExportSetNaming`（含 `query_1700000000_set2.csv`）。
+- 交互：`TestResultSetDropdownOpensAndPicks`（按下展开 → 点第二行 → 活动格／网格内容／页签标题／状态栏**四处一起**跟上）、
+  `TestResultSetDropdownHighlightsSelectedRow`（展开时高亮行＝正在显示那一行 ＋ **再点一次主框要收起**）、
+  `TestResultSetNavButtonsWrapByClick`（两颗都点得到、左右顺序对得上、首份按"上一个"环绕到末份）、
+  `TestResultSetAltArrowChord`（Alt+←/→ 生效，且 **Ctrl+→ 与裸 ← 不许被吃掉**——这两条是给编辑器留的负对照）、
+  `TestResultSetControlsAbsentForSingleSet`（单份结果：下拉不画、箭头标禁用、旧坐标点了没反应、不许写切换反馈；再回到两份时旗标必须自己跟上）、
+  `TestResultSetDropdownClosesOnOutsidePress`、`TestResultSetDropdownClosesSiblings`、
+  `TestExportFollowsActiveResultSet`（`_set2` 落盘、内容确实是第二份、状态栏报「已导出（结果集 2/2）」、Downloads 里只一份）。
+- 夹具两处：新 `navHarness(t)`（两条语句各一份结果，来源走**生产同一条** `attachStatementOrigin`），
+  以及 `resultPanelHarness.sweep()`（整窗扫命中点）。**`navHarness` 必须写 `page.Status`**：
+  结果框整条带子的可见性就是 `resultActivated()` ＝ `Status != ""`（`view.go:140-142`），
+  只调 `applyResults` 的夹具屏幕上根本没有结果框，而"扫不到命中区"的形状与"控件没画"一模一样——
+  本批前三条交互闸门就是这么假红了一轮，差点被当成缺陷去改生产代码。
+- 既有 `TestResultNextSwitchesDisplayedResultSet` 的扫描上界 `x <= 420` 改成 `sweep()`：
+  200dp 的下拉把「下一个」按钮推过了那个常数，写死坐标的闸门在布局改动下会以"扫不到"而不是"坏了"的形式红掉。
+
+**负对照五条真跑**（每次改一个点位，跑完 `diff -q` 核对还原）：
+N1 把页级收起区补回来 → `TestResultSetDropdownHighlightsSelectedRow` 红（"没收起下拉"）；
+N2 `key.ModAlt` 改成 `ModShift` → `TestResultSetAltArrowChord` 红；
+N3 `showSetSel` 的 `>= 2` 改成 `>= 1` → `TestResultSetControlsAbsentForSingleSet` 红（"单份结果时下拉仍在屏上并可展开"）；
+N4 `ResultNext.Disabled` 的 `< 2` 改成 `< 9` → **第一次跑仍全绿**：这条对照暴露了闸门太弱——
+`IconButton.Layout` 即便禁用**照样**登记命中区（`icon_button.go:41-52` 只不吃 `Clicked()`），
+所以"点了没反应"证不到旗标。补上「两份时两旗标必须为假／一份时必须为真」的 setup 自检＋正断言后，
+同一改动红在"两份结果时导航按钮已经是禁用态"。这一条按仓库口径记成**闸门被负对照倒逼加固**，不是对照失败；
+N5 四格 `OnOpen` 全删 → 仍全绿（⇒ 上面那条"钩子不承重"的结论）。
+
+**§8.3 全量实跑（2026-09-27）**：`gofmt -l internal cmd` 无输出；`go test ./internal/... ./cmd/studio -count=1`
+**15 个包全绿、0 失败**；`go vet` windows/amd64 与 windows/386 各零告警（两个 exit=0、输出 0 行）；
+`go run ./cmd/themecheck` **116 项 PASS / 0 FAIL / 22 图**——与上两批持平，且这次是**实测不是沿用**：
+`grep -c 'save(outDir'` 仍是 15 处字面量 ＋ 8 张 `module-*.png`，本批没有给 themecheck 加任何像素面
+（离屏渲染里 SQL 查询模块停在空页，结果条带根本不在屏上，新控件因此不可能改变计数）。
+
+**版本号仍未动**：`internal/version/version.go` 停在 `1.16.0+ui`；与 §6.20.3／§6.20.4 合并那一次交付才是 `1.17.0+ui`。
+
+#### 6.20.6 第一批④「执行计划一键入口」落地记录（2026-09-27，**代码与闸门已落，未发版**）
+
+**范围＝§6.20 表第 5 行**：取证那句「比路线说的便宜一半」在这里兑现——`EXPLAIN` 早就在白名单里
+（`script_exec.go:627`）、Oracle 跟踪页早就在跑 `DBMS_XPLAN`，真缺的只有 MSSQL 的 `SET SHOWPLAN_TEXT`
+和「一键」这个入口本身。所以本批**没有新造第三条执行路径**：新文件 `exec_plan.go`（310 行）只把现成的 SQL 接上，
+计划结果照样进 `applyResults`，于是 §6.20.5 那一整套多结果集导航（下拉、上一个/下一个、`Alt+←→`、来源语句、逐格导出）
+**对计划窗口免费成立**，没有另写一份。
+
+**三条口径就是这一族的全部风险面**，前两条来自已拍板的约束、不是本批新发明：
+
+1. **只出估算、绝不执行**：MySQL/PG 用**不带 `ANALYZE`** 的 `EXPLAIN`，MSSQL 用会话级 `SET SHOWPLAN_TEXT ON`
+   （该设置下语句只编译不运行）。**不加 `ANALYZE` 那一档**：它会真跑语句，一条 `UPDATE` 就是真更新，
+   医疗现场不能靠"用户记得没勾"。
+2. **不给 Oracle 加这一键**（待拍 ⑥ 的直接推论）：Oracle 唯一的估计划法是 `EXPLAIN PLAN FOR`，它**往 `plan_table` 写行**，
+   读完还得 `DELETE` 才不积垃圾，而 ⑥ 拍的是"本路线全程不新增删除/截断/改权限类动作"；
+   `DBMS_XPLAN.DISPLAY_CURSOR` 要语句先执行过并有 SQL_ID，不是"选中一段文本就能拿到的计划"。
+   这一档**明确拒绝并把两句理由写进状态栏**。
+3. **整段拒绝，不做部分成功**：脚本里只要有一条不可取计划的语句（`USE`、`SET …`、DDL）就整段报错，而不是跳过它取其余几条——
+   被跳过的那一条会**改变后面那条的计划**（`SET` 选项、`search_path`、`QUOTED_IDENTIFIER` 都进计划），
+   拿半个计划去判断"为什么走了表扫描"比没有计划更容易读错。
+
+**改了什么（生产代码，六处）**：
+
+| 位置 | 改动 |
+|---|---|
+| `exec_plan.go:36-64` | `planMode` 三档（`None`/`Explain`/`ShowPlan`）＋ `planRequest{Mode, Setup, Teardown, Run, Origins}`。摊成结构体而不是让调用方各自拼字符串，是因为**这一族的缺陷形状（少发一条收尾、前缀加了两遍）只在"发出去的语句序列"上看得见**，闸门要断的就是序列 |
+| `exec_plan.go:66-100` | `planModeOf`（MySQL/PG→`EXPLAIN`，MSSQL→`SHOWPLAN`，**其余一律 `None` 而不是猜**）与 `planVerbAllowed`（三家各自的可计划动词：MySQL 有 `REPLACE` 无 `MERGE`、PG 有 `MERGE`/`VALUES`、MSSQL 有 `MERGE`）。动词判据用 `mainSQLKeywordDialect`（`script_exec.go:588`）**而不是首词**：`WITH cte AS (…) SELECT …` 的动词是 `SELECT`，按首词会把全部 CTE 查询挡在门外 |
+| `exec_plan.go:102-135` | `planRequestFor`：方言→机制→切分（`splitSQLStatementsForProfile`）→逐条动词判定→拼前缀。**每一条报错都是给用户读的句子**（直接进状态栏），且报错时 `Run`/`Origins` 必为空——"整段拒绝"在**数据结构层面**成立，不是只写在文案里 |
+| `exec_plan.go:137-198` | 四处文案的唯一来源：`planUnsupportedErr`（Oracle 那两句理由）、`planStatementRefusal`（把"被跳过的语句为什么污染计划"写进句子，并点名第几条）、`planModeNote`/`planStatusText`（0/1/多份三档，多份必须指回 `Alt+←→`）、`planTruncatedText`（计划被掐断与结果被掐断是两件事：前者意味着树只画到一半，读的人会以为那就是叶子） |
+| `exec_plan.go:200-270` | `runPlan`：与 `runQuery` **同构**——同一条 `runningTabGuardText` 守卫（`view.go:732`，两颗按钮共用一句常量而不是各写一份字面量）、同一份 `resolveExecTarget` 作用域（`view.go:852`，计划里的非限定名必须解析到与执行**同一个**库/Schema）、同一套 `page.Running/Cancel/Epoch` 与代际回投（§6.20.3）。差别只有两处：**先算语句序列、算不出来就不拨号**（拒绝发生在 `buildDSN` 与拨号之前），以及回投写的是计划文案 |
+| `exec_plan.go:272-310` | `executePlan`：走 `withScopedConn`（`view.go:882`，与执行路径**同一条**连接与作用域语义，本批从 `executeQuery` 里抽出来共用）、Setup→逐条 Run→`defer` Teardown；来源记的是**用户写的那条**（`attachStatementOrigin(sets, i+1, req.Origins[i])`）而不是发出去的 `EXPLAIN …` |
+| `sql_toolbar.go:31-37`、`view.go:364/429/433` | 工具栏多一颗 `IconNetwork` 幽灵按钮（`Ghost=true`），**紧挨在「执行」右边**——同一类动作（都要连库、都按页签跑），区别全在文案里；执行中**不置灰** |
+
+**两处写法值得单独钉一下**：
+
+- **收尾为什么排 `defer` 而不是写在成功分支里**：今天这条连接出函数就丢，`SET SHOWPLAN_TEXT OFF` 看着多余；
+  但待拍 ② 已定"每页签独占一条物理连接"，那一天漏掉收尾会让**之后每一次执行都只返回计划**，
+  症状是"查询结果突然变成一串文本"。**这是给第二批提前打的桩，不是当下可感知的缺陷。**
+- **`OFF` 必须跟着一个没被掐断的 ctx**：实测 `database/sql` 会把已取消的 ctx **原样透传**给 `driver.ExecerContext`
+  （假驱动记到的 `canceled=true` 就是证据，见下面的 N3）。所以"序列里有 OFF"这一条断言对 `ctx` 版本**照样是绿的**——
+  只有 `canceled` 快照抓得到。这条闸门有两道牙正是因为这两种坏法不一样。
+
+**闸门净增 9 条**（新文件 `exec_plan_test.go`，655 行；本包 top-level 202 → **211**，全仓 745 → **754**），分三层：
+
+- **第 0 层夹具**：一个同时实现 `driver.ExecerContext`＋`QueryerContext` 的**记录型驱动**（`Prepare` 故意报错，
+  逼迫只走带 ctx 的那两条路；`scriptedDriverID` 复用 `executor_test.go`），把每一步的 `op/sql/canceled` 记下来
+  ⇒「到底发了哪几句话、按什么顺序、发出时 ctx 是什么状态」第一次成为可逐字断言的东西。
+- **第 1 层纯函数 2 条**：`TestPlanRequestForDialects`（**11 个 `t.Run`**：MySQL 逐条加前缀、PG 的 CTE 算 `SELECT`、
+  MSSQL 语句原样发＋ON/OFF、Oracle 拒绝含 `plan_table`、认不出的方言 `db2` 不猜机制、无资产、空文本、
+  `USE` 整段拒绝、DDL 整段拒绝、已手打 `EXPLAIN` 不套第二层、没写完的 `WITH`；
+  **每个报错用例还断 `len(Run)==0 && len(Origins)==0`**（部分成功就是被排除掉的口径），
+  **每个成功用例还断"没有 `ANALYZE`、`EXPLAIN ` 前缀没出现两遍"**）、
+  `TestPlanStatusTextShapes`（0/1/多份三档**精确**文案；多份必须含「3 份计划」「Alt+←→」「SET SHOWPLAN_TEXT，语句未执行」；
+  「未执行」三字单独断一次——它是用户判断"我有没有把生产库改了一遍"的唯一依据）。
+- **第 2 层发出序列 3 条**：`TestExecutePlanShowPlanSequence`（五步全序＋每格来源）、
+  `TestExecutePlanExplainPrefixesEachStatement`（``exec USE `gate`;`` → `query EXPLAIN SELECT 1` → `query EXPLAIN SELECT 2`，
+  而 `StatementText` 仍是用户写的 `SELECT 1`）、`TestExecutePlanTeardownIgnoresCanceledContext`（注入失败并在中途 `cancel()`）。
+- **第 3 层点击链路 4 条**：`TestPlanClickRunsOnCurrentTabAndStops`（黑洞端口：进执行中→页内状态「执行计划中...」→
+  `Epoch>0`→**`page.Cancel != nil`**→点「停止」掐得掉→回来是「执行计划失败」）、
+  `TestPlanButtonStaysClickableWhileQueryRuns`（不置灰＋守卫文案与「执行」逐字相同＋代际不动＋页内状态不被改写）、
+  `TestOraclePlanRefusalIsSynchronous`、`TestEmptyPlanScriptRefusesSynchronously`。
+
+**这一族换掉的一种证据（本批最贵的一条取证教训）：端口级"拨了几次号"在这个模块里不可归因。**
+初版那三条「拒绝不拨号」的闸门是数 TCP 握手的，实测红在一次假阳性上（`Oracle 那一档拨了 1 次号才拒绝`）。
+三路排查（放宽时序、资产名改成唯一、打全量 `runtime.Stack`）查清根因不在时序：
+`revealIn` 找命中点时要把工具栏那一排**逐个悬停扫过去**，而「美化」那颗的 `OnHover` 是
+`markCompletionsStale + scheduleCompletionWarm`（`view.go:143-150`），warm 自己就按页签资产起一条后台连接去列表
+（栈：`runCompletionWarm → buildCompletionSchemaFromProfile → schemaSnapshot → mysql.NewConnector`）；
+再叠上前一条闸门泄漏的、还停在 `net.Dial` 里的 goroutine，以及 `config.SetProfiles` 是**进程级全局**这三件事，
+「这颗按钮拨了号」和「没拨号」**两边都归因不到这颗按钮上**。
+处理方式是**换判据而不是换夹具**：改数能归因的三样——这一页同不同意执行（`Running`）、代际动没动（`Epoch`）、
+状态栏说的是哪句。端口选**没人监听**（`closedPort`），于是万一拒绝真挪到拨号之后，回来的是 `dial …` 文案，
+恰好被状态断言抓个正着。这段因果写在 `exec_plan_test.go:471-499` 的 `closedPort` 注释里，
+夹具的资产名也带上 `t.Name()`（`newPlanHarness`，`exec_plan_test.go:501-531`）。
+
+**负对照七条真跑**（每次只改一个点位，跑完 `cp` 还原并用 `diff -q` 核对；下面每条红字都是**本轮重跑**的原始输出）：
+
+| # | 变异 | 红在哪（原始输出节选） |
+|---|---|---|
+| N1 | 去掉 `"EXPLAIN "+stmt` 的前缀 | `exec_plan_test.go:287: Run = []string{"SELECT * FROM orders", "UPDATE t SET a = 1"}, want []string{"EXPLAIN SELECT * FROM orders", …}`（两个子用例）＋ `TestExecutePlanExplainPrefixesEachStatement`：``发出序列 = ["exec USE `gate`;", "query SELECT 1", "query SELECT 2"]`` |
+| N2 | Setup/Teardown 收成空 | `TestPlanRequestForDialects/SQL Server…`：`Setup = []string(nil), want []string{"SET SHOWPLAN_TEXT ON"}`；**并且 `TestExecutePlanShowPlanSequence` 一起红**：`发出序列 = ["exec USE [ERP];","query SELECT * FROM orders","query UPDATE t SET a = 1"] want […,"exec SET SHOWPLAN_TEXT ON",…,"exec SET SHOWPLAN_TEXT OFF"]` |
+| N3 | 收尾的 `context.Background()` 换回 `ctx` | `exec_plan_test.go:460: 收尾跟着已取消的 ctx 发出去了，等于没发：["exec USE [ERP];", "exec SET SHOWPLAN_TEXT ON", "query SELECT 1", "query UPDATE t SET a = 2", "exec SET SHOWPLAN_TEXT OFF"]`——**OFF 仍在序列里**，所以"发了"与"发得出去"确实是两条断言 |
+| N4 | 「拒绝挪到拨号之后」，**分两半跑、结果不同** | 只让 `planModeOf` 给 Oracle 返回 `planModeExplain`：`Running`/`Epoch` 两条**照旧绿**（`planVerbAllowed` 没有 Oracle 分支，仍是同步拒绝），只有文案两条红（`拒绝文案没说清这一档为什么没有一键，缺 "plan_table"`）；再把 `SELECT` 加进 Oracle 的动词档（这才是真的挪到晚退）→ 红在 `exec_plan_test.go:620: Oracle 的取计划被拒绝了，这一页却进入了执行中` ⇒ **「拒得早」与「拒得明白」是两条独立判据，这条闸门两半各守一边** |
+| N5 | 执行中把「执行计划」置灰（`v.Plan.Disabled = page != nil && page.Running`） | `exec_plan_test.go:596: 执行中把「查看执行计划」置灰了：本仓库的口径是拒绝要说出来，不是把按钮变灰` |
+| N6 | 删掉 `page.Cancel = cancel` | `exec_plan_test.go:573: 这一页的执行没登记自己的取消句柄，「停止」停不了它` |
+| N7 | 整段拒绝改成逐条 `continue`（部分成功） | 四个子用例红，关键那条是 `TestPlanRequestForDialects/会话语句整段拒绝`：`期望报错，实际拿到 {Mode:2 Setup:[SET SHOWPLAN_TEXT ON] Teardown:[SET SHOWPLAN_TEXT OFF] Run:[SELECT 1] Origins:[SELECT 1]}`——**那半份计划正是口径 3 排除掉的东西** |
+
+**两条"闸门自己不合格"的记录**（都已写进测试注释，不只是文档里说一句）：
+
+- `TestExecutePlanShowPlanSequence` **初版手搭** `planRequest`，于是 N2 第一次跑它毫无反应——手搭夹具把上游那一半
+  （「`planRequestFor` 忘了填 Setup」）从这条闸门的覆盖面里摘掉了，只剩纯函数那层在守。
+  改成 `req` **由 `planRequestFor` 现算**之后 N2 才让整条链子一起红（`exec_plan_test.go:348-353` 记的就是这个）。
+  **教训：交互/链路闸门要断的是"生产者→消费者"整条，夹具喂给下游的输入必须是上游的产物**，
+  否则一次上游变异只会红一层、甚至一层都不红。
+- N7 那条变异**第一次打上去编译不过**：`exec_plan.go:122:6: i declared and not used`——
+  `for i, stmt := range` 里的 `i` 只被那句 `return planStatementRefusal(i+1, …)` 用着。
+  补一个 `_ = planStatementRefusal(i+1, …)` 保住 `i` 才见到真红。**变异不编译不算证伪，要先让它进断言那一步。**
+
+**§8.3 全量实跑（2026-09-27，本轮重测而不是沿用上一批）**：`gofmt -l internal cmd` 无输出；
+`go test ./internal/... ./cmd/studio -count=1` **15 个包全绿、0 失败**（`sql_query` 60.1s、`ssh_terminal` 60.2s）；
+`go vet` windows/amd64 与 windows/386 各**实测 exit=0、输出 0 字节**；
+`go run ./cmd/themecheck` **116 项 PASS / 0 FAIL / 22 张图**（图张数按"本次运行新写入 temp 目录的 png 文件数"实数，
+不是照抄上一批的 22）。**本批没有新增像素面**，而且理由这次是查出来的而不只是"计数没变"：
+那颗新按钮长在 `layoutSQLToolbar` 里，而这一整条工具栏在 `len(v.pages)==0` 时**根本不排版**（`view.go:3500-3503`），
+themecheck 的离屏渲染恰好停在 SQL 查询模块的空态 ⇒ 截图里没有这颗按钮，计数自然不动。
+**这也是它归进 §10.3 实机判据的原因**：工具栏这排按钮从三颗变四颗，窄窗与高 DPI 下挤不挤，离线一条都证不到。
+
+**版本号仍未动**：`internal/version/version.go` 停在 `1.16.0+ui`；第一批这四笔（§6.20.3／§6.20.4／§6.20.5／§6.20.6）
+合并的那一次交付才是 `1.17.0+ui`，改号与交付构建同一笔。
+**本批一次真库都没连过**：三层闸门分别跑在黑洞 TCP＋真驱动（MySQL）、记录型假驱动（MSSQL/MySQL 序列）与
+纯函数上，Oracle 那一档连端口都没碰。实机要验的四条（MSSQL 的 `SET SHOWPLAN_TEXT` 权限与真实计划形状、
+MySQL/PG 的 `EXPLAIN` 列数与列名、第四颗按钮在 150/175/200% 下的排布、计划被行数上限掐断时那句提示读不读得懂）
+见 §10.3 同日那条，**都不需要凭据**。
+
+**收尾另做了一遍本文档的结构核对**（只改 markdown，不动一个字的事实）。两型只在渲染时才暴露的缺陷：
+表格单元格里的**裸竖线**会被 GFM 当成列分隔符，一行几千字符的记录因此从中间断开、后半段掉成纯文本；
+**反引号嵌套**与**跨软换行的代码跨度**在 CommonMark 里都不成立，症状是屏幕上露出一串裸反引号。
+两条机械扫描（① 按表头行的单元格数逐行比对，竖线计数要排除已转义的那种；② 逐行做一次"等长反引号定界"的配对扫描）
+共揪出**十一处**：**竖线断行六行**（第十一节五行：09-22 两行、09-24、09-25、09-27，加第五节「总体进度」表一行；
+形状就是 Go 里的 `a || b` 和菜单串 `a | b | c`，一律改成转义竖线）、**反引号嵌套三处**（6.3.5 那格 MySQL OUT 回读
+的列别名两侧，加本批 §6.20.6 自己写的两处 MySQL 反引号标识符，一律改成双反引号定界）、
+**跨行代码跨度两处**（6.3.4 那条 Flex 回报宽度、6.6.5 那条 themecheck 失败文案，改成跨度整体不跨行）。
+**修完两条扫描归零**（表格 0 处不一致、代码跨度 0 处不配对）。九处是本文档既有的，**两处是本批新写的 §6.20.6
+自己撞上的**——同一型错误在同一天犯第二次，说明它不是"以前手误"而是这份文档的常态风险。故把审计口径与两条规矩
+（**往表格行里写代码片段先转义竖线**、**代码跨度里要放反引号就改用双反引号定界**）记在这里，下一批写完照跑一遍。
+
+#### 6.20.7 第二批①「查询超时」落地记录（2026-09-27，**代码与闸门已落，未发版**）
+
+**范围＝§6.20 表第 2 行的后半**：§6.20.3 把执行状态搬进 `QueryPage` 时故意留下的一件事——查询路径**没有任何 deadline**。
+这一族要钉的不是"能不能取消"（§6.20.3 已钉），而是**§6.20.3 那张驱动表说的那件事实会成真**：
+MSSQL（go-mssqldb 1.7.2）与 PG（lib/pq 1.10.9）在预登录拨号阶段不认 ctx，黑洞端口上 5 秒都不回，
+于是"页签永远停在执行中、界面上没有任何一条路自己走得出来"在真库上是可达状态。
+
+**四条口径**（前两条是从 §6.20.3／§6.20.1 继承的硬约束，不是本批新发明）：
+
+1. **超时落在自己的等待上**：不能写成"给 ctx 加个 deadline 就完事"——deadline 只约束驱动肯认账的那一段。
+   到点由本工具自己把这一页从「执行中」放回来，**不等那条协程结束**；它之后真回来，那份结果由执行代际丢掉。
+2. **超时与「停止」共用同一条取消通路**：看门狗调的就是 `page.Cancel` 那个闭包本身，不另建第二套取消真值
+   （§6.20.1 第 2 条的硬约束）。
+3. **一次点击＝一个 deadline**：多语句脚本也算一次。「在转圈」的是这一页，拆成逐条 deadline 反而让
+   "总共等了多久"这个问题没有答案。执行计划那颗按钮共用同一份簿记（口径同 §6.20.6：只挂一边就是老路）。
+4. **档位是启动那一刻的快照，0＝不超时，默认 60 秒**：与熔断行数同一条纪律（设置在排版里改、执行在协程里跑），
+   所以改档位只影响下一次点击；「不超时」恢复的正是本批之前的行为。
+
+**改了什么（生产代码，六处）**：
+
+| 位置 | 改动 |
+|---|---|
+| `internal/config/appsettings.go:59-62`、`:154-156`、`:272-281`、`:404-412` | 新字段 `QueryTimeoutSec *int`（**指针**：显式 0＝不超时、nil＝没设置过，与 `QueryRowLimit` 同因）、`WithDefaults` 补 nil、`EffectiveQueryTimeoutSec()`（nil 与**负数**一起回落默认档——这一格是唯一那条不让页签永远停在「执行中」的保险，"手改成 -1 就没了这条保险"恰好是本项要修的症状态）、`DefaultQueryTimeoutSec = 60` 与 `QueryTimeoutUnlimited = 0` |
+| `sql_query/query_timeout.go`（新，97 行） | `tabRun{page,ctx,cancel,epoch,watchdog,timeout}` 一次建好、执行协程与看门狗都只读它；`beginTabRun` 绑 ctx→`page.Cancel`、推进代际、置 Running、**只有 `sec > 0` 才挂 `time.AfterFunc`**；`finish` 撤看门狗并交还 ctx；`releaseTimedOutRun` 只在 UI 线程跑；`queryTimeoutText` 一句里三样：等了多久、这一页现在的处境、去哪儿改这个数 |
+| `view.go:818`、`exec_plan.go:235` | 「执行」与「执行计划」两条路径都改成 `run := v.beginTabRun(page, "...")`——**簿记只有一份**，超时与取消、与 §6.20.3 的代际回投全走同一个结构体 |
+| `view.go:405-407`、`view.go:606-609` | 启动读一次偏好（用户可能从没打开过设置中心）；`SetQueryTimeoutSec` 只写内存字段——口径 4 的落点就在这两行之间 |
+| `settings/global_settings.go:57`、`:132`、`:186`、`:241`、`:404-416`、`:566-568`、`:591-593`、`:713`、`:1089`、`:1099-1112` | 树节点枚举、归组、标题与面包屑、六档档位表（`不超时／30 秒／60 秒／2 分钟／5 分钟／15 分钟`）、从偏好回灌下拉、下发给查询模块、树里那一行、详情页那一行 |
+| `ui/layout/shell.go:149-152` | `settingsView.SetQueryTimeoutChanged(queryView.SetQueryTimeoutSec)` 一行接线 |
+
+**两处写法值得单独钉一下**：
+
+- **`releaseTimedOutRun` 不写 `page.Duration`**：屏幕上留着的是上一次的结果，页脚那句「耗时」还指着它。
+  把这次的等待时长塞进去，读到的就是"这条查询 60 秒出结果"这种假话——而这正是会让人决定"要不要加超时"的那个数字。
+- **不新增锁**：看门狗到点先 `cancel()`、再把"放回来"这件事经 `enqueueLoadResult` 排进**既有那条 FIFO UI 队列**，
+  与结果回投同一条线程纪律。两条回调排同一个队列，先后唯一，所以互斥靠 `page.Running` 与 `page.Epoch` 这一对
+  已有判据就够（§6.20.3 留下的两把锁语义在这里第二次承重）。
+
+**闸门净增 18 条**（新文件 `sql_query/query_timeout_test.go` 约 460 行、新文件 `settings/query_timeout_test.go` 约 190 行，
+外加 `config/appsettings_test.go` 的一条与 round-trip 里的一处加断言）：本包 221→**232**、settings 60→**66**、
+config 45→**46**、全仓 top-level（PASS+SKIP）780→**798**。三层：
+
+- **纯函数 2 条**：`TestQueryTimeoutTextShape`（三样都要在，另断文案里没有没填上的 `%!`）、
+  `TestQueryTimeoutOptionMapping`＋`TestQueryTimeoutLabelsMatchValues`（档位表往返、单调、越界回落、
+  **默认档必须在表里**、**「不超时」档必须存在且等于 `config.QueryTimeoutUnlimited`**、标签上的数字必须等于这一档的值）。
+- **白盒 3 条**：`TestReleaseSkipsTabThatAlreadyFinished`（按调用次序直接喂 `releaseTimedOutRun`，钉 `Running` 判据）、
+  `TestReleaseSkipsTabOfSupersededRun`（钉**代际**判据——上一条钉不到它，理由见下）、
+  `TestNewViewTakesTimeoutFromPreferences`（起手档位三种取值各有归宿：没设置过→60、显式 0→0、手改负数→60）。
+- **跨帧点击链路 13 条**：主闸门（MSSQL 黑洞，**这条执行在测试里根本不会自己回来**）、
+  不补刀两条、迟到回投一条（含另一页上的正对照）、不超时档一条、执行计划档一条、快照口径一条、
+  旧计时器一条，加设置侧的落盘＋下发、回灌、整页排版、树里那一行。**方言是按每条要的形状挑的**：
+  证"放人不等驱动"必须用 MSSQL（驱动不认账），证"迟到的回投被丢掉"必须用 MySQL（约 10ms 真会回来），
+  用反了就是把空断言当证据。
+
+**这一族的形状：两条各自独立的防御，而不是一个判据。** 这是本轮最值钱的一条取证，也是那三条白盒闸门存在的全部理由：
+协程收尾的 `run.finish()` 会 `Stop()` 掉还没到点的看门狗，`releaseTimedOutRun` 开头又按 `Running` 与代际让路。
+**单摘任何一道，端到端那两条都还绿**（实测：只摘 `Stop()` ⇒ 全族绿；只摘任一道判据 ⇒ 端到端那条绿、
+只有对应的白盒红）。所以本批把"两条一起摘"写成两条闸门的正证（N7／N8），把"每一道单独承重"交给两条白盒（N4／N5），
+而不是假装一条端到端闸门能钉住两道防御。`Stop()` 单独摘掉为什么全绿也说清了：它守的是资源与噪声
+（一条到点就往没人再消费的队列里塞回调的计时器），行为后果被代际判据**完全**掩盖——于是它的红证据只能在合摘时出现（N7）。
+
+**负对照十九处真跑**（每次只改一个点位，跑完 `cp` 还原并 `cmp` 核对字节；下面每条红字都是**本轮**原始输出）：
+
+| # | 变异 | 红在哪 |
+|---|---|---|
+| N1 | 摘掉看门狗（`sec > 0` 改成 `sec > 0 && false`） | 两条同时红：`query_timeout_test.go:82: 黑洞端口上这一页到 8.0482073s 仍停在执行中：看门狗没把它放回来（status=""）`、`:398: 取计划这一页到 8.0526742s 仍停在执行中` |
+| N2 | 到点只 `cancel()`、不投递放回（删 `enqueueLoadResult` 那一行） | 与 N1 **同样两句**红字 ⇒ 在 MSSQL 那一档上，"取消了"什么也换不来，放回靠的是第二次投递 |
+| N3 | 单位换算写错（`time.Second` 换成 `time.Millisecond`） | `:93: 只等了 53.4041ms 就结束，不像 1 秒档看门狗放的，更像驱动自己回了`——主闸门先问"是谁放的"再问"等了多久"，这个顺序在这里抓到了快失败回投冒充超时 |
+| N4 | 摘掉 `!page.Running` 那半道判据 | `:204: 已结束的一页被推进了代际: 3 -> 4`（白盒那条） |
+| N5 | 摘掉代际那半道判据 | `:240: 上一轮看门狗推进了新一代的代际: 2 -> 3`（另一条白盒） |
+| N6 | 两道判据一起摘（整个 `if` 换成 `if false`） | `:204` 与 `:240` 两条白盒一起红 |
+| N7 | `Stop()` 与代际判据**合摘** | `:282: 上一轮那只 1 秒看门狗放掉了正在跑的第二轮（status="执行超时：等待 1 秒未返回…"）`＋`:240` |
+| N8 | `Stop()` 与 `Running` 判据**合摘** | `:160: 已经结束的页签被到点的看门狗改口了: "查询失败: context canceled" -> "执行超时：等待 1 秒未返回…"` |
+| N9 | 超时顺手写 `page.Duration` | `:108: 超时写进了耗时 1s，会让页脚那句「耗时」指错对象`＋`:347: 页 0 留下了迟到的耗时 1s` |
+| N10 | 放回时不交还取消句柄（撤 `page.Cancel = nil`） | `:100: 超时放回后页签仍留着 cancel`＋`:404: 取计划超时后页签仍留着 cancel` |
+| N11 | 「不超时」档也挂看门狗（`sec > 0` 改成 `sec >= 0`） | `:364: 点「执行」没跑起来: "执行超时：等待 0 秒未返回…"`——0 秒档当场把这一页放走 |
+| N12 | `runPlan` 改回自己 `context.WithCancel`、不调 `beginTabRun` | **只有** `:398` 那条红，另两条点击闸门照旧绿 ⇒ `TestPlanTabAlsoTimesOut` 有独占覆盖面，不是重复闸门 |
+| N13 | 删掉 `view.go:407` 那次启动读数 | `:443: 无偏好文件时起手档位=0，期望默认 60`——起手 0 等价于"保险静默失效" |
+| N14 | 把"改档位"实现成立刻生效（`SetQueryTimeoutSec` 当场把手上那一页放回可用） | `:425: 档位改到了正在跑的那一次（等了 628.482ms 就放回，应按启动时的 3 秒档）` |
+| N15 | 设置侧撤掉 `persistSettings` 那一行 | `settings/query_timeout_test.go:96: 持久化后的值=60，期望 30`（内存改了、文件没改） |
+| N16 | 设置侧撤掉下发那一行（保留落盘） | `:93: 下发给查询模块的值=60，期望 30`——N15／N16 各红一句，说明"写文件"与"通知视图"没被混成一句话 |
+| N17 | 档位标签与值脱钩（`{120, "2 分钟"}` 写成 `"3 分钟"`） | `:69: 档位 120 秒的标签="3 分钟"，期望 "2 分钟"` |
+| N18 | 默认档从表里挪走（`{60, "60 秒"}` 换成 `{45, "45 秒"}`） | `:36: 未知档位=0，期望回落默认 60`——**回落落到了第 0 档「不超时」**，正是那两条"必须在表里"的断言要盯的形状 |
+| N19 | 删掉设置树里 `layoutTreeLeaf(nodeQueryTimeout)` 那一行 | **既有 5 条全绿**，只有新加的源码扫描那条红：`:183: nodeQueryTimeout 在树里排了 0 行，期望恰好 1 行` |
+
+**N18 与 N19 各留下一条规矩**：
+
+- 档位表里那一档 60 刻意写成**字面量**而不是 `config.DefaultQueryTimeoutSec`。为这条补了一处变异实测：
+  把 `{60, "60 秒"}` 改成 `{config.DefaultQueryTimeoutSec, "60 秒"}` 之后**全族绿**——常量改成多少表里就是多少，
+  "默认档必须在表里"那条断言就成了恒绿废话。这条实证写进了 `global_settings.go:407-409` 的注释。
+  同一型恒绿在 `WithDefaults` 上也撞了一次：只删 `WithDefaults` 里补 nil 那一行**全绿**，
+  因为 `EffectiveQueryTimeoutSec` 自己还兜着 nil——两道兜底各摘一道行为不变，闸门钉的是合起来的读数（如实记下，不补假证据）。
+- **N19 是本批补出来的一条覆盖面空洞，而且不属于本批**：详情页的分组标题、节点标题与面包屑全来自
+  `groupOfNode`／`selectedNodeTitle`／`selectedNodeHint` 这三个 switch，**把树里那一行删掉一个字都不会变**——
+  熔断行数（§6.10）与监控采集间隔（§6.16）的既有闸门同样是这个形状。补的 `TestDatabaseGroupLeavesAllHaveTreeRows`
+  扫源码要求那一组三个叶子各排恰好一行、且落在数据库组与下一组之间。代价写在注释里：它认的是字面写法，
+  改调用签名会红在这里（红得明白，不是恒绿）。
+
+**一条夹具教训（本轮撞的）**：`newPage` 把新页签插到 `v.pages` 的**队首**并激活下标 0（`view.go:2522`），
+所以 `TestLateResultAfterTimeoutStaysSilent` 里"另一页上的正对照"若按下标取 `v.pages[len-1]`，
+拿回来的正是刚被超时放回的那一页——两条闸门读写同一个结构体，红一句"页 0 被迟到的回投改写"，
+而生产代码一个字没错。修法是取新页一律经 `v.currentPage()`，并加一条 `second == first` 的前置守卫把它钉住
+（同型坑见 `gio-pointer-hit-test-invariant` 那条记忆里"夹具交出活 `v.pages`"一节）。
+
+**shell 那一行接线为什么不补闸门**：`internal/ui/layout/monitor_interval_test.go` 的先例是"NewShell 里注册时
+立即下发一次"必须验，因为那两个监控页当时**不自己**读偏好。本项不同——`View` 起手就读偏好（`view.go:407`，N13 红），
+所以在 shell 层再断"NewShell 之后读数正确"是**恒绿**的（回调丢了也有那条读数顶着），钉不到接线。
+链路改成两条各自可归因的闸门：设置侧 `TestQueryTimeoutSelectPersistsAndNotifies`（改了会下发）＋
+执行侧 `TestNewViewTakesTimeoutFromPreferences` 与 `TestTimeoutSettingOnlyAffectsNextRun`（下发进来真的生效）。
+为此一度加过一个导出的 `QueryTimeoutSec()` 读数器，**已撤**——没有可归因的消费者就留死代码。
+
+**§8.3 全量实跑（2026-09-27，本轮重测）**：`gofmt -l internal cmd` 无输出；
+`go test ./internal/... ./cmd/studio -count=1` **15 个包全绿、0 失败**（`sql_query` 64.9s、`ssh_terminal` 52.0s、`settings` 19.0s）；
+`go vet` windows/amd64 与 windows/386 各**实测 exit=0、输出 0 字节**；
+`go run ./cmd/themecheck` **116 项 PASS / 0 FAIL**，图张数按"temp 目录里本次新写入的 png 实数"数得 **22**
+（23 个新文件里剔掉一个上一轮留下的 `marker.png` 标记文件）。**本批净增 0 项像素断言／0 图**，因果与 §6.20.6 同一句：
+这一族没有新控件——超时改的是回调与档位，屏幕上多出来的只有状态栏那句话，而那句话在 `len(v.pages)==0` 的空态里不排版。
+
+**版本号仍未动**：`internal/version/version.go` 停在 `1.16.0+ui`；按待拍 ⑤，第二批（本项＋事务与会话＋#3 便宜那一半）
+合并的那一次交付才是 `1.17.0+ui`，改号与构建同一笔。
+**本批一次真库都没连过**：黑洞 TCP 端口（只 `Listen` 不 `Accept`）＋真驱动造"真的还在跑"，不猜凭据、不碰任何真实库。
+实机要验的四条（真实慢查询到点之后服务端会话是否还在、`不超时`档在真库上是否还挂死、改档位是否只影响下一次点击、
+MSSQL／PG 拨号期不认 ctx 时那句文案读不读得懂）见 §10.3 同日那条，**都不需要凭据**。
+
+#### 6.20.8 第二批②「页签保持连接」落地记录（2026-09-27，**代码与闸门已落，未发版**）
+
+**范围＝§6.20 表第 1 行的「会话连接」那一半 ＋ 待拍 ② 已定形态**：每页签独占一条物理连接、默认 10 分钟空闲回收、
+页签上显示服务端那个编号。起点是取证那一行钉的形状——`executeQuery` 每次点「执行」都 `sql.Open` → `Conn` → 出函数
+`Close()`，于是 `#temp`／`CREATE TEMP TABLE`／`ALTER SESSION SET NLS_*`／`SET DATEFORMAT` 这类**会话级状态跨点击留不住**，
+每次执行重新登录一遍，而想按服务端会话去查自己那条连接时**没有一个可报的数字**。
+
+**事务模式（用户显式 BEGIN／提交／回滚）不在这一批**，理由写在 `session.go:39-41`：它要在工具栏那排加动作按钮，
+而排布只有真机能判（§6.20.7 实机第 ③ 条同一条理由）。这一批把它的前提做出来——会话级回滚安全网＋"一条连接、一个可报名字"。
+**同日下一批已经补上这一档，落地记录见 §6.20.9**：上面这两句是本批当时的口径，不是当前状态。
+
+**四条口径**（1:1 对应待拍 ②，第 3、4 条是落地时补的）：
+
+1. **一个页签一条物理连接**，与执行状态一样按页签存（§6.20.3 那次「状态搬家」是它的前置）。切页签、改 SQL、反复执行
+   都不重拨；**换资产、换连接类型、改连接串、换目标库/Schema、换驱动**才重拨（`matches` 那五项）。少任何一项的症状都是
+   "查询发到一条不是用户以为的那条连接上"——比不重拨更坏。
+2. **没有执行的时候才计时**：空闲满一个档位才回收，正在跑的那一条不会被回收手掐断。这是"现场挂着五六个页签、
+   而按院采购的许可可能按会话计数"与"临时表要跨点击活着"之间的折衷，两头都在设置里给得出话。
+3. **失败的那一次不留会话**：取消、超时、执行报错三种收尾都把会话关掉，下一次点执行重拨。**理由不是省事**——
+   ctx 取消之后 `database/sql` 把那条专用连接判死还是留着**取决于驱动**，而本批一次真库都没连过、验不了；
+   用一次重拨换掉"第二下点执行报 broken pipe"。
+4. **「不保持」（idle=0）就是本项之前的行为**：每次执行结束断开，残余事务由服务端随断连回滚。留着这一档是因为
+   持久会话不是纯收益，现场要能一句话关掉它。
+
+**改了什么（生产代码，八处）**：
+
+| 位置 | 改动 |
+|---|---|
+| `sql_query/session.go`（新，467 行） | `pageSession` ＝一条页签独占的 `*sql.Conn`。身份五项（driver／**DSN 摘要**／资产名／连接类型／作用域，`:57-61`）、`matches:98`、`sessionFor:126`（**只在 UI 线程**写 `page.sess`）、`borrow:158`（必要时拨号＋切作用域）、`giveBack:206`（`keep=false` 直接关；`keep=true` 先发安全网再挂回收）、`armIdleLocked:260`、`closeLocked:285`、`dropSession:314`（**`TryLock` 拿不到就只落 `closing` 标记**）、`dropPageSession:337`、`dropAllSessions:346`、`sessionIdentity:357`（只读原子）、三份方言 SQL（`sessionIdentitySQL:372`／`sessionGuardRollbackSQL:416`／`sessionIDLabel:429`）、`withSessionConn:451`（`sess==nil` 就退回 `withScopedConn` 那条旧路） |
+| `view.go:130`、`:291-294`、`:416`、`:620-632`、`:675`、`:851+853`、`:988+993`、`:2760` | 页签长出一个 `sess` 字段；档位字段＋启动读偏好；`SetSessionIdleSec` **只写内存字段**（改档不断活会话，见下）；`Shutdown` 里 `dropAllSessions()`；`runQuery` 在**点下去那一刻**取会话、把指针当**协程参数**传进去（不是让协程回头读页签字段）；`executeQuery` 改走 `withSessionConn`；`closePage` 摘掉这一页的会话 |
+| `exec_plan.go:241+243`、`:278+280` | 「执行计划」与「执行」**共用同一条会话**（同一条 `sessionFor`、同一份 `withSessionConn`）。只接一边就是"点了计划、临时表没了" |
+| `sql_toolbar.go:85-92` | 那一格尾部加**服务端编号**，且**只在读得到时出现**：没执行过、「不保持」、或问编号失败 ⇒ 整段不画（原样是本批之前那句「行 1, 列 1 ｜ UTF-8 ｜ T-SQL」） |
+| `config/appsettings.go:63-67`、`:162-164`、`:292-303`、`:435-445` | `SessionIdleSec *int`（**指针**：显式 0＝不保持、nil＝没设置过，与超时／行数同因）、`WithDefaults` 补 nil、`EffectiveSessionIdleSec()`（nil 与负数一起回落默认档）、`DefaultSessionIdleSec = 600` 与 `SessionIdleOff = 0` |
+| `settings/global_settings.go:58-60`、`:135`、`:191-192`、`:248`、`:456-506`、`:628-629`、`:645-657`、`:779`、`:1125-1126`、`:1163-1168`、`:1178-1190` | 树节点、归组、标题「页签保持连接」、面包屑、六档表（`不保持／1 分钟／5 分钟／10 分钟／30 分钟／1 小时`，**10 分钟那一档写的是字面量 600**）、从偏好回灌、下发给查询模块（与行数／超时共用 `notifyQuerySettings`）、树里那一行、详情页那一行 |
+| `settings/view.go:205`、`:230`、`:366-367`、`:437-445` | 下拉字段、回调字段、初始化与宽度、`SetSessionIdleChanged`（**注册时立即下发当前值**） |
+| `ui/layout/shell.go:153` | `settingsView.SetSessionIdleChanged(queryView.SetSessionIdleSec)` 一行接线 |
+
+**四处写法值得单独钉**：
+
+- **UI 线程一律不许排队等那把拨号锁**：`mu` 里做 `sql.Open`＋`Conn`，而 §6.20.3 实测 MSSQL／PG 对黑洞端口的预登录
+  拨号 **5 秒不响应 ctx**。工具栏每帧要读编号、关页签与 Shutdown 要碰这条会话——它们若去抢那把锁，症状不是
+  "这一页还在连"而是**整个窗口钉住**，且 nobody knows how long。所以界面上要读的两样走原子：`id`（编号副本）、
+  `closing`（"已经没人认领了，拿到锁就关"）、`closed`；`dropSession` 用 `TryLock`，拿不到就只落标记，
+  由 `borrow`／`giveBack` 在收尾时按它把连接放掉。**代价说清**：读到旧编号的最坏结果是那一格晚一帧，而这是
+  一次拨号与一整个窗口之间唯一能付的价。
+- **安全网只在「保持」那一档发**，且**排在用户那句之后**（`TestGuardRollbackSentAfterKeptRun` 断的是整段发出序列，
+  不是计数——计数看不出发反了）。三家各一句：MSSQL `IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION`，
+  MySQL/PG/Oracle 裸 `ROLLBACK`。**只有 MSSQL 要包判据**：没有活动事务时裸 `ROLLBACK TRANSACTION` 报 **3903**，
+  那会把一次**已经成功**的执行拖成收尾失败。错误一律不看（`execGuardLocked`），因为它只是条"如果开着就收掉"的保险。
+- **DSN 不留原文**：`sessionDSNHash` 取 `sha256(driver ‖ 0x00 ‖ dsn)`，日志键只到摘要前 8 位（`sessionKey`）。
+  这一族里连接串本来就会被存进字段、被拼进日志，而它带口令。
+- **问编号那一句挑的是只读本会话的那一族写法**（`@@SPID`／`CONNECTION_ID()`／`pg_backend_pid()`／
+  `SYS_CONTEXT('USERENV','SID')`）：**刻意不查** `sp_who`、`v$session`、`pg_stat_activity`、`sys.dm_exec_sessions`
+  ——那几样要额外权限、且未必读得到自己。现场常用的只读账号读不到时的行为是**那一格整段不出现**，
+  而不是把一次正常执行说成失败（`TestIdentityQueryFailureStillKeepsSession`）。
+
+**闸门净增 35 条**（新文件 `sql_query/session_test.go` 1,159 行、新文件 `settings/session_idle_test.go` 157 行，
+外加 `config/appsettings_test.go` 的一条与 round-trip 里的一处加断言）：本包 PASS 232→**261**（29 条，其中
+`TestSessionRedialsWhenIdentityChanges` 带 5 个子用例）、settings 66→**71**（5 条）、config 46→**47**（1 条）、
+全仓 top-level（PASS+SKIP）798→**833**。三层：
+
+- **纯函数 6 条**：三份方言 SQL 各一条（问法、安全网、标签叫法）、摘要不可逆且不含 DSN 片段一条、
+  `matches` 五项逐条＋关掉的不再可复用一条、日志键不含 DSN 一条。
+- **白盒／资源 12 条**：一页一拨、五种身份变化各重拨一次、失败与取消各掉一条会话、「不保持」走一次性旧路、
+  空闲到点关闭、**回收不许掐正在跑的那一条**、档位为 0 时不许挂出立刻到点的计时器、安全网在序列里的位置、
+  忙时 drop 只落标记、问编号失败仍保留会话、作用域失败掉会话。
+- **跨帧点击链路与线程纪律 17 条**：点「执行」与点「执行计划」各自在**点击那一刻**认领会话（含「不保持」那一档
+  不给认领）、两条路径共用同一条、工具栏那格显示与不显示的三种形状、`sessionIdentity` 与 `dropSession`
+  **不抢那把拨号锁**（两条各断一个 200ms／2s 的时间墙）、关页签摘会话、`Shutdown` 收全部、
+  改档位不断活会话、`NewView` 起手读偏好，加设置侧的落盘＋下发、回灌、整页排版、默认档与「不保持」在表里。
+
+**本轮最值钱的一条：一道"看起来在测、其实什么都没测"的闸门**（这是夹具的错，不是实现的错）：
+`TestIdleReaperSkipsBusyRun` 原本的形状是"挂一个短档位 → 让一次执行堵在黑洞上 → 等到点"，实测**两处变异全绿**
+（`reaper-ignore-busy` 撤掉 `if s.busy` 那道判断、`reaper-no-rearm` 撤掉重排队那一行）。根因读代码才看见：
+**计时器只在 `giveBack` 里挂**，所以一次从没成功过的执行**根本不会挂表**，`if s.busy` 那一段**永远走不到**。
+修法是把夹具改成两段——第一段成功收尾（这才挂上表），第二段才是堵着的长跑——改完 `reaper-ignore-busy`
+立刻真红：`session_test.go:706: 正在跑的那一条被空闲回收掐断了（会话被标成已关闭）`。
+同一次变异还顺手证伪了自己写的代码：`if s.busy { armIdleLocked(); return }` 里那句**重排队不承重**，
+因为执行结束时 `giveBack` 一定会重新挂表（保持）或把连接关掉（不保持），在这里再挂一个只是把一次长跑变成
+每档一次的空转 ⇒ **那一行删掉**，注释改成"什么都不做"的真理由。**记这一条的判据**：证"回收不许掐正在跑的"
+必须让**上一次**先挂上表，而"重排队"在这个形状里是死代码。
+
+**负对照二十五处真跑**（每次只改一个点位，跑完写回原文；下面每条红字都是**本轮**原始输出）：
+
+| # | 变异 | 红在哪 |
+|---|---|---|
+| N1 | 「不保持」那一档也建会话（`sessionFor` 少了 `SessionIdleOff` 那半句） | 两条同时红：`session_test.go:639: 「不保持」两次的拨号数=1，期望 2（每次一条）`、`:1103: 「不保持」那一档也给页签挂了会话对象` |
+| N2 | `matches` 去掉资产名那一判 | `:557: 换资产 之后拨号数=1，期望重拨成 2（旧连接被当成可复用的了）` |
+| N3 | 去掉连接类型那一判 | `:557: 换连接类型 之后拨号数=1…` |
+| N4 | 去掉作用域那一判 | `:557: 换目标库 之后拨号数=1…` |
+| N5 | 去掉 driver 那一判 | **全绿**——见下面那段解释 |
+| N6 | 复用判断不看 `closed` | `:452: 已经关掉的会话又被认作可复用（症状是拿一条已释放的连接去执行）`＋`:592: 下一次执行失败: sql: connection is already closed` |
+| N7 | `giveBack` 不按 `closing` 标记放掉 | `:796: 执行收尾时没按标记把连接放掉，服务端留下一条没人认领的会话` |
+| N8 | `giveBack` 忽略 `keep=false` | `:585: 执行失败之后服务端还挂着 1 条连接（下一次点执行会撞状态不明的旧连接）` |
+| N9 | `borrow` 开头不看 `closing` | `:980: 带着「该关了」标记的会话仍交出连接` |
+| N10 | 安全网不发（`_ = guard`） | `:511: 安全网发了 0 次，期望每次成功收尾各一次`＋`:754: 安全网发了 0 次…：留着的事务带锁没人收，或每次多付一个往返` |
+| N11 | MSSQL 安全网退化成裸 `ROLLBACK` | `:356: MSSQL 的安全网缺 @@TRANCOUNT 判据: "ROLLBACK"（裸 ROLLBACK 在无事务时报 3903）`＋`:757: 发出去的 ROLLBACK 次数=0，期望走的是带 @@TRANCOUNT 判据那一句` |
+| N12 | 回收回调不看 `busy` | `:706: 正在跑的那一条被空闲回收掐断了（会话被标成已关闭）`（**这一条是本轮修好夹具之后才红的**） |
+| N13 | `armIdleLocked` 接受 0 秒档 | `:734: 档位为 0 时挂出了一个立刻到点的计时器，正在用的连接被自己关掉` |
+| N14 | `closeLocked` 不清编号副本 | `:673: 会话回收后工具栏还画着编号 "mssql"/"57"：那是指向不存在对象的号码`＋`:1047: 会话已关却还画着编号: "行 1, 列 1 \| UTF-8 \| T-SQL \| SPID 57"` |
+| N15 | 读编号改成抢那把锁 | `:944: sessionIdentity 等在一把拨号占住的锁上：整个窗口会因此钉住` |
+| N16 | `dropSession` 用 `Lock` 而不是 `TryLock` | `:969: dropSession 被拨号那把锁堵死了` ＋ `panic: test timed out`（这一条的红**是时间墙而不是取值**，见下） |
+| N17 | `dropSession` 忙时不返回 | `:789: 正被一次执行用着的连接被当场关掉（另一头正在读它）` |
+| N18 | 问编号时只接 `string` | `:519: 工具栏该读到 MSSQL/57，got "mssql"/""（整数扫描到 any 再 fmt.Sprint 那条通路断了）`——**MSSQL 的 `@@SPID` 回的是整数**，只接 `string` 就是"永远读不到、而且不报错" |
+| N19 | `keep` 判据不看 `ctx.Err()` | `:620: 取消之后服务端还挂着 1 条连接：被掐断的那条状态不明，下一次执行会撞上它` |
+| N20 | 一次性旧路被摘掉（`withSessionConn` 里 `nil` 直接报错） | `:635: 第 1 次执行失败: sql: connection is already closed` |
+| N21 | 复用路径每帧重发作用域 | `:502: 作用域那一句发了 3 次，期望只在拨号后发一次（复用路径每次多付一个往返）` |
+| N22 | `NewView` 不读偏好（写死默认常量） | `:1151: 显式「不保持」没读进来，起手档位=600` |
+| N23 | `runQuery` 不认领会话 | `:1082: 点「执行」没给这一页认领会话（会话模式在真实点击路径上没接上）` |
+| N24 | `runPlan` 不认领会话 | `:904: 点「执行计划」没给这一页认领会话（计划与执行各走一条连接）` |
+| N25 | 工具栏读的是 `nil` 页签 | `:1039: 工具栏没画会话编号: "行 1, 列 1 \| UTF-8 \| T-SQL"` |
+
+**N5 是全族唯一一条实测全绿的变异，而且它证的是注释里那句话**：把 `matches` 里 `s.driver == driver` 摘掉，
+五条子用例一条都不红——因为**驱动名本来就在摘要里**（`sha256(driver ‖ 0x00 ‖ dsn)`），换驱动必然换摘要。
+于是这一判在功能上被摘要**完全覆盖**。那一行**留着**，但注释不许再把它写成独立判据：它是五项里最便宜的一次比较，
+去掉它省不下任何东西、却让"driver 不在摘要里"那种改动失去防御。**这条绿不是没测，是覆盖了两次**——
+与 §6.20.7 那三条绿同一口径记账（当时能删的两条已删，剩下这条删不得）。
+
+**N16 的红形状值得单记**：它不是"值不对"，是**这条闸门跑不完**（`panic: test timed out after 60s`）。
+一个只断取值的服务在"锁被占住"这件事上会永远挂在那里，所以夹具必须自带时间墙（`select` 加 `time.After(2s)` 先
+`t.Fatal`），红字才落在「dropSession 被拨号那把锁堵死了」这一句上，而不是落在 Go 运行时的 goroutine 堆栈上。
+
+**一条实现教训（本批撞的）**：`TestClickPlanTakesSessionAtClickTime` 的第一版断的是"取计划失败之后会话应当被丢掉"，
+**实测红**——但那不是产品缺陷：一次**拨不通**的会话既没挂计时器也不持任何资源，留着它只为下一次点击省一次
+`sql.Open` 的构造。第一版把"失败的执行不留会话"（口径 3，说的是**已经拨通之后**的失败）错读成了"拨号失败也要撤认领"。
+改成钉两件事：点击那一刻真的认领了会话（`page.sess != nil`），以及**拨不通之后页签上仍是同一条空壳会话、
+那一格不画编号**。口径 3 的真正落点在 `giveBack`，由 N7／N8／N19 三条变异钉住。
+
+**shell 那一行接线为什么不补闸门**：与 §6.20.7 同一条理由，且这里更硬——`View` 起手自己读偏好
+（`view.go:416`，N22 会红），所以在 shell 层断"NewShell 之后读数正确"是恒绿的（回调丢了还有那条读数顶着），
+钉不到接线本身。链路拆成两条各自可归因的闸门：设置侧 `TestSessionIdleSelectPersistsAndNotifies`（改了会下发）＋
+执行侧 `TestNewViewTakesSessionIdleFromPreferences` 与 `TestIdleSettingChangeDoesNotDisconnectLiveSession`
+（下发进来真的生效、且只影响下一次挂表）。
+
+**§8.3 全量实跑（2026-09-27，本轮重测）**：`gofmt -l internal cmd` 无输出；
+`go test ./internal/... ./cmd/studio -count=1` **15 个包全绿、0 失败**（826 条 PASS ＋ 7 条 SKIP，
+`sql_query` 68.5s、`ssh_terminal` 51.4s、`settings` 19.1s）；`go vet` windows/amd64 与 windows/386 各实测 exit=0、
+输出 0 字节；`go run ./cmd/themecheck` **116 项 PASS / 0 FAIL**，图张数按"temp 目录里本次新写入的 png 实数"数得 **22**。
+**本批净增 0 项像素断言／0 张图**，因果与 §6.20.6／§6.20.7 同一句：这一族没有新控件——屏幕上多的只有工具栏
+那一段编号，而它长在 `layoutSQLToolbar` 里，`len(v.pages)==0` 时整条工具栏不排版，themecheck 恰好停在空态；
+设置树里那一行也不在像素夹具的覆盖面里。
+
+**版本号仍未动**：`internal/version/version.go` 停在 `1.16.0+ui`；按待拍 ⑤，第二批合并的那一次交付才是 `1.17.0+ui`。
+**本批一次真库都没连过**：记录型假驱动（记账发出次序、活的服务端连接数、可指定某一句失败）＋黑洞／已关闭的 TCP 端口
+＋进程内 `input.Router`。会话级状态（临时表、真库 SPID）离线**结构上就碰不到**，六条实机判据全在 §10.3 同日那条，
+其中第 ①②③④ 条需要现场至少一条真连接。
+**基线同源、本批未动**：`db_ops_studio` 里 `pageSession`／`sessionFor`／`SessionIdle` 三个词零命中（本轮实 grep），
+`executeQuery` 仍是每次开一条、跑完关掉，回补要连整份 `session.go` 一起搬，**回补需另行授权**。
+
+#### 6.20.9 第二批③「事务模式」落地记录（2026-09-27，**代码与闸门已落，未发版**）
+
+**范围＝§6.20 表第 1 行剩下的那一半**：§6.20.8 把前提做齐了——一条页签独占的物理连接、一个服务端给的编号、一句会话级
+回滚安全网——这一批把它接成三个用户点得动的动作：**开始事务／提交／回滚**。改一批数据、看一眼结果、再决定要不要留下它。
+§6.20.8 末尾那句"它要在工具栏那排加动作按钮，而排布只有真机判得"点名的就是这一批。
+
+**五条口径**（与 `tx_mode.go:14-29` 同源；第 3 条本轮被自己的实测改写过）：
+
+1. **事务开在页签上，不开在窗口上**：与执行状态（§6.20.3 搬家）、会话连接（§6.20.8 独占连接）同一个落点，一次只有一层——
+   不做保存点、不做嵌套、不做自动重开。多的是形状而不是省事：两套并存的"这一页有没有未提交的东西"必然过几轮长出一深一浅。
+2. **begin 语句由驱动本体发**，本工具不自己拼一句方言 BEGIN（四家在这一步完全不同形，见下面第二段实测）。
+3. **开着事务时执行走那条 Tx 而不是那条 conn**，两条路径共用一个 `sessionExecer` 接缝而不是两套执行器。
+   **这一条的理由本轮换过**：原来五处注释写的是"走 conn 会被 database/sql 当场拒绝"，那是编的（见下一段）。
+4. **开着事务时不撤会话、不发回滚安全网、不挂空闲回收**（`giveBack` 里那一段）。安全网会把用户正攒着的那批改动当场吐掉；
+   回收掐掉带事务的连接等于悄悄回滚，而界面上那格「未提交」还亮着——这两条都是现场没法事后追查的形状。
+5. **begin／提交／回滚都不可取消**，且**目标变更时拒绝而不是换连接**：COMMIT 发出去之后再掐它，结果是不可知的；
+   把"未提交的那一批"换到一条新连接上就等于回滚。两边都把话说清，不静默。
+
+**本轮最值钱的一条：注释里那条"SDK 会报错"的理由是编的，被一次本机实测推翻**。
+`session.go`／`script_exec.go`／`tx_mode.go`／`tx_mode_test.go` 里五处写着"事务开着时走 conn 会拿到
+`sql: Conn has pending transaction; connection is locked to disallow query`"——**这个错误串在 Go 1.20 的
+`database/sql` 里根本不存在**（对 `$HOME/sdk/go1.20/src/database/sql/sql.go` grep 该句：命中 0）。用一台只回
+`driver.ErrBadConn` 的记录型假驱动在本机量了三轮（不联网、一次真库都没连）：
+
+- **走 conn 不报错**：开着 `*sql.Tx` 时 `Conn.ExecContext` **成功返回**，语句照发到同一条物理连接上（驱动侧记账看得见那一句）。
+  原注释说的"会被拒绝"方向是反的——这条路上**没有任何东西挡你**。
+- **`Conn.Close()` 在未结束的事务上会永久堵死**：`Conn.BeginTx`（sql.go:2069）把 `closemuRUnlockCondReleaseConn`
+  交给那条 Tx 当 release 函数，于是 `grabConn`（sql.go:1958-1964）取的那把 `closemu` **读锁活得跟事务一样长**；
+  `Conn.close`（sql.go:2085-2099）CAS 完 `done` 就阻塞在 `closemu.Lock()`。实测 2 秒不返回、驱动侧一个字节都没收到，
+  之后再 `tx.Rollback()` 才成功。⇒ **回滚是解开那把锁的那一步**，不是"顺手清理一下"。
+- **这才是口径 3 的真症状**：把用户那一句走 conn，一旦那一句被驱动判死（点「停止」、超时看门狗、断线），
+  那一次 `Conn.ExecContext` **永远不返回**（实测 3 秒仍在堵）：执行协程泄漏、页签停在「执行中」回不来，
+  而此后每条收尾路只拿到 `sql: connection is already closed`。同一句走 `Tx.ExecContext` 立刻返回
+  `driver: bad connection`，事务自己结束、连接放得掉（Tx 有自己的 `closemu`，sql.go:2228，不受那条 conn 的堵死影响）。
+  **所以这一族撞的是 §6.20.3 记过的同一个形状**——"页签停在执行中"，只是这次没有任何超时能救它。
+- 两条读源码读到的前提，写进注释当作代价：`DB.Close()` 只遍历 `freeConn`（sql.go:886-891），未结束 Tx 占的那条它碰都不碰，
+  而 `Tx` 没有 finalizer ⇒ 关掉带事务的会话而不回滚＝**漏一条服务端会话**（按院采购的许可按会话计数，这条比内存贵）；
+  `beginDC` 每次 `go tx.awaitDone()`（sql.go:1884）⇒ 每条开着的事务还挂着一个等 ctx 的协程。
+
+**第二条实测：四家驱动在 begin 这一步完全不同形**（本轮从 go.mod 钉的四个版本源码读出来，换掉原先那句"四家各发一句 BEGIN"）：
+go-mssqldb v1.7.2 走 TDS 的 **BeginXact 请求**（带隔离级 header，服务端回 `envBeginTran` 环境令牌，**没有文本语句**）；
+lib/pq v1.10.9 发文本 `BEGIN READ WRITE`；go-sql-driver/mysql v1.8.1 发 `START TRANSACTION`（只读那一档才是
+`START TRANSACTION READ ONLY`，非默认隔离级先 `SET TRANSACTION ISOLATION LEVEL …`）；
+**go-ora v2.8.19 一个字节都不发**——`BeginTx` 只把连接上的 `autoCommit` 翻成 false 就返回一个 `Transaction`，
+真正的往返在提交／回滚（TNS 操作码 `0xE`／`0xF`），且它对 ReadOnly 与非默认隔离级**直接报错**。
+于是口径 2 在 Oracle 上不是"省一次抄表"而是**根本没有可拼的东西**；顺带一条产品含义要记实机：**Oracle 上点「事务」那一刻
+对面收不到任何包**，界面上那格「未提交」在 Oracle 上是客户端标志位。我们传的是 `nil` TxOptions，走
+`ctxDriverBegin`（ctxutil.go:97-104）时补成零值 `driver.TxOptions{}` ⇒ 恰好落在 go-ora 与 MSSQL 都不报错的那一档。
+
+**改了什么（生产代码，六处）**：
+
+| 位置 | 改动 |
+|---|---|
+| `sql_query/tx_mode.go`（新，227 行） | 五条口径的家。六句用户读得到的话（`txNeedsSessionText:37`／`txOpenStatusText:42`／`txCommitDoneText`＋`txRollbackDoneText:47-50`／`txSessionLostText:54`／`txBusyGuardText:59`／`txNoTxText:64`）、`syncTxState:72`（把会话里的真值**抄**回页签）、`txTarget:85`（守卫顺序只有一处真值：先答"没有资产"、再答"连接信息读不出来"、最后才碰连接）、`beginTxMode:112`、`commitTxMode`＋`rollbackTxMode:165-166`、`finishTx:170`、`txEndingText:212`、`txEndFailureText:221` |
+| `session.go` | `pageSession` 长出 `tx *sql.Tx`（`:82`，只在 `mu` 里读写）与 `txOpen atomic.Bool`（`:87`，界面每帧读的那一份）；执行接缝换成 `sessionExecer:113`（`*sql.Conn` 与 `*sql.Tx` 都满足它）；`borrow:205` 在事务开着时交出 Tx；`ensureLocked:229` 从 `borrow` 里拆出来，只为让 `beginTx:294` 在**同一把锁**里接着发 BeginTx（`borrow` 自带锁，事务侧再调一次就是自死锁）；`endTx:332`／`endTxLocked:341`（失败⇒`closeLocked("tx_end_failed")`，成功⇒重挂回收表）；`txActive:377`、`txStateOf:387`、`txGuardRefusal:400`、`sessionIdentityConflict:190`；`giveBack:408` 里事务那一段 `:424-441`；`reap:503` 的 tx 让路；`closeLocked:524` 按有无事务分派 `go releaseTxSession:576`（**异步**：同步回滚会把 UI 线程堵在那把 `closemu` 上） |
+| `view.go:131-144`、`:175-185`、`:428-430`、`:499-503`、`:885-888`、`:917` | 页签长出 `TxOpen`／`TxBusy` 两份可见副本（分开而不是合成一个枚举：提交失败那一路要清 `TxOpen` 就得先记住"我原来在忙"）；三颗 `components.ButtonText` 建好接线；「执行」那颗的换目标守卫排在 `sessionFor` **之前**（口径 5），执行回投里 `syncTxState` |
+| `exec_plan.go:236-239`、`:265`、`:288` | 「执行计划」同一道守卫、同一次 `syncTxState`、同一条 `withSessionConn`——只接一边就是"点了计划、事务里那句没跑" |
+| `sql_toolbar.go:46-64`、`:99-115` | 同一屏只画一到两颗：没开事务是「事务」，开着时它**换成**「提交」「回滚」，不是并排长三颗。状态栏那一格的事务段排在会话编号**前面**，且忙档报「事务处理中」而不是「未提交」 |
+| `script_exec.go:660-678` | 三个执行器的参数类型从 `*sql.Conn` 换成 `sessionExecer`——换参数类型就让"发在连接上"与"发在事务里"共用同一份实现，而不是并出第二套 |
+
+**三处写法值得单独钉**：
+
+- **`beginTx` 收两个 ctx 不是手滑**：`ctx` 只管拨号那一段（§6.20.3 实测黑洞端口上 5 秒不认账的那一段），`liveFor`
+  会成为这条 Tx 自己的 ctx 而 `Tx` 没有换 ctx 的方法——一次定终身。传"这一次点击"那条的话，症状是**每次点「提交」都拿到
+  `context canceled`**（begin 协程一结束它就随 `defer cancel` 作废，而 `Tx.Commit` 第一件事就是查它：sql.go:2246-2253）。
+  调用方给 lifecycle ctx，含义是"活着直到退出程序"。
+- **`TxOpen` 是"抄"回来的，不是"记"下来的**：事务结束有四条路（提交、回滚、会话被关掉、那次执行连带把会话放掉），
+  逐条去改页签字段必然漏一条，漏掉那条画出来的就是一格指着已结束事务的「未提交」。所以每次回投都从原子的 `txActive()`
+  读一次（`syncTxState`）。少一处真值，也少一类"界面比服务端乐观"的缺陷。
+- **三颗按钮一颗都不置灰**：禁用态的 `IconButton`／`Button` 照样登记命中区（memory 里那条老账），灰掉等于把 §6.20 第 2 项
+  刚修掉的"点了没反应也没一句话"再犯一遍。所以每一句拒绝都有话：`txBusyGuardText`（上一个动作还在路上）、
+  `runningTabGuardText`（这一页正跑着查询——与「执行」「执行计划」同一句常量，抄三份就会过几轮改出一深一浅）、
+  `txNeedsSessionText`（「页签保持连接」选了「不保持」）、`txGuardRefusal`（目标换了先收尾）。
+
+**闸门净增 19 条**（新文件 `sql_query/tx_mode_test.go` 727 行）：本包 top-level PASS 261→**280**（`-v` 连子用例 358 条、
+SKIP 6 条不变），settings 71→71、config 47→47（**这一批一个新设置项都没加**，事务模式吃的是 §6.20.8 那档「页签保持连接」），
+全仓 top-level（PASS＋SKIP）833→**852**。三层：**纯函数 3**（那一格的三档与"忙压过未提交"、四句文案各自说得出自己的结局、
+工具栏那一段是追加而不是替换）＋ **白盒／资源 11**（开事务不许多拨一条且 begin 出自驱动本体的 `BeginTx`、语句交出的是
+`*sql.Tx` 且与 begin 同一条物理连接、收尾不发安全网、失败那一次不撤会话、回收不许掐带事务的连接、提交与回滚各发自己的动词、
+Begin 失败只清标记不撤会话、收尾失败作废这条会话、关掉带事务的会话先回滚再关连接、`sessionIdentityConflict` 两半都要判）
+＋ **跨帧点击链路 5**（档位「不保持」时点那颗要答话且不拨号、协程在路上时重复点击被挡、别的页签在跑时不许点、
+点下去之后那一排换成「提交」「回滚」、`syncTxState` 从会话抄）＝ 21 条 PASS（含 2 个子用例）。
+
+**成功路径为什么只能在白盒**：`(*View).buildDSN`（`view.go:752`）把驱动名钉死在四家真驱动上，记录型假驱动进不了点击链路。
+所以五颗点击闸门只钉"守卫真的接在那颗按钮上"，"发出去的是哪一句、连接还剩几条"由白盒钉——这条边界写在每条点击闸门的抬头里，
+不含糊成"整族都走真链路"。
+
+**负对照十一处真跑**（每次只改一个点位，跑完逐字节还原；下面每条红字都是本轮原始输出）：
+
+| # | 变异 | 红在哪 |
+|---|---|---|
+| M1 | `borrow` 事务开着时仍交出 conn（口径 3） | `tx_mode_test.go:226: 事务开着时交出去的是 *sql.Conn，不是 *sql.Tx：那一句落在 Tx 的簿记之外，见 sessionExecer` |
+| M2 | `giveBack` 里事务那一段不提前返回（口径 4） | 四条同时红：`:260: 事务开着时收尾发了 1 句回滚（安全网或驱动回滚）: [USE [gate]; SELECT @@SPID … IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION]`、`:285: 执行失败之后「未提交」灭了，而事务还在服务端等着回滚`、`:288: 失败那次还发了回滚 1 句: [… /*tx*/ ROLLBACK]`、`:295: 重拨了（拨号数=2）：换连接等于回滚` |
+| M3 | 空闲回收不给带事务的连接让路（口径 4 另一半） | `:313: 空闲回收掐掉了一条带未提交事务的连接：服务端把用户改的东西吐掉了，界面上那格「未提交」还亮着` |
+| M4a | 关掉带事务的会话时不发回滚 | `:452: 带事务的会话没放掉连接（服务端挂着 1 条）：那条会话会挂到进程退出为止`（3.01s） |
+| M4b | `releaseTxSession` 两行换序（先关连接再回滚） | **同一条** `:452`（3.02s）——见下面那段边界 |
+| M5 | 「执行」那颗的换目标守卫整段删掉 | `:714`＋`:717`＋`:720`，且只有「执行」子用例红、「执行计划」子用例 PASS |
+| M6 | 换目标守卫挪到 `sessionFor` 之后（次序才是这条的覆盖面） | **与 M5 输出逐字节相同**（同样三条、同样的子用例形状）——见下面那段边界 |
+| M7 | 「执行计划」那颗没有换目标守卫 | 同三条但**只有「执行计划」子用例红**，且 `:714` 期望的是「…再取执行计划」 |
+| M8 | `beginTx` 成功却不登记 `txOpen`（那一格永远不亮） | `:194: beginTx 成功却没把「未提交」点亮`＋`:197: 页签上那条会话不是刚开事务的那条`＋`:532: 会话里有事务而页签上没抄过来：那一排按钮不会换成「提交」「回滚」` |
+| M9 | 提交与回滚共用同一句"正在结束…" | `:107: 「正在提交」与「正在回滚」是同一句话` |
+| M10 | `beginTx` 不撤那一颗空闲计时器 | **全绿**，实跑 21 条 PASS／0 FAIL——见下面那段 |
+
+**M4a 与 M4b 红在同一句上，这是闸门的覆盖面边界，不是运气**：`releaseTxSession` 换成"只关连接不回滚"（M4a）与
+"先关连接再回滚"（M4b）在本机是**同一件事**——`conn.Close()` 在那条 Tx 结束之前根本回不来（上面第三条实测），
+所以两种错法都只会红在"资源最终放不掉"这一句上，而**证不了**"回滚那一句没发出去"。要让后者可归因，得有一台
+能同时观察 `Conn.Close` 阻塞与 Rollback 到达次序的驱动，那是真机的活，记进 §10.3。
+
+**M5 与 M6 输出完全相同， likewise 要说清**：守卫被删掉与被挪到 `sessionFor` 之后，症状是同一个——那一次点击一路走下去、
+`v.status` 保持空串（空串本身就是证据：`beginTabRun` 只写 `page.Status`，`v.status` 要等后台回投才动）、
+旧会话被换掉。所以这四条断言钉得住"守卫必须排在 `sessionFor` 之前"，**钉不出**是哪一种错法。四条用 `Errorf` 不用
+`Fatalf` 正是为此：先判状态就把测试停掉的话，读到的永远只有一条"答复不对"，看不出是被删了还是被挪后了。
+
+**M10 是全族唯一一条实测全绿的变异，而且它证的是注释里那句话**：把 `beginTx` 里那段 `idle.Stop()` 整段撤掉，
+本族 21 条一条都不红——因为到点那一次照样被 `reap` 里的 tx 判据挡住，事务结束时 `endTx` 又重挂一颗表。
+于是那句 Stop **不是**一道挡得住回收的防御，它省下的只是一次空转的回调。原先 `reap` 的抬头与
+`TestReaperSkipsTxSession` 的抬头都把它写成"两道各自独立的防御"（还引了 §6.20.7 那条「两条防御各配一道闸门」），
+**这句被自己的绿推翻，两处已改写**成"唯一有闸门的落点是 `reap` 里那句 tx 判据"。与 §6.20.7 那三条绿、§6.20.8 的 N5
+同一口径记账：绿不是没测，是覆盖别处已经测到了。
+
+**§8.3 全量实跑（2026-09-27，本轮重测）**：`gofmt -l internal cmd` 无输出；
+`go vet` 在 amd64 与 386 两条都 exit 0、零输出；`go test ./internal/modules/sql_query/ -count=1` `ok 68.991s`；
+全仓 top-level PASS 845＋SKIP 7＝852、FAIL 0；`cmd/themecheck` **116 项全 PASS、0 FAIL，22 张图**（本次运行新写入
+temp 的 png 实数）。**本批净增 0 项像素断言／0 张图**，因果与 §6.20.6／§6.20.7／§6.20.8 同一句且这次更硬——
+这一族**真的加了三个新控件**，但它们长在 `layoutSQLToolbar`，而整条工具栏在 `len(v.pages)==0` 时不排版，
+themecheck 恰好停在空态 ⇒ 三颗按钮与那一格「未提交」都不在屏上。**"三颗按钮的排布挤不挤"因此只有真机判得**，
+记进 §10.3 同日那条。
+
+**版本号**：写完这一节时 `internal/version/version.go` 仍停在 `1.16.0+ui`；第二批三小批（§6.20.7／§6.20.8／§6.20.9）
+合并的那一次交付才是 `1.17.0+ui`，改号与第九节回填同笔。
+**本批一次真库都没连过**：全部闸门在进程内（记录型假驱动＋黑洞／已关闭的 TCP 端口＋`input.Router` 跨帧点击），
+上面那两段"实测"分别是本机 stdlib 行为与四个驱动源码，**都不涉及真库**。事务的真语义（PG 报错后的 aborted 态、
+Oracle 的 autocommit、MSSQL 3903 与"事务内改 SHOWPLAN"）离线结构上就碰不到，判据全在 §10.3 同日那条。
+**基线同源、本批未动**：`db_ops_studio` 里 `beginTxMode`／`txStateOf`／`syncTxState`／`sessionExecer`／`TxOpen`／
+`releaseTxSession`／`pageSession` 七个词零命中（本轮实 grep，各 0 个文件），回补要连整份 `session.go`＋`tx_mode.go`
+一起搬，**回补需另行授权**。
+
+### 6.21 对象树：稳定身份、层级扩展与只读操作面（2026-09-26，**方案已按建议档拍定，未动代码**）
+
+**缘起**：用户的对象模型八条简报（身份结构、层级树、四家 catalog、操作面、PG 缺口、加载状态、能力表、开发顺序）。
+下面先给取证实测到的现状，再逐条给方案与要拍的点。
+
+#### 6.21.1 现状：模型确实"平"，但"缺"里混着两处命名问题
+
+`categoryNodes`（`sql_query/view.go:2005-2023`）对**四家方言都只给四档**：表 / 视图 / 函数 / 存储过程；
+`SchemaKind` 枚举只有五个值（`schema_tree.go:11-17`）。分类文件夹名里带计数（`表 (Tables - 12)`），
+路径比对走 `normalizeSchemaPath` 归一化——这是 D5 原地刷新那批留下的既有约定（见 6.3.6）。
+
+| 节点 | MSSQL | Oracle | MySQL | PostgreSQL |
+|---|---|---|---|---|
+| 索引 / 主键 / 外键 / 唯一约束 | 无 | 无 | 无 | 无 |
+| 触发器 / 序列 | 无 | 无 | 无 | 无 |
+| 物化视图 | 无 MV 概念 | **真缺**（`ALL_VIEWS:2114` 不含 MV，要 `ALL_MVIEWS`） | 无 MV 概念 | **已加载**，但并进「视图」看不出来（`postgres.go:139-141` relkind `'m'`） |
+| 分区表 | 当普通表（`sys.tables:1979`） | 当普通表（`ALL_TABLES:2097`） | 当普通表（`TABLE_TYPE='BASE TABLE':2232`） | **已加载**（relkind `'p'`），树上不标识 |
+
+PG 右键"支持面收口"当年收的是**查看源码**：`schemaSourceSupportedDialect`（`schema_actions.go:367-373`）含 Postgres，
+而**重命名与导出表结构对 PG 不存在**——`schemaRenameSupportedDialect:378-384` 只列三家，
+`schemaRenameSQL:670-672` 与 `generateTableDDL:814-827` 落 `default` 直接报错，菜单过滤在 `view.go:4049-4061`。
+文档同口供：6.12.3 把「重命名 / DDL 生成 / 执行过程弹窗」明确划到 V2、V3 档，6.12.8 记的正是「`schemaRenameSQL` 与 `generateTableDDL` 都落 `default:`，点开只报同一句」。
+
+**所以简报里"PG 缺物化视图/分区表"这一条实际是"缺分类与指示器"**——数据在手，只是树上读不出来。
+这一类的修法是加 `SchemaKind` 与 leaf 类型标识，不是加查询。
+
+#### 6.21.2 身份键：`ObjectID uint64` 不能当唯一答案
+
+简报提的 `ObjectIdentity{Connection, Database, Schema, Kind, Name, ObjectID}` 方向对，但 **provider ID 按方言可得性不齐**：
+
+| 方言 | 数值对象 ID | 稳定性 | 结论 |
+|---|---|---|---|
+| MSSQL | `sys.objects.object_id` | 同库内稳定，**跨库/重建即变** | 可用但不可当跨面主键 |
+| PostgreSQL | `pg_class.oid` / `pg_proc.oid` | 稳定到 `DROP`+`CREATE` 为止；**`pg_class.oid` 是 `regclass`，不是 `uint64` 语义** | 今天已经存了（`postgres.go:182-192`、`schema_tree.go:41-45`） |
+| Oracle | `ALL_OBJECTS.OBJECT_ID` | **重建（含 `DBMS_REDEFINITION`、闪回删除）就变**，且 `OWNER#` 才是稳定侧 | 只能当缓存键，不能当身份 |
+| MySQL/MariaDB | **没有** | `information_schema` 只给名字；`TABLE_ID` 这类是 InnoDB 内部视图且需 `SUPER`/`SYSTEM_VARIABLES_ADMIN` | 必须走限定名元组 |
+
+**建议**：`ObjectKey` 用**结构化限定名元组**（`ConnID + Database + Schema + Kind + Name`，`Kind` 用枚举不用字符串）
+做主键，`ProviderID int64`（不是 `uint64`，Oracle/MSSQL 都是带符号）作**可选加速字段**，
+`ProviderID == 0` 在 MySQL 是合法值而不是错误。**不许**再出现"显示名 + 文件夹计数"当唯一路径的写法——
+简报里点的五个场景（同名表跨 schema、PG 函数重载、Oracle 同名对象、刷新后计数变化、中文/大小写/特殊字符名）
+里，前四个都会撞今天这套：PG 重载靠的是 `RoutineSignature`（`schema_tree.go:41-45`），
+而 MSSQL 的 `dbo.t` 与 `sales.t` 今天归一化后是同名的两个 leaf。
+
+**`DisplayName` 与真名分离**这一条成立且便宜：`quoteMSSQLIdentifier`/`quoteOracleIdentifier`/
+`quoteMySQLIdentifier`/`quotePostgresIdentifier` 已是四份现成件，只缺一个"存原文、用时再引号"的约束。
+简报说"`NodeType` 改枚举"——今天 `SchemaKind` **已经是枚举**（`schema_tree.go:11-17`），
+字符串 `NodeType` 只在 catalog 查询结果里活着，所以这一条要改的是"从查询行到 `SchemaKind` 的映射表在哪、几家共用"，不是引入枚举。
+
+#### 6.21.3 层级与懒加载
+
+简报那棵树（连接 → 数据库 → schema → 分类 → 对象 → 列/索引/约束/触发器/分区）**采纳**，两条约束先定死：
+
+- **表节点展开后才加载子分类**，且**每个子分类各自一次查询**（不为了"少发几个请求"拼成一个 UNION——
+  一旦某个 catalog 视图在无权限的库上不存在，拼串会让整批失败，而分开只是那一格显示"读不了"，
+  正好接上 §6.21.5 的状态机）。
+- **不改今天已验的展开/恢复语义**：D5 那套"原地刷新 + 逐层恢复"依赖 `normalizeSchemaPath`
+  （`schema_refresh.go`，见 6.3.6 D5）。新增两层意味着恢复清单也要能走两层，**这条必须有闸门**，
+  否则"刷新后掉一层"会以新的形态复发。
+
+#### 6.21.4 四家取数
+
+简报列的 catalog 清单**整体采纳**（`sys.*` / `ALL_*` / `information_schema.*` / `pg_*`），补四个必须写进方案的坑：
+
+1. **Oracle 的 `ALL_CONS_COLUMNS` 没有位置与顺序**，联合主键要按 `POSITION` 排；`ALL_TRIGGERS` 含包体级触发器，
+   挂在表节点下会多出来，得按 `TABLE_NAME` 空值分流。
+2. **MySQL 的 `STATISTICS` 一张表混了索引、约束与"统计信息"**：`INDEX_NAME='PRIMARY'` 是主键、
+   非唯一但 `NON_UNIQUE=0` 才是唯一索引，直接照单全收会把每张表都报成"有约束"。
+   `KEY_COLUMN_USAGE` + `REFERENTIAL_CONSTRAINTS` 要 JOIN 才有 `REFERENCED_TABLE_NAME`。
+3. **PG 的 `pg_index` 里 `indisprimary`/`indisunique` 与 `pg_constraint` 是两套真值**，
+   约束取 `pg_constraint`、物理索引取 `pg_index`，两边都显示就会重复出现同一个 `pkey`。
+   分区表要 `pg_partitioned_table` + `pg_inherits` 两层，叶子分区本身可能又是分区表。
+4. **MSSQL 的分区要 `sys.partition_schemes` + `sys.partition_range_values`**，`sys.indexes` 在
+   列存储索引上没有 `is_unique` 语义；`sys.triggers` 混了 DDL 服务器级触发器，`parent_id=0` 要分流。
+
+另外简报"同义词 / 类型 / 包 / 包体 / 事件"这几类**先只读不做操作**，Oracle 包体（`ALL_ARGUMENTS` 的
+`OBJECT_ID`+`PACKAGE_NAME` 组合）与 PG 类型（`pg_type` + `pg_enum`）各自都是一整块，塞进第一期会把第一期做不完。
+
+#### 6.21.5 加载状态机
+
+简报提的七态（未加载 / 加载中 / 已加载 / 空结果 / 加载失败 / 权限不足 / 已过期）**采纳**，
+其中"权限不足不许画成空目录"是这一节真正的价值点——今天的形状正是它：目录查询失败时
+树上一格不剩，运维读成"这张表没有索引"。要求：
+
+- 失败与权限不足必须是**可区分的两种 leaf**，且各自带一行诊断（走 `diagnostics.Schemaf`，
+  与 §6.17 那处「日志目录不可用」同形：状态栏一句人话 + 日志里一句带原因）。
+- **"已过期"要有判据**：现有 `queryEpoch` 机制（`view.go:247`、`:726`）是执行侧的，树侧要有等价的
+  一代际计数，否则"缓存 TTL"与"刷新"会互相咬（同一条坑在 §6.19 的读失败冻结写入里记过）。
+
+#### 6.21.6 能力表
+
+`schemaMenuActionSupported` 扩展成 `SchemaCapabilities` 的方向**采纳**，但**三级来源要分开**，
+不能压成一个 bool 结构：`dialect`（静态）→ `serverVersion`（同一 dialect 不同代差，如 MySQL 5.7 无
+`information_schema.STATISTICS` 的 `EXPRESSION` 列、PG 11 前无 `prokind`）→ `privilege`（探过才知道）。
+第三条今天**完全没有**，而且它决定"权限不足"态能不能落地。**建议第一期只做前两级的表**，
+第三级用"查询失败 ⇒ 该节点标权限不足"这条被动路径顶上——先有正确的错误显示，再谈主动探测。
+
+#### 6.21.7 操作面
+
+简报第四条（只读优先）与"第一期做 稳定 ID + 列/索引/约束展开 + 查看详情"**完全采纳**，
+并明确一期范围：查看列、查看索引、查看约束、查看定义/DDL、外键两端。**不做**任何删除、截断、
+重建索引、改约束、改权限（路线里也没提，但树长深了就会被问到）。
+重命名保持今天的支持面（三家，PG 在 §6.21.8 之后单独一笔），
+**因为 PG 的重命名要和 DDL 导出同批**——`schemaRenameSQL:670-672` 与 `generateTableDDL:814-827` 都在等同一个 PG 分支。
+
+**确认框必须印完整限定名**这一条从第一期就生效（简报原话：`确认删除 [ERP].[sales].[orders]？`）。
+今天弹窗与状态栏里有若干处只印短名，改造点是"限定名一次算好、所有出口共用"，
+这跟 §6.21.2 的 `ObjectKey` 是同一件工作的两面，所以**必须同批**。
+
+#### 6.21.8 闸门（先写判据再写代码，按仓库硬规矩每条配真负对照）
+
+1. **`ObjectKey` 纯函数表驱动**：四家各一组（同名跨 schema、PG 重载两个签名、中文+大小写+`]`/引号名、
+   MySQL 无数值 ID）⇒ 断键互不相同且 `ProviderID==0` 合法。负对照：把 `Schema` 从键里拿掉，
+   `dbo.t` 与 `sales.t` 必须撞成一个。
+2. **懒加载不许变成全量**：断言"展开一个表节点只发了 N 条目录查询、且**没为兄弟节点发**"。
+   这条的形状与 §6.16 那条 `TestPollerTicksAtConfiguredInterval` 一样——**不碰真库**，
+   用脚本化 driver 数查询次数（`db-poller-gate-idioms` 记过这套手法）。
+3. **刷新恢复两层**：展开 `表 → 某表 → 列` 后刷新，断言三层还原。负对照：恢复清单只走一层 ⇒ 必须红。
+4. **权限不足 ≠ 空目录**：脚本化 driver 让 `sys.indexes` 那条返回错误、其余成功 ⇒
+   索引格是"读不了"、列格仍正常，**且两者不是同一个 leaf 文案**。
+5. **能力表与菜单一致**：`Capabilities` 里 false 的动作在菜单里**必须不出现**（今天已经有
+   `view.go:4049-4061` 的过滤，扩展它而不是另起一份）——这条守的是"菜单可见、点了报不支持"。
+6. **确认框印限定名**：删/重命名类确认框断言文案含 schema 段。负对照：把文案换回短名 ⇒ 红。
+7. §8.3 全量（gofmt / 全测试 / vet amd64+386 / themecheck 项数按新增像素面记账）。
+
+#### 6.21.9 分期与待拍板
+
+| 期 | 内容 | 为什么这一刀切在这 |
+|---|---|---|
+| 一 | `ObjectKey` 枚举化身份 + 列/索引/约束三类子节点（四家）+ 查看详情 + 七态显示 + 确认框限定名 | 用户点名"第一期最值得做"的正是这块；且都不碰执行路径 |
+| 二 | 触发器/序列/物化视图/分区的**分类与指示器**（PG 那两个只是"标出来"）+ 能力表按版本分档 + 缓存 TTL 与单节点刷新 | 一期把身份与状态机定了，这里才只是长节点 |
+| 三 | PG 的 DDL 导出 + 重命名（同批）+ §6.20 第 9 项 PG 过程 V2 | 文档早已把这几块分档递延：6.12.3 的 V2（过程弹窗）与 V3（DDL/重命名），6.12.8 收了「菜单可见、点了报错」 |
+| 四 | 搜索范围/防抖/取消（§6.20 第 12 项）+ 加载更多 + 服务端名字搜索 | 依赖一期的身份键与五节的"已过期"代际 |
+| 五 | 危险操作（删除/截断/重建索引/改约束/改权限） | 简报也把它排最后；需要**单独授权**，且要先有一期的限定名确认框 |
+
+**待拍**：① `ProviderID` 用 `int64` 可选字段而非 `uint64` 必填（理由见 6.21.2 表）；
+② 一期只读节点是否包含**列的数据类型与可空**（我建议含——排查现场最常用，且已在 `ALL_TAB_COLUMNS`/`pg_attribute` 一行查询里）；
+③ 能力表第三级（权限）一期被动顶、二期主动探，是否接受这个两段式；
+④ 四家一起做还是先 MSSQL+PG（现场主力）再 MySQL+Oracle？我建议**一家一家长**（每家长完再下一家），
+因为四家同批的负对照数量会到 4×，而每家长完都能立刻上实机验；
+⑤ §6.20 的待拍 ②③（会话口径、导出口径）先于本条，因为它们会反过来改对象树的"连接"一层显示什么（SPID、会话状态）。
+
+**09-26 拍板结果**：五条**全部取建议列** —— ① `ProviderID int64` 为可选加速字段、`0` 在 MySQL 合法；② 一期只读节点**含**列的数据类型与可空；③ 权限探测走"一期被动顶、二期主动探"的两段式；④ **一家一家长**（每家长完再下一家，先 MSSQL+PG）；⑤ §6.20.2 的 ②③ 已先行拍定（会话=每页签独占连接、导出=不超屏幕），本节的"连接"层据此显示 SPID。
+
+### 6.22 共享配置的两道写入防护：原子改名与同机互斥（2026-09-26 追记，**代码早已落地，本节是覆盖核对而非方案**）
+
+先记一条**取证订正，而且订正是我自己上一轮的说法**。这一节按「review 留下两个待拍：配置是非
+原子写、没有单实例互斥」立项，但取证第一步就撞翻了自己的前提：
+`internal/config/atomic_file.go` 与 `internal/config/shared_config.go`（含
+`shared_config_windows.go` / `shared_config_other.go` / 三份测试）**在工作树里已经写完并接好线**，
+时间戳分别是 09-25 05:16 与 09-25 23:01~23:04。它们既没提交（`git ls-files` 里这八份全是
+untracked，被改动的 `cipher.go` / `profile.go` / `secretstore.go` / `appsettings.go` /
+`cmd/studio/main.go` / `internal/ui/layout/shell.go` 也还是 M 态），**也没在本文档留下任何一节**
+⇒ 「待拍」的真实状态是「已落地、未记账」。所以本节不另出方案，改为把已落地的东西核清楚：
+各挡什么、盖到哪几处、拿什么证的、还剩哪几处没盖。
+
+#### 6.22.1 两道防护挡的是两件不同的事
+
+- **原子改名**（`atomic_file.go:19 writeAtomicFile`）挡**半份文件**。同目录
+  `os.CreateTemp` → `Write` → `Sync` → `Close` → `os.Rename`，任一步失败就删掉临时文件
+  （配置目录里躺几个 `.tmp` 尾巴没人会知道那是一次没保存成功）；`os.CreateTemp` 本身按 0600
+  建文件，所以不再单独 Chmod。要防的场面写在文件头注释里：`os.WriteFile` 是就地截断重写，
+  进程写到一半被杀掉（崩溃、断电、Windows 关机策略）后，`app_config.enc` 是一份解不开的密文、
+  `app_settings.json` 是一份解析不动的偏好，而下一次启动这两条都会走到「当作没有配置」的分支
+  ——用户看到的就是凭据和偏好一起没了。改名在同一卷上是原子的，读者要么看到完整的旧文件、
+  要么看到完整的新文件。
+- **同机互斥**（`shared_config.go` 全文）挡**丢人的改动**。四个状态文件都落在同一个
+  `%APPDATA%\DBOpsStudio2026` 且都是整份覆盖：同一台机器开两份程序时，两边各自在内存里改，
+  **后按保存的那个会把前一个的结果整份抹掉，而两边都报「已保存」**。原子改名只保证不留半份
+  文件，**保证不了不丢人的改动**，所以这两道是叠加的、不是重复的。
+
+#### 6.22.2 覆盖核对：四个共享落点 × 三道
+
+| 共享文件 | 写入口 | 原子改名 | 互斥拦截 | 被拦时怎么说实话 |
+|---|---|---|---|---|
+| `app_settings.json`（全局偏好） | `appsettings.go:407 SaveAppSettings` | `:423` | `:408 guardSharedWrite(AppSettingsFileName)` | `global_settings.go:541` 的错误原样进 `persistSettings`（`:544-547`）的 `v.setStatus(failPrefix + err.Error())` |
+| `app_config.enc`（连接凭据密文） | `profile.go:244 (*ProfileStore).Save` | `:263` | `:248` | `settings/view.go:1188-1190` `v.setStatus("保存失败: " + err.Error())` |
+| 模块密钥 JSON（API 收藏那类） | `secretstore.go:12 SaveEncryptedJSON` | `:32` | `:13` | 同上，错误串带「受影响文件：name」 |
+| `app_config.key`（主密钥） | `cipher.go`（密钥落盘那一步） | `:57` | `:54 guardSharedWrite(keyFileName)` | 走到调用方的保存失败分支 |
+
+三条核对过的要点：
+
+1. **四道全是「先 guard 再写」**，所以被拦时连临时文件都不会建，不是写一半再回滚——
+   `guardSharedWrite`（`shared_config.go:104`）在 `writeAtomicFile` 之前，错误里带文件名
+   （`fmt.Errorf("%w（受影响文件：%s）", ErrSharedConfigElsewhere, name)`），状态行能直接指出
+   是哪一份没写进去。
+2. **偏好文件多一道独有的保险**：`preserveUndecodablePrefs`（`atomic_file.go:55`，在
+   `appsettings.go:420` 调用）覆盖前先确认旧文件还能按同一个 `Unmarshal` 解回 `AppSettings`，
+   解不动就把它改名成 `path + ".corrupt"` 留下，而不是让这次保存静默换掉。判据与
+   `LoadAppSettings` 用同一个，所以「解不回结构」与「语法就不是 JSON」两种都兜得住。凭据侧
+   刻意**不**用这一招而是直接拒写（`settings/view.go:1184` 那道 `profilesErr` 闸是既有实现、
+   与本节无关）：凭据没了用户修不回来，而偏好损坏多半是外部原因（磁盘满、被安全软件截断），
+   程序该继续能用，但那份还能人工抢救的原件不能被静默换掉。
+3. **拦的是共享写入，不是第二个实例**。`main.go:79` 在创建窗口之前 `AcquireSharedConfig()`
+   试探一次，拿不到只记日志不退出（`:81-85` 写 `instance.shared_config_denied`，因为状态栏与
+   保存报错都只说当前状态，日志要能回溯「第二个实例是哪一刻起来的」）；`Local` 目录选择器
+   子进程在 `:70-73` 已经提前 return，它不写这批文件、也不来抢这把锁。现场确有并排开两份
+   对比两套参数的用法，所以「第二实例不许启动」是被明确**否掉**的方案。
+
+#### 6.22.3 互斥的七条设计取舍（每条都能在代码里对上）
+
+1. **命名互斥量，不是锁文件也不是信号量**（`shared_config_windows.go:14-22`）：互斥量所有权
+   绑在进程上，持有者崩溃、被任务管理器杀掉、断电，内核都会把它转成 abandoned 并交给下一个
+   等到它的人；锁文件要自己判 PID 活着没有，还会在机器休眠、时钟跳变时判错；信号量的计数不随
+   句柄关闭回补，第一个实例没显式 Release 就把名额永久吃掉了。
+2. **`Local\` 命名空间**（同上）＝「同一次登录会话内唯一」。`Global` 需要
+   `SeCreateGlobalPrivilege`，而两份程序真跑在不同会话时通常也已各有一套 `%APPDATA%`，那种
+   情形本来就不共享这批文件。
+3. **锁名带配置目录的 FNV-32a 哈希**（`:42-51`，`Local\DBOpsStudio2026-%08x`）：写死一个串会把
+   用不同 `%APPDATA%` 跑的两份（便携版、以另一个用户身份跑）也判成同一批文件；取哈希而不是
+   整条路径，是因为互斥量名字有长度上限，而域账号的 `%APPDATA%` 在文件夹重定向下能到几百字符。
+4. **`WAIT_ABANDONED` 也算持有**（`shared_config.go:96 claimedFromProbe`）：那正是「上一个实例
+   没了，我来接管」，把它当一次失败误判就会让活下来的那份永远存不上。
+5. **未持有时每次被问都重探**（`shared_config.go:59-73`）：试探是 0 超时（`WaitForSingleObject`
+   只看一眼、不等），不阻塞。首个实例退出后留下来的那个应当能自己接管，否则它此时明明是唯一
+   一份却永远保存不了。状态栏那一截因此跟着自愈，不会在唯一实例上挂着一条过期警告。
+6. **没试探过一律按「有权写」**（`:63-73` 的 `sharedConfigAsked` 早退，闸门钉住）：`cmd/themecheck`、
+   单测、命令行工具、目录选择器子进程都不该被一句「另一个实例」拦住，而它们本来也到不了设置页。
+7. **三处内核调用失败 ⇒ 放行 + 记日志**（`shared_config_windows.go:53-61 noteLockDegraded`，
+   stage 分别为 `name` / `encode` / `create` / `wait`）：互斥机制自己坏掉时宁可放过一次互相覆盖，
+   也不要把所有保存都拒掉——后者会让人连改个主题都改不了，而那不是本功能要解决的问题。但
+   「防护已经没了」必须留痕（`sharedconfig.lock_degraded`），否则它会以「一切正常」的样子一直
+   空转到有人丢配置为止。平台侧的两个状态只经 `probeSharedConfig` / `dropSharedConfig` 被碰，
+   而调用方始终在 `sharedConfigMu` 下调用，所以平台文件不再自己护句柄。
+
+#### 6.22.4 闸门清单（15 条，只分布在 `internal/config` 与 `internal/ui/layout`）
+
+- `atomic_file_test.go` 四条：`TestWriteAtomicFileReplacesWithoutLitter`（覆盖成功且目录里
+  不留 `.tmp`）、`TestWriteAtomicFileKeepsOldContentWhenReplaceFails`（改名失败时旧内容完好，
+  即"半份"进不了目标路径）、`TestSaveAppSettingsPreservesUndecodableFile`（解不动的原件被改名
+  留下）、`TestSaveAppSettingsLeavesDecodableFileAlone`（能解回的原件绝不被动——这一条是上一条
+  的负对照，防"见文件就搬"）。
+- `shared_config_test.go` 七条，夹具是 `scriptedProbe` + `t.Setenv("APPDATA")` 把落点整体挪进
+  临时目录（不碰真配置目录）：`TestUnprobedProcessAllowsSharedWrites`（缺省放行**且一次都不问
+  内核**，`script.calls != 0` 就 Fatal）、`TestSecondInstanceRefusesEverySharedWrite`（四个落点
+  逐个拒，正是 6.22.2 那张表的四方格）、`TestRefusedSaveKeepsOwnersContent`（被拦那次没改动
+  持有者已写的内容）、`TestSecondInstanceTakesOverAfterOwnerLeaves`（取舍 5 的自愈）、
+  `TestOwnerDoesNotReprobeOnSave`（取舍 6 的早退）、`TestAbandonedLockCountsAsOwnership`（取舍 4）、
+  `TestReleaseResetsClaim`（退出路径清零）。
+  这里有一条**可复用的闸门写法**：`scriptedProbe` 用完脚本后一直重复最后一项（`:32-33` 的理由是
+  「每被问一次就重探一次」是自愈的必要条件，把第 N 次也写进脚本会把闸门变成数字游戏），
+  而**空脚本表示「一次都不该试探」是真断言、不是缺省**。
+- `shared_config_windows_test.go` 三条打真内核对象：`TestSharedConfigLockNameTracksConfigDir`
+  （换目录必须换锁名，钉住取舍 3）、`TestSharedConfigLockNameSurvivesLongPath`、
+  `TestWindowsProbeTalksToTheRealKernelObject`。
+- `shell_test.go:206 TestRuntimeInfoNotesSharedConfigElsewhere`：注入
+  `SetSharedConfigWritable(func() bool { return false })` 后状态栏右端那一截才出现
+  （`shell.go:816-826 runtimeInfoText` → `sharedConfigNote`）。判据未注入时整条提示不出现——
+  让 themecheck 与单测里的 Shell 亮出「另一个实例」是凭空造信息。
+
+#### 6.22.5 没盖到的三处（写明归属，不是遗漏清单）
+
+1. **导出文件不是原子写**：SQL 结果导出的 xlsx 走 excelize 的 `SaveAs`（`sql_query/view.go:2645`）、
+   CSV 走 `os.Create` + `csv.Writer`（`:2648-2654`）、JSON 走末尾一次 `os.WriteFile`（`:2699`）；
+   两个跟踪页同形（`mssql_profiler/view.go:1128`、`oracle_profiler/view.go:897`）。它们落在
+   **用户选的目录**、不是共享配置目录 ⇒ 互斥本来就不该管，但「半途失败留下截断残骸 / 静默覆盖
+   同名旧文件」这个 hazard 与 #138 那次修的 SFTP 同源。**归 §6.20 第 7 项（导出：编码流式 +
+   保存框）同批做**，不单开一笔——单开会出现"导出改两次"。
+2. **非 Windows 是恒放行 stub**（`shared_config_other.go:5-11`）：副本只出 Windows 产物，这一档
+   只求编译得过，不在此凭空造一套跨平台文件锁。`GOOS=windows GOARCH=386` 跑的仍是 Windows 路径，
+   32 位闸门只保证它编得动、不代表互斥在 386 上验过。
+3. **不同 `%APPDATA%` 之间不互拦**：按目录取名（取舍 3）的直接结果，便携版与以另一用户身份跑的
+   两份各写各的目录、本来就不共享这批文件，**这是设计而不是漏**。
+
+#### 6.22.6 与发版的关系（订正第九节的口径）
+
+现有产物 `bin/*.exe` 停在 `1.15.3+ui`、建于 2026-09-25 03:44，而上面两批文件的时间戳
+（05:16 / 23:01）都晚于它 ⇒ **`1.16.0+ui` 必然带上这两道防护**。此前口头说过「这一版只带
+§6.15–§6.17」，那句写漏了，第九节按「§6.15 / §6.16 / §6.17 / §6.22 四批」记账。
+把已经在树里、且 15 条闸门全绿的东西改回工作树再单独发一版不是选项（`git checkout --` 会
+连带丢掉别人的未提交改动），所以这一版的口径改成"如实列出带了什么"。
 
 ---
 
@@ -4360,6 +5885,7 @@ Band 不折行，溢出直接被裁（MSSQL 跟踪筛选行折行那一笔是另
 11. 在全局设置树的“SSH”下选择终端字体、字号和背景主题；修改后已打开的 SSH 终端立即生效，背景选择默认为“跟随主题”。
 12. 在全局设置树的“数据库与查询 → 默认行数上限”里选择查询结果集的熔断行数（默认 1000 行，可选 100/500/1000/5000/10000 或“不限”）；改动即时生效于下一次执行，结果被截断时状态栏与结果页签都会标注。排序、导出与复制只覆盖已读回的行，要处理全量就选“不限”再执行（见 3.19）。
 13. **表头右键可筛选本列**：设置中心资产表、SQL 结果集、存储过程结果网格、两张跟踪表的数据列都支持（`#` 序号列除外）。面板里敲字即时生效，`Enter`/`Esc`/点面板外都只收起浮层、条件保留，要清条件用面板里的「清除本列」（筛了多列时才出现「清除全部 (k)」）。三条边界要事先知道：`#` 列的行号写在单元格文本里，筛完会跳号（`1,7,9`），这是「行号跟着数据走」的正常结果而不是 bug；筛选只收窄视图，**导出的仍是整份结果集**，要「筛完再导」请改写 SQL 或用跟踪表工具栏的搜索框；换一次结果集会自动清掉上一次的筛选条件（见 3.7 / 6.10）。
+14. **SQL 查询「快捷输入」模板**：工具条「美化」右边那颗闪电按钮打开配置弹窗，左边列表、右边编辑区（缩写 / 说明 / 适用方言 / 多行正文），「确认」即落盘、行尾的「×」删一条。配好之后回编辑器打那个缩写，弹层第一行就是它（右侧标「快捷输入」），按 `Tab` 或 `Enter` 整段展开，`Esc` 收起、`Ctrl+Space` 再唤出。四条边界：缩写只能用字母、数字、下划线或中文（空格与点号会让补全永远匹配不到）；模板按**方言**过滤，绑了 T-SQL 的那条在 Oracle 页签不出现，未连接的页签则全部出现；弹层里模板最多占 4 个名额，表名与字段候选不会被挤光；正文是**纯文本插入**，`${1}` 那一类可跳转占位符本版不做（见 6.19）。模板存在 `%APPDATA%\DBOpsStudio2026\sql_snippets.enc`（AES-256-GCM，与凭据同一档），最多 100 条，满了是**拒绝新增**而不是淘汰最旧。
 
 ---
 
@@ -4418,7 +5944,7 @@ DBOPS_LIVE=mssql go test ./internal/modules/sql_query -run TestLive -count=1 -v
 点名那个文件，可 `git diff` 是空的（内容一字未改）。做负对照时「改坏→跑测试→`git checkout` 还原」
 是最省事的收尾，还原完必须补一句 `gofmt -w <文件>` 再看闸门，否则 8.3 第一道就红。
 
-当前结果（2026-09-25，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发
+当前结果（2026-09-26，副本 Phase 6 + 输入法修复 + 结果集自适应列宽 + 对象树展开保持 + 动作控件回车重复触发
 + DataGrid 列排序 + SelectBox 下拉键盘导航 + 列表行三态统一 + 查询默认行数上限 + 撤掉结果集分页条
 + 结果框收起按钮图标化 + 标签浮层行内关闭 + 执行存储过程图形弹窗 + 排序箭头预留 + 结果集选中格并入主题选中档
 + SSH 终端多会话标签页 + SSH 终端 ANSI 配色分档 + SFTP 面板重排与批量传输 + 终端本地着色
@@ -4429,13 +5955,57 @@ DBOPS_LIVE=mssql go test ./internal/modules/sql_query -run TestLive -count=1 -v
 + **PG 对象树补「数据库」层与页签作用域拆两格** + **两处跟踪页「导出」下拉收进 `components.ActionMenu`**
 + **SQL 跟踪工具栏「主机名」文本框换成「本机」勾选框** + **SQL 跟踪「高级筛选」面板挪到按钮下方并接上整窗收起**
 + **SQL 跟踪的目标库下拉接上真条件（候选取自留存事件）** + **勾选框／开关周围那一圈背景撤掉（两轮，见 6.6.5／6.6.5-b）**
-+ **定高输入框纵向内缩吃掉拉丁降部（见 3.10.4）**）：
++ **定高输入框纵向内缩吃掉拉丁降部（见 3.10.4）**
++ 退出时关闭所有连接（§6.15）+ 监控采集间隔（§6.16）+ 存储与日志（§6.17）+ 共享配置的两道写入防护（§6.22，
+这两批只新增行为闸门、**没有新增像素面**，所以计数沿用 110）
++ **页签级执行状态搬家与页签忙点（§6.20.3）** + **补全／格式化的方言轴（§6.20.4：这一批只改字符串内容与候选取词，
+**没有新增像素面**，所以 themecheck 计数沿用 116 项／22 图，实跑复核过）** + **多结果集导航补齐（§6.20.5：
+下拉／"上一个"／Alt 键位／来源语句，导出口径不变；这一批同样**没有新增像素面**——离屏渲染里 SQL 查询模块停在空页、
+结果条带不在屏上，新控件改不动计数，116 项／22 图是**重跑实测**得到的）** + **执行计划一键入口（§6.20.6：
+第一批收尾那一笔，MySQL/PG 走不带 `ANALYZE` 的 `EXPLAIN`、MSSQL 走会话级 `SET SHOWPLAN_TEXT`、Oracle 明确拒绝；
+新增的是**一颗工具栏图标按钮＋一个 310 行的接入口文件**，像素计数仍 116／22——这次连"为什么不动"都查清了：
+那颗按钮长在 `layoutSQLToolbar`，而整条工具栏在 `len(v.pages)==0` 时不排版（`view.go:3500-3503`），
+themecheck 恰好停在空态 ⇒ 它不在屏上。图张数按"本次运行新写入 temp 的 png 数"实数得到 22，不是照抄）**
++ **结果网格表头右键「复制列名」（§6.18：净增 10 条交互闸门（`datagrid_header_menu_test.go`）、三条既有断言改名并加一跳，
+像素计数仍 116／22——但这一批**改动了 themecheck 的交互链路**：筛选夹具原来右键一步到面板，现在要再点一次菜单行，
+不补那一跳 `filter-band`/`filter-w`/`filter-panel`/`filter-row1-gone` 四条立刻红（改前实测红过，见 §6.18.7）**）
++ **SQL 快捷输入模板与缩写展开（§6.19：净增 16 条闸门，新文件 `snippets_test.go` 738 行，本包 PASS 205→221、
+全仓 top-level（PASS+SKIP）764→780；§6.19.5 那三条负对照逐条改源真跑红再还原，红输出实录见 §6.19.7；
+像素计数仍 116／22——弹窗、卡片、下拉、表格行、按钮全是既有 token，而入口那颗与 §6.20.6 那颗同生死：
+`len(v.pages)==0` 时整条工具栏不排版（`view.go:3554-3557`），themecheck 恰好停在空态，所以它不在屏上）**
++ **查询超时档（§6.20.7：第二批①，净增 18 条闸门——`sql_query` 221→232、settings 60→66、config 45→46、
+全仓 top-level（PASS+SKIP）780→798；19 处负对照本轮逐条改源真跑、红输出原样抄进 §6.20.7 那张表，
+另有**三条变异实测全绿**（撤 `watchdog.Stop()`、把默认档写成 `config.DefaultQueryTimeoutSec`、撤 `WithDefaults` 补 nil）
+并且各自记了为什么——前两条是"另一道防御完全掩盖"与"那条断言会退化成恒绿废话"，不是没测；
+像素计数仍 116／22、图 22 张（本次运行新写入 temp 的 png 实数，23 个新文件里剔一张上一轮留的 `marker.png` 标记）——
+这一族一个新控件都没加，屏幕上多的只有状态栏那一句，而它在空态里同样不排版**
++ **页签保持连接（§6.20.8：第二批②，净增 35 条闸门——`sql_query` 232→261、settings 66→71、config 46→47、
+全仓 top-level（PASS+SKIP）798→833；三层为纯函数 6／白盒 12／跨帧点击链路 17。25 处变异本轮逐条改源真跑、
+**24 处红**且红输出原样抄进 §6.20.8 那张表，**一处实测全绿并如实记下**：`matches` 里摘掉 `driver` 那一项仍然全绿，
+因为驱动已经在 DSN 摘要里，那条子句被前一项涵盖，它留着只是最便宜的一次比较，**不能**再被叙述成一条独立护栏。
+另有一条变异（回收器不重挂计时器）实测同样全绿，因此那一行**直接删掉**而不是留恒绿闸门，因果见 §6.20.8；
+像素计数仍 116／22、图 22 张——这一族屏幕上新增的只有工具栏那一格会话编号与设置树里那一行：
+前者在 `len(v.pages)==0` 的空态里不排版（与 §6.20.6／§6.19 那两颗按钮同生死），
+后者结构上碰不到（§6.20.7 的 N19 已量过：删掉树里那一行既有闸门全绿）**
++ **事务模式（§6.20.9：第二批③，净增 19 条闸门——`sql_query` 261→280、settings 71→71、config 47→47
+（这一批一个新设置项都没加，它吃的是 §6.20.8 那档「页签保持连接」），全仓 top-level（PASS+SKIP）833→852；
+三层为纯函数 3／白盒与资源 11／跨帧点击链路 5。11 处变异逐条改源真跑、**10 处红**且红输出原样抄进 §6.20.9 那张表，
+**一处实测全绿并如实记下**：M10 撤掉 `beginTx` 里那句 `idle.Stop()` 后 21 条 PASS 一条都不红——这一族唯一挡得住回收的
+防御是 `reap` 里那句「带事务的连接让路」，它自己已有 M3 的红字护栏，所以 M10 的绿是「同一条不变量被钉了两次」而不是没测到，
+`reap` 与 `TestReaperSkipsTxSession` 两处原来写着「两道各自独立的防御」的注释已按这条改写；
+像素计数仍 116／22、图 22 张——这一批新增的只有工具栏那排三颗按钮，而它们在 `len(v.pages)==0` 的空态里不排版。
+**但这三颗的排布恰恰是本项唯一没有闸门的部分**（真机才判得），缺口记在 §10.3 同日条目**：
 `go1.20` 下 `gofmt -l` 无输出；
 `go test ./internal/... -count=1`
 全部 `ok`（config / api_client / home / mssql_profiler / oracle_profiler / settings / sql_query /
-ssh_terminal / textformat / components / layout / theme / version / cmd/studio，共 14 个包）；
+ssh_terminal / textformat / components / layout / theme / version / diagnostics / cmd/studio，共 15 个包
+（`internal/diagnostics` 到 §6.17 才有测试文件，此前那一份清单是 14 个包）；
 amd64 与 386 的 `go vet` 零告警（两条都实测 exit 0）；
-`cmd/themecheck` 110 项像素断言全 PASS、0 FAIL，输出 21 张截图（新增的 9 项全是 3.10.4 那一族：`field-ink` 七档缩放
+`cmd/themecheck` 116 项像素断言全 PASS、0 FAIL，输出 22 张截图（**§6.20.5 与 §6.20.6 两批净增 0 项／0 图**，
+116／22 这一档自 §6.20.3 起未变，两批都是重跑实测；那 6 项／1 图全是 §6.20.3 那颗页签忙点：
+深浅两板各 2 项——`busy-<板>:dot` 圆点跨 x∈[625,628] 且实心像素落在 4–8、`busy-<板>:idle` 静止那一行品牌色像素=0，
+再加蓝绿互换的 `busy-<板>:dot-accent` 2 项，新图 `tab-busy-dot.png` 只在深色板落盘。判据按**整行 span**而不是固定坐标点，因为 `components.Chip` 把内容画满传入的约束宽度
+却只回报自然宽度，"第几颗的第几像素"这类坐标不可靠，见 §6.20.3 末尾那条坑记。上一轮的 9 项全是 3.10.4 那一族：`field-ink` 七档缩放
 ＋ `field-ink-ctl` 两条负对照，它们**只采样不落盘** ⇒ 图张数与上一档是同一批文件；再上一轮的 8 项／2 图是 6.6.5 那一圈背景：
 每模式 4 项——`:drawn` 正对照加 `ring-hover`／`ring-focus`／`ring-uncheck` 三条，深浅两板共 8 项；
 图是 `checkbox-hover.png`／`checkbox-checked.png`，第一轮那两张 `checkbox-halo-on/off.png` 已不再产出；
@@ -4777,6 +6347,8 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
 
 | 版本 | 文件 | 架构 | 大小 | SHA256 |
 |---|---|---|---|---|
+| `1.16.0+ui` | `bin/DbOpsStudio.exe` | x64 | 32,129,536 字节 | `DEAF1DA59CF8FD03504F61EEC7DBB3024192F15BA8A6B3C1CC4FF0362B9F4E18` |
+| `1.16.0+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 24,515,584 字节 | `E26922C2D95BE48CBD2B5574589C965EE37105668FD621F959902D5FCCF4834B` |
 | `1.15.3+ui` | `bin/DbOpsStudio.exe` | x64 | 32,007,168 字节 | `14E8B8BCEF07B4AD0A4A3DDF7E40165E19D095AE5164E0E9E4E21AFCE58EBBA5` |
 | `1.15.3+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 24,396,288 字节 | `7BCBD3B0B3897EEFD18F190081D31E42EEFD8E9EAD5A13A28758C1F438C2A66F` |
 | `1.15.2+ui` | `bin/DbOpsStudio.exe` | x64 | 32,007,168 字节 | `D2B1DC34F17488415A764531D99F5F2CAC0B418C2AED53ACFC39B441B964EB54` |
@@ -4794,6 +6366,54 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
 | `1.12.0+ui` | `bin/DbOpsStudio.exe` | x64 | 32,000,512 字节 | `F8C19AF469B2E69C5CC9AF28774FF35483F1361157F0412A77EF1C07D026DB74` |
 | `1.12.0+ui` | `bin/DbOpsStudio-x86.exe` | x86 | 24,390,656 字节 | `BE2DC759A76225EEFF8FDD7A94053E68E070570E4412CCE490343B9E2C121114` |
 
+> **2026-09-26（第四份产物）：`1.16.0+ui`** —— 把攒了三天的四批「代码已落地、产物未出」一次带出去。
+> 范围就是这四批：**§6.15**「退出时关闭所有连接」（含按注册顺序逐模块关、单模块 4 秒预算，以及
+> 「先关热池会打断 MSSQL XEvent 会话 DDL」那条排序依据）、**§6.16** 设置项「监控采集间隔」
+> （100 毫秒起档，并把会话 DDL 的 `MAX_DISPATCH_LATENCY` 跟着档位**派生**而不是写死 3 秒）、
+> **§6.17** 设置页新组「存储与日志」（日志目录收成一处真值 + 按月轮转的 API 调试日志 + 两行选目录接线）、
+> **§6.22** 共享配置的两道写入防护（原子改名 + 同机互斥）。按第八节档位判定是 **MINOR**：新增设置项与
+> 新能力，未破坏既有配置读取。
+>
+> **一条必须写明的口径订正**：这四批里最后一批此前一直记在「review 留下两条待拍」名下
+> （配置非原子写、无单实例互斥），而取证发现它 09-25 就写完并接好了线，只是**没提交、也没写进文档**
+> ⇒ 本版的实际内容比我口头说的「只带 §6.15–§6.17」**多一批**。依据是时间戳：现有产物 `1.15.3+ui`
+> 建于 09-25 03:44，而 `internal/config/atomic_file.go` 是 09-25 05:16、`shared_config*.go` 是
+> 09-25 23:01~23:04，**都晚于它** ⇒ 从当前工作树构建就必然带上。把已经在树里、且 15 条闸门全绿的
+> 东西改回工作树再单独发一版不是选项（`git checkout --` 会连带丢掉其余 87 条未提交改动），
+> 所以这一版的口径改成「如实列出带了什么」，核对表见 §6.22.2。
+>
+> **体积变化**：x64 32,007,168 → **32,129,536**（+122,368 字节）、x86 24,396,288 → **24,515,584**
+> （+119,296）。增量来源对得上四批各自新增的东西：设置树一组三行与两行选目录、`diagnostics` 的一处
+> 真值与按月轮转日志、`config` 的原子写与两份平台互斥文件、两个引擎各一档 `EngineConfig.Interval`。
+>
+> **发版前 §8.3 全量是实跑的，不是沿用上一行**：`gofmt -l` 干净、`go vet` amd64/386 零告警、
+> `go run ./cmd/themecheck` **110 项 PASS / 0 FAIL / 21 图**（四批都没引入新像素面，故计数不变）、
+> `go test ./internal/... ./cmd/studio -count=1` **15 个包全绿**。两份产物的内嵌版本号用 `grep -F`
+> 各自核过：`1.16.0+ui` 在位、`1.15.3+ui` 零命中，`bin/` 下没有 `.exe~` 残留旧产物。
+>
+> 源码状态：分支 `feat/ui-phase6-dark-ops` 的 `339a314` **＋ 未提交改动 87 条**（51 改 + 36 新增，
+> `git status --porcelain` 现数；用户未要求提交，与 1.10.x～1.15.x 同口径）。
+>
+> **2026-09-26 追记：产物已落后源码两批**。上面那 87 条是**出这版产物时**的数，此后两批又进了工作树：
+> §6.20.3「页签级执行状态搬家」、§6.20.4「补全／格式化的方言轴」。现数 **99 条 = 57 改 + 42 新增**
+> （`git status --porcelain` 本轮实跑），含 §6.20.4 的两份新测试文件（`internal/textformat/sql_dialect_test.go`
+> 219 行、`internal/modules/sql_query/dialect_terms_test.go` 325 行）。**这两批都不在这两份 `1.16.0+ui` 里。**
+> themecheck 已从 110 → **116 项 PASS / 0 FAIL / 22 图**；§6.20.4 没有新增像素面，116/22 沿用并实跑复核过，
+> 而上面同段那句「四批都没引入新像素面，故计数不变」记的是**发版当时**的事实、不改。
+> 下一档号按 §6.20.2 ⑤ 是 `1.17.0+ui`；改号必须与交付构建同一笔（改号 → §8.3 → 构建 → 回填本节）。
+> **实机未验的六组**（只有用户能验，逐条见 §10.3）：① §6.15 的优雅关闭在真机上是否每条连接都关干净
+> （尤其 XEvent 临时会话不留挂在实例上）；② §6.16 的 100 毫秒档真实延迟与服务端 CPU，以及「正在捕获时
+> 改档不影响当前会话」；③ §6.17 的「改日志目录 → 重启后八份真搬家、旧目录不再增长」与真 ACL 只读盘上的
+> 可写判定；④ **§6.22 的双开行为**——互斥量在单测里是脚本化探针，真机两份程序并排跑时「后按保存的那份
+> 被拒、且状态栏右端那一截提示出现」这一条**没有任何离线闸门能替它验**；⑤ **§6.20.3 的页签级执行状态**
+> 五项（含「连点 + 不再造同 ID 页签」，逐条见 §10.3 那一节）；⑥ **§6.20.4 的方言轴在界面上的
+> 实际观感**（四家引擎各跑一句 `select top 1 a from dual where rnum=1` 看大写与补全候选是否只出本家的词），
+> 这一组**不需要凭据**，本机自建实例就够。上一段追记写的「四组」是**只到 §6.22 那一版**的数、按原样留着，
+> 它漏算了 §6.20.3 自己那五项——那是上一批记账时的疏漏，本轮一并订正。
+> 验之前必须先退出正在运行的程序再打开：产物覆盖后旧实例内存里仍是上一版二进制。
+>
+> 下一段是上一版（`1.15.3+ui`，2026-09-25）的说明，保持原位不动。
+>
 > **2026-09-25（第三份产物）：`1.15.3+ui`** —— 定高输入框里拉丁字母的**下半截**不再被夹掉。缘起是用户同一轮报回的两句话：
 > 「设置界面的数据库连接配置，文本框内的英文下半部被挡住了」（附 1770×1140 截图，页脚 `1.14.1+ui | windows/386`，
 > 反推 PxPerDp≈1.39）与「下拉框的文本显示也是下半部分被裁切了」。**第一句已修并有像素闸门；第二句没有复现**，
@@ -5392,11 +7012,13 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
   都按「一份通用规则」处理，`dialectLabel` 以前还是按文本猜的（该条已修，见 6.3.6 的 D6）。
   执行条也没有服务器版本号与 SPID（原型 `view-query` 画了「MSSQL 15.0」「会话 SPID: 59」）。
 - **SQL 查询的六条「反馈与刷新」缺陷已于 2026-09-24 修完**（逐条机制与闸门见 6.3.6）。这一轮**没有新增欠账**，
-  但刻意留下四笔，都写了理由：
-  ① **`EXEC`/`CALL`/`GO` 失效**（D3）——`EXEC dbo.p` / `CALL p()` 的结果集被丢弃、`GO` 批分隔符会直接报语法错。
-  修它要动 `isQueryStatement` 的语句分派与切分器，必须单独回归批执行，不属于「不碰执行路径」那一批。
-  ② **多结果集只留最后一个**（D4）——页签文案写死「结果集 1」，跑 3 条 SELECT 只看到最后一条且前两条静默消失。
-  做成「结果集 1/2/3 多页签」还是「只显示最后一条 + 明确提示前面还有 N 个」，成本差一倍，属产品决策。
+  但刻意留下四笔，都写了理由（**09-26 复核：四笔里 ① ② 后来已经做完，只剩 ③ ④ 是真欠账**）：
+  ① ~~**`EXEC`/`CALL`/`GO` 失效**（D3）~~ **09-26 订正：已修**（`GO`/`GO N` 见 `script_exec.go:333-356`，
+  `EXEC`/`CALL` 走 `QueryContext` 且结果集经 `NextResultSet` 收全，两条闸门 `script_exec_test.go:157-166` / `:317-345`）。
+  **编辑器路径仍欠的只有一件：OUT 参数回读**（今天只有存储过程弹窗有）。
+  ② ~~**多结果集只留最后一个**（D4）~~ **09-26 订正：已修**——所有结果集都留在 `page.ResultSets` 里可寻址，
+  页签文案也不是写死的，而是 `resultTabLabel` 出的「结果集 N/M (x 行)」（`view.go:1073-1090`）。
+  欠的降级成**导航形态**（下拉/上一个/快捷键/来源语句名/逐格导出），见 §6.20 第 13 项。
   ③ **导出没有文件选择框**——仍是 `~/Downloads` + 时间戳命名（重名追加编号已补）。原生目录选择器现在住在
   `ssh_terminal`（`ChooseLocalFolder`），复用要跨模块引用并新增持久化设置项，按 8.4 属 MINOR 档，单独一笔做。
   ④ **`executeQuery` 的死代码与 `internal/db/history.go`**——`executor.go` 的整套 `QueryTab` 无调用者；
@@ -5883,6 +7505,238 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
   任何指示器**（工具栏那一列已经是库）：数据对，但用户看不出「这个页签的非限定名会解析到哪个 Schema」。
   要不要补第二格下拉、或把 Schema 露在页签标题/状态栏上，是界面决策，见 6.14.3 末条。
 
+- **「退出时关闭所有连接」（§6.15，已随 `1.16.0+ui` 出产物，2026-09-26）实机三项**：离线的 18 条闸门只证到「关闭计划对、
+  错误不吞、预算吃得住」，证不到**服务端真的不留东西**。① **ON 档**：连真 MSSQL 起一个跟踪 + 开两个 SSH 页签
+  + 跑一条查询 → 关窗 → 服务端 `SELECT name FROM sys.server_event_sessions WHERE name LIKE 'DBOpsStudio%'`
+  应为空、`sys.dm_xe_sessions` 亦空，SSH 侧会话数归零；② **OFF 档**：同样操作 → 那条 XEvents 会话**应该还在**
+  （这才是这一档的真实代价，也是副标题写的那句话）——验完要手动 `DROP EVENT SESSION`，或明确授权我删；
+  ③ **慢网**：拔网线/黑洞 22 端口后再退出，程序要在 8 秒预算内消失，不出现「窗口没了但进程还在」。
+  ②③ 两条离线永远造不出来：前者要真服务器，后者要真断网。**只有用户能验，未验就是未验**。
+
+- **「监控采集间隔」（§6.16，已随 `1.16.0+ui` 出产物，2026-09-26）实机四项**：离线的 16 条闸门只证到「档位表对、偏好落得下去、
+  两个引擎建出来的 `EngineConfig.Interval` 与 DDL 里的 `MAX_DISPATCH_LATENCY` 是同一档」，证不到
+  **界面真的更快、服务端真的没被打起来**。① **MSSQL 真实例**：100 毫秒档开捕获 → 事件出现的延迟应明显低于
+  今天（默认 500 毫秒 + 派发延迟 0）；同时看这个 login 在服务端的 CPU 与等待，确认没被抬起来——
+  每次轮询都是**整个 ring_buffer 的 XML 全量读回**，10 次/秒是实打实的读放大；② **对比档**：同一负载下
+  100 毫秒与 1 秒各跑 60 秒，记界面延迟与客户端内存。这一条是给用户判断「值不值」的数字，**不是通过/失败**；
+  ③ **Oracle 真实例**：取证日志里 `poller.start interval_ms=%d` 那一行就是判据（现在它与 ticker 同读一个
+  `interval` 变量，见 6.16.7 订正 3），改档位它必须跟着变；④ **正在捕获时改档**：当前会话按原间隔继续、
+  下一次点「捕获」才变，和该行下面那句说明文字一致——这一条是 6.16.3 拍的 A 档，代码上是「档位只在建引擎时
+  读一次」这一**没接线**的性质，离线闸门反而抓不到它（抓到了就说明做成了热重建）。①②③ 都要真库，
+  ④ 要真会话。**只有用户能验，未验就是未验**。
+
+- **「存储与日志」（§6.17，已随 `1.16.0+ui` 出产物，2026-09-26）实机四项**：离线的 24 条闸门只证到「一处真值改到了 8/8、
+  凭据不上盘、开关在调用点判、两行共用一把模态锁」，证不到**真开了窗口、真换了目录、真落的是那份文件**。
+  ① **「查看配置 → 打开」**：资源管理器要开到 `%APPDATA%\DBOpsStudio2026` 那一层并选中它。
+  `explorer.exe` 成功时也返回非零，代码里只 `Start()` 不 `Wait()`，所以**退出状态不是判据**，眼睛才是判据；
+  ② **改目录 → 重启**：把「日志存放位置」填成 `D:\dbops-logs` → 保存（状态栏应写「重启程序后全量生效」）→
+  退出再启动 → 八份 `.log` 与 `heap-*.pprof` 全在新目录，**旧目录一分钟不再增长**（旧文件还在是正常的，
+  程序不搬历史）；顺带确认 `oracle-raw/` 与 `font-cache/` 仍留在原目录——那是拍板过的不跟随范围；
+  ③ **写不进去的目录**：填 `C:\Windows\logs`（或一个只读盘）→ 应「不崩、不改偏好、编辑框退回原值、状态栏报原因」，
+  这一条离线用「父路径是个文件」造过阻塞，真 ACL / OneDrive 占位那条只有实机能造；
+  ④ **API 调试日志**：开着它发一个带 Bearer 的真实请求 → 打开当月的 `api-debug-YYYYMM.log`，确认授权头是
+  `********`、正文被截断且写明截了多少；关掉后再发一个请求，文件**字节数不动**。这一条最容易出事的不是截断而是
+  「接口返回里带患者数据」——**用完记得关掉**（副标题已经这么写）。①②③④ 都要真机真进程。
+  **只有用户能验，未验就是未验**。
+
+- **「共享配置的两道写入防护」（§6.22，已随 `1.16.0+ui` 出产物，2026-09-26）实机两项**：
+  离线的 15 条闸门（`atomic_file_test` 4 + `shared_config_test` 7 + `shared_config_windows_test` 3 +
+  `shell_test` 1）只证到「被拦时不落半份、四个落点都拦得住、唯一实例能自己接管」，
+  而互斥那条走的是**脚本化探针**（`scriptedProbe` 顶替内核调用），所以真双开的行为一条都没证到。
+  ① **双开拒绝写**：同一台机器连开两份程序（同一用户、同一 `%APPDATA%`）→ 在第一份里改主题并保存（应正常，
+  状态栏右端无提示）→ 在第二份里改任意设置并保存 → **应报「共享配置正由另一个实例持有，本次未写入
+  （受影响文件：app_settings.json）」**，且第一份的改动不能被抹掉；再看第二份窗口状态栏右端那一截提示
+  是否出现。② **接管与自愈**：把第一份**直接结束进程**（不要正常退出，这样才会走 abandoned 那条路径）→
+  等 2 秒以上 → 第二份保存应恢复正常、状态栏那截提示应自己消失。
+  两条合起来才是这个功能的真判据：**「后写者整份抹掉前者」这件事在真机上没有重现**，
+  而它反过来也意味着——如果现场本来就要并排开两份对比参数，**只有先保存的那一份会留下**，
+  第二份的改动得改完就退出重启才算数。这一条要不要做成「第二份也能写、但按字段合并」是产品决策，
+  §6.22 明确没做（现在的口径是拒绝而不是合并，理由是合并两套偏好没有可靠的胜出规则）。
+  另有一条**只在 386 产物上成立**的确认：x86 那份也走同一把 `Local\` 互斥量，与 x64 那份应当互相拦得下
+  （离线只保证它编得动，见 §6.22.5 第 2 条）。**只有用户能验，未验就是未验**。
+- **「页签级执行状态搬家」（§6.20.3，代码已进副本、产物未出，2026-09-26）实机五项**：离线的 7 条交互闸门 + 3 条组件测量 +
+  6 项像素断言全部跑在**黑洞 TCP + 真驱动**上（不连真库、不要凭据），因此下面这些一条都没被离线证据覆盖：
+  ① **真库里的"执行中"能不能被「停止」掐掉**：离线实测只有 MySQL 在握手期约 10ms 响应 `context canceled`，
+  **MSSQL（go-mssqldb 1.7.2）与 PostgreSQL（lib/pq 1.10.9）在 5s 内根本没中止**——那是拨号阶段不吃 ctx；
+  真库查询通常已过拨号，所以"停止没用"这个结论**不能外推**，但也**不能凭猜写成能**。判据：MSSQL 跑 `WAITFOR DELAY '00:00:20'`、
+  PG 跑 `SELECT pg_sleep(20)`、Oracle 跑 `DBMS_SESSION.SLEEP(20)`，点「停止」后看**多久**结束、状态栏那句是不是「查询失败」。
+  ② **服务端侧是否真的中止**：UI 上页签停了不等于库里的会话停了，去 `sys.dm_exec_requests` / `pg_stat_activity` 里
+  看那条还在不在（医疗现场一个实例常开几十个连接，"停了但没杀"会攒成占坑）。
+  ③ **两页真并行**：开两页各跑一条慢查询，第二条要能启动、第一页的「停止」灰、第二页的亮。
+  ④ **忙点在真缩放档下读得出来**：像素夹具只在 100% 采样，150%/175%/200% 下那颗圆点会不会把页签文字挤成省略号、
+  或与关闭那颗「×」叠在一起，只能真机看。
+  ⑤ **连点「+」不再撞身份**：修之前是同一 tick 两个同 ID 页签（第二页关不掉也切不到），修法是加单调剂数；
+  真机上连点 6–10 次「+」再逐个关，核对每一页都对得上自己那一页。
+  **只有用户能验，未验就是未验**；这一批**没有**凭据就跑过任何真库。
+- **「补全／格式化的方言轴」（§6.20.4，代码已进副本、产物未出，2026-09-26）实机一项，且这一项不需要凭据**：
+  14 条闸门全是离线的纯函数与动作路径，唯一证不到的是**人眼在真界面上读不读得惯**——四家资产各建一个页签，
+  编辑器里敲 `select top 1 a from dual where rnum=1`，点「格式化」，核对：MSSQL 页签里 `TOP` 大写而 `dual`/`rnum` 不动、
+  Oracle 页签里 `DUAL` 大写而 `top` 不动、PG 页签里三个都不动；再在 Oracle 页签敲 `TO` 看候选**不该**再出现 `TOP`。
+  补全弹层不依赖元数据加载（`addBuiltins` 走的是内置词表），所以**不连库也能验**。
+  若用户认为"不认识的字也一起大写更省事"，这一档要回退成整窗并集，那是一句口径的事、不是代码难度。
+- **「多结果集导航补齐」（§6.20.5，代码已进副本、产物未出，2026-09-27）实机三项，都不需要凭据**：
+  14 条闸门跑在离屏 100% 缩放的 `input.Router` 夹具上，下面三条恰恰是离线证不到的：
+  ① **一条脚本产出多份结果**要真连一个库（MSSQL 跑 `SELECT 1 AS a; SELECT 2 AS b, 3 AS c`，或任意带两条
+  `SELECT` 的批处理）——离线的 8 条交互闸门喂的是手搓的 `ResultSet`，**没有**经过驱动与 `script_exec` 的切分，
+  所以「序号真的按语句而不是按结果集落在同一份数据上」这件事只有真机能证。核对：下拉两行分别写「语句 1」「语句 2」，
+  切到第二行时网格列名跟着变成 `b, c`。
+  ② **200dp 的候选文字会被裁到哪一步**：候选文案最长约 `结果集 12 · 语句 12：SELECT … （1,024 行·已截断）`，
+  而弹层那一行是 `MaxLines=1` 且**没有省略号**（`select_box.go` 的 `layoutOption` 靠裁切收口）。
+  150%/175%/200% 缩放下请眼看：编号（最要紧的那一段）在不在、被裁的是尾部语句摘要还是把编号也吃掉了、
+  以及这排新控件（页签 · 上一 · 下拉 · 下一 · 执行消息）在窄窗下会不会把右端的「导出格式／导出／收起」挤出条带。
+  若结论是"该带省略号或该加宽到 240dp"，那是一句口径的事，改起来在 `resultSetOption` 与 `layoutResultBand` 那一行宽度。
+  ③ **`Alt+←` / `Alt+→` 在真输入法下不抢键**：离线只证了「Ctrl+→ 与裸 ← 没被吃掉」（gvcode 的按词移动照旧），
+  真机上要验的是中文输入法**组合期间**按 Alt+方向键不会既切结果集又留下半截拼音（IME 组合态由平台层收口，
+  见 §6.11 与 #108 那一条；组合期不派发按键这件事只有 Windows IME 在跑时才成立）。
+  另有一条**顺带请眼验**（不是新功能，是刚修的行为）：SQL 查询页里任一下拉**展开后再点它自己那颗主框**，
+  现在应当**一下就收起**——修之前要点两下才关得上（根因见 §6.20.5 那段"页级收起区"）。工具栏那三格
+  （实例／数据库／导出格式）与结果框这一格共用同一组件，四条都得试一遍。
+- **「执行计划一键入口」（§6.20.6，代码已进副本、产物未出，2026-09-27）实机四项，都不需要凭据**：
+  9 条闸门（含 11 个子用例）跑在黑洞 TCP＋真 MySQL 驱动、记录型假驱动与纯函数上，**一次真库都没连过**，
+  所以下面四条讲的是"真库会不会给出与离线设想不同的形状"：
+  ① **MSSQL 的 `SET SHOWPLAN_TEXT` 权限与真实计划形状**：离线只断到"发了 ON 也发了 OFF"，
+  真机上要验的是低权限账号（医疗现场常用只读账号）报什么错——判据是状态栏那句应当是
+  「执行计划失败: SET SHOWPLAN_TEXT ON 没能开启: …」而不是静默或一串乱码；再核对计划确实是
+  **一列 `Query Plan` 的多行文本树**（若某版本返回多列，网格读法要跟着调，那是新口径不是本批已验）。
+  ② **MySQL/PG 的 `EXPLAIN` 列形状**：MySQL 是 `id/select_type/table/type/rows/Extra` 那一排、
+  PG 是**单列 `QUERY PLAN`**，两家离线都只断"发了 `EXPLAIN …`"，没断过读回来的格子长什么样。
+  顺带核对 PG 那份计划**没有**因为不带 `ANALYZE` 而缺行数估计（这正是"绝不执行"那条口径要付的代价，
+  如果用户认为缺代价太高，改法是加一档显式勾选的 `EXPLAIN (ANALYZE, BUFFERS)` 并连带改 §6.20.6 的口径 1，
+  **不是把默认档换成会执行的那一种**）。
+  ③ **工具栏从三颗变四颗之后的排布**：`执行 · 执行计划 · 停止 · 格式化` 四颗图标按钮，
+  在 150%/175%/200% 缩放与窄窗下会不会把**同一排右端**那几格挤没或叠在一起——这一排右端是
+  「实例」150dp、「数据库」100dp 两个下拉与那行`行 x, 列 y | 方言`标签（`sql_toolbar.go:49-69`），
+  「导出格式」下拉在结果条带那一排，不与这四颗争同一行；
+  themecheck 停在没有这条工具栏的空态，**这条只有真机能看**。
+  ④ **计划被行数上限掐断时那句提示读不读得懂**：跑一条大表的多语句脚本、把设置里的「默认行数上限」调到很小，
+  核对状态栏末尾出现「（计划行数已达上限，后面的行未读取；…）」，并且**多份计划时导航那套（下拉／上一个下一个／
+  `Alt+←→`）确实能逐份翻过去**——离线只断过文案，没断过"计划份数≥2 时条带真的画出来"。
+  另有一条**只需眼验的口径确认**（不需要库）：Oracle 页签点那颗按钮，状态栏应当说的是
+  「…`plan_table`…`DBMS_XPLAN`…」这一整句理由，而**页签不应进入执行中、也不该有转圈**；
+  这条在离线是同步断言（`Running`/`Epoch`/文案），真机上要确认的是"没有十几秒的等待"这一体感
+  （离线端口选的是没人监听，真机若是慢链路，症状会不同）。
+- **结果网格表头右键「复制列名」（§6.18，代码已进副本、产物未出，2026-09-27）实机六项，都不需要凭据**：
+  10 条闸门与 4 条像素断言都跑在进程内 `input.Router` 上，剪贴板那一环**在 headless 下永远不落系统剪贴板**，
+  所以下面第 ①②条只能真机验：
+  ① **粘出来确实是列名**：五张表（SQL 结果、存储过程回结果、MSSQL 跟踪、Oracle 跟踪、设置中心资产表）
+  各右键一次表头 → 点「复制列名」→ 粘进 SQL 编辑器，得到的应当是列标题**原样**（不加引号、不加表前缀、
+  不做大小写变换）；中文列名与带空格的列名各试一次。
+  ② **状态栏只对 SQL 结果那张报**「已复制列名 xxx」，另外四张表按 6.18.6 待拍 ⑤ 的口径**故意不报**——
+  现场确认这一档"没反馈"是可接受的，还是要给其余四张各接一行。
+  ③ **横向滚到最右再右键**：菜单不能垂出网格右沿（6.18.7 记的夹取只往左不往右），最右那列的菜单
+  应当整块看得见、两行都点得着。
+  ④ **明暗两套主题 + Windows 150%/175%/200% 缩放**：菜单宽 115dp、行高 32dp 是等比跟随还是被裁，
+  悬停那一行的主题色底色在两套色板里都认得出（`actionMenuRowVisual` 那条 09-24 的修复在新宿主上的复验）。
+  ⑤ **选中一格 → 右键表头 → 点「复制列名」→ 那格的选中态还在**：离线靠 `clearSelectionIfUnfocused` 那条
+  每帧判定证过（撤掉每帧 `FocusCmd` 会红，见 6.18.7 对照 C1），真机上要确认的是**紧接着按 Ctrl+C
+  复制到的仍是那一格**，而不是空操作或整行。
+  ⑥ **中文输入法组合期里开菜单**：面板输入框在 IME 组合中被打断再重开，不留残字（与 §10.3 那九项同一族，
+  这里只多"菜单插在中间"这一跳）。
+- **SQL 快捷输入模板（§6.19，代码已进副本、产物未出，2026-09-27）实机六项，前三项不需要凭据**：
+  16 条闸门全在进程内（`input.Router` 合成事件 + `t.TempDir` 当 `APPDATA`），下面这些是离线**结构上碰不到**的：
+  ① **真按 Tab 展开**：弹层锚在光标下方，行高、缩写的对齐、「快捷输入」那一列解释在真字体与真 DPI 下的形状
+  离线只断模型不断像素；顺带确认展开后紧接着能继续打字、不需要先点一次编辑器。
+  ② **跨重启还在**：配两条（含一条中文缩写「住院医嘱」）→ 关掉程序 → 重开 → 列表与展开都照旧。
+  这一步真机走的才是 `sql_snippets.enc` + `app_config.key` 的**真实读盘路径**，离线断的是同一目录下的往返。
+  ③ **密钥没的时候要说实话、且不许清文件**：把 `app_config.key` 改名（或换一台机器的密文文件）→ 点那颗按钮，
+  程序**不崩**、状态栏报「快捷输入不可用：…」、`sql_snippets.enc` **一个字节都不许多**（离线那两条是用
+  "文件写成非密文"模拟的，"密钥缺失"与"密钥不匹配"两支解密路径真机才走得到）。
+  ④ **中文输入法组合期打缩写**：切到拼音，边拼边看编辑器与弹层——组合串不该落到非编辑器目标、
+  撤掉组合后不该留残字（[[§10.3 IME 九项]]的同一族，这里多"缩写正好是补全前缀"这一跳）。
+  ⑤ **方言绑定在真连接上的那一刀**：同一条模板绑 T-SQL，在 MSSQL 页签打缩写出候选、在 Oracle 页签不出。
+  离线那两条端到端是用 `config.SetProfiles` 在进程内造的 profile，**没有经过真实连接类型解析**；
+  需要现场至少两个不同引擎的资产（不需要凭据的部分只到"候选出不出现"，跑不跑得了语句不算这条）。
+  ⑥ **工具条与弹窗在真 DPI 下的形状**：第 5 颗按钮有没有把右侧「实例／数据库」两颗下拉挤位（themecheck
+  停在没有这条工具栏的空态，见本节 §6.20.4 那条），以及 700x460dp 的弹窗在 Windows 150%/175%/200%
+  与最小窗口 960x600 下向内收得对不对。
+- **查询超时档（§6.20.7，代码已进副本、产物未出，2026-09-27）实机四项＋一眼验，都不需要凭据**：
+  18 条闸门跑在黑洞 TCP 端口（只 `Listen` 不 `Accept`）＋真驱动、进程内 `input.Router` 与纯函数上，
+  **一次真库都没连过**，所以下面讲的是"真库会不会让这条保险看起来不像保险"：
+  ① **真实慢查询到点之后的三件事**：档位调 5 秒，跑 `WAITFOR DELAY '00:00:20'`（MSSQL）或 `pg_sleep(20)`（PG）——
+  状态栏说的应当是「执行超时：等待 5 秒未返回…」（不是"失败"、不是静默），这一页**放回可用**且同页立刻能再点一次
+  「执行」，页脚那句「耗时」仍指着**上一次**的结果而不是 5 秒（`releaseTimedOutRun` 刻意不写 `Duration`，
+  离线只断到字段没动，"屏幕上那行数字有没有跟着跳"是真机一条）。
+  ② **服务端会话到底停没停**：离线能证的只有"我们不再等"，对面那条语句大概率仍在跑——真机上到点之后去
+  `sp_who2`/`pg_stat_activity` 看一眼那一行还在不在，**这条决定要不要在后面接一把"顺手 KILL"**（那会撞上待拍 ⑥
+  "不新增破坏性动作"，所以本批一个字没做，只把话说在文案里）。
+  ③ **「不超时」档在真库上是否还挂死**：选「不超时」跑同样那条慢语句，这就是本批之前的行为；要确认的是唯一出口
+  「停止」在**执行段**认不认账（§6.20.3 量过的是预登录拨号段不认，两段不是一回事）。若执行段也不认，
+  那"这一页只能等"就是真机症状，判据要写进 6.20 表第 2 行而不留在这里。
+  ④ **改档位只影响下一次点击**：正跑着的时候另开设置中心把 60 改成 5，手上这一轮**不应当**提前放回；
+  再点一次才按 5 秒。这条在离线是 N14 那条变异（快照口径），真机上验的是"改设置不打断我手上这条"这一体感。
+  另有一条**只需眼验**（不碰库）：设置中心「数据库与查询」→「执行超时」那一下拉，六档标签
+  （不超时／30 秒／60 秒／2 分钟／5 分钟／15 分钟）在深浅两板与 150%/175%/200% 下读得完、
+  **树上那一行看得见**（N19 实测：删掉它既有 5 条闸门全绿，所以"树里有没有这一行"离线结构上碰不到），
+  以及超时文案末尾那句「档位可在设置中心「执行超时」调整」在窄窗下会不会被状态栏 `MaxLines=1` 掐掉后半句。
+- **页签保持连接（§6.20.8，代码已进副本、产物未出，2026-09-27）实机六项＋一眼验**：
+  35 条闸门全在进程内（记录型假驱动 ＋ 黑洞/关闭端口 ＋ `input.Router` 跨帧点击），**一次真库都没连过**，
+  所以**会话级状态到底留不留得住、服务端叫什么编号，离线在结构上就碰不到**，下面每一条都要真连接：
+  ① **跨点击真的不重拨吗**（这一条是整批的立项理由）：同一页签连点两次「执行」，中间跑
+  `SELECT @@SPID`／`SELECT CONNECTION_ID()`／`SELECT pg_backend_pid()`，两次数字必须**一模一样**；
+  再验一条更硬的——第一跑 `CREATE TABLE #t159(a int)`（MSSQL）或 `CREATE TEMP TABLE t159(a int)`（PG）
+  插一行、第二跑直接 `SELECT COUNT(*) FROM #t159`，**第二跑要能看见那一行**。离线只能证"没重拨"，
+  证不了服务端真的把会话态留着（三家连接池／代理（如 PgBouncer 的 transaction 模式、现场常见的 TCP 网关）
+  会在中间换后端连接，那时界面上编号不变、临时表却没了——**这一条是这条路线在医疗现场最可能被推翻的前提**）。
+  ② **工具栏那格的编号对不对得上服务端**：MSSQL 显示「SPID n」、MySQL「连接号 n」、PG「PID n」、Oracle「SID n」，
+  数字要能在 `sp_who2`／`pg_stat_activity`／`V$SESSION` 里找到同一行；**找不到就说明问法读的是别人的会话**
+  （离线那条禁用写法闸门只禁了跨用户视图，禁不了"读到了自己但不等于服务端那个名字"）。
+  顺带验权限不足那一档：换一个没有 `PROCESS`／字典权限的只读账号，那一格**应当整个不出现**、
+  状态栏**不许**因此报失败（离线 `TestIdentityQueryFailureStillKeepsSession` 钉的是"不发火"，
+  真机要钉的是"屏幕上不出现半个 `SPID`"）。
+  ③ **回滚安全网会不会自己报错**：三家各跑一次「显式 `BEGIN` 不 `COMMIT` 就结束」，
+  然后**立刻**再点一次「执行」——第二跑必须正常出结果，屏幕上不许出现收尾失败的红字。
+  这一条专门盯 MSSQL 那句 `IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION`（裸 `ROLLBACK` 在无事务时报 3903，
+  会把一次**已经成功**的执行拖成失败）与 Oracle 那句裸 `ROLLBACK` 在 autocommit 下的实际行为；
+  离线那两条只断"发出去的是哪一句"和"它在用户那句之后"，**断不了服务端答不答应**。
+  ④ **挂着多少条**（待拍 ② 现场要的那个数）：开 6–10 个页签、各跑一次，到服务端数一数这个登录名名下多了几条连接；
+  再等过 10 分钟档看它们是否真的掉下来。**按会话计许可的实例这一条是硬判据**——数字不合适就改档位，
+  而不是把这一项关掉；改到「不保持」应当一眼回到本批之前的行为（每次执行结束断开、那一格编号也不出现）。
+  ⑤ **那一格加长后挤不挤**：工具栏右端现在是「光标位置 ｜ UTF-8 ｜ 方言 ｜ SPID 57」四段，
+  离屏夹具停在空态、这一段压根不排版，所以**窄窗与 150%/175%/200% 只有真机能判**：
+  会不会把方言或光标那段挤成省略号、页签条与工具栏会不会因此换行。
+  ⑥ **改档位不断活会话**：正挂着临时表的时候把 10 分钟改成 30 分钟（或改成「不保持」再改回来），
+  手上这条会话**应当继续活着**（离线 `TestIdleSettingChangeDoesNotDisconnectLiveSession` 钉的是字段不回头读，
+  真机要钉的是"第二跑还看得见 `#t159`"）。
+  另有一条**只需眼验**（不碰库）：设置中心「数据库与查询」→「页签保持连接」那一行，六档标签
+  （不保持／1 分钟／5 分钟／10 分钟／30 分钟／1 小时）在深浅两板与三档缩放下读得完、
+  **树上那一行看得见**（§6.20.7 的 N19 实测：删掉它既有闸门全绿，所以树里有没有这一行离线结构上碰不到）。
+- **事务模式（§6.20.9，代码已进副本、产物未出，2026-09-27）实机七项，前六项需要能写的连接**：
+  19 条闸门全在进程内（记录型假驱动 ＋ 黑洞端口 ＋ `input.Router` 跨帧点击），**一次真库都没连过**。
+  成功路径离线只能证"发出去的是哪一句、走的是 `Tx` 还是 `Conn`、连接还剩几条"，
+  **证不了服务端认不认那一句**，所以下面每一条都是离线结构上碰不到的：
+  ① **MSSQL：`DBCC OPENTRAN` 里要真的出现事务**。点「开始事务」后跑 `SELECT @@TRANCOUNT`，
+  必须是 **1**——go-mssqldb 的 `BEGIN` 走 TDS `BeginXact`（**屏幕上永远看不到一句 `BEGIN TRANSACTION`**），
+  所以"它到底开没开"这件事在界面上没有任何文本证据，只能问服务端。
+  ② **Oracle：「开始事务」一个字节都不发**。go-ora 只把连接翻成非 autocommit（Commit/Rollback 走操作码
+  `0xE`/`0xF`，不是 SQL 文本），于是那一颗**必然瞬间成功**——看着像没反应，其实是它本来就没有往返。
+  真机要钉的是改完不提交时**另一个工具读不到那一行**、点「提交」之后读得到。
+  顺带钉两条限制：Oracle 这一档**不给只读事务、也不改隔离级别**（我们传 `nil` `TxOptions`，
+  一旦有人往后加 `ReadOnly`，go-ora 会直接拒绝）。
+  ③ **PG：报错之后那一页进的是 `aborted` 态**（SQLSTATE `25P02`）。事务里任何一句失败后，服务端把整个事务
+  标成"除非回滚否则什么都不许再执行"，而**界面上「未提交」还亮着、用户下一步最自然的动作是点「提交」**——
+  那时他会拿到 `current transaction is aborted, commands ignored until end of transaction block`。
+  要验的是：这句失败文案在状态栏里**读得懂、且明确指向「回滚」**（离线 `txEndFailureText` 只钉了"失败要说人话"，
+  钉不了服务端给的原文是不是这一句）。
+  ④ **事务开着时点「执行计划」**（MSSQL 的会话级 `SET SHOWPLAN_TEXT ON`）。MSSQL 对"在事务里改 SET 选项"
+  有限制，**本批一次真库都没连过、不知道它答不答应**——离线那两条守卫只挡"目标换了"，没挡"事务开着"。
+  红字要落在人话上（不许把成功的那一批拖成失败），若真机报不允许，则要么给「执行计划」也配一条事务守卫，
+  要么把这句话写进 `txGuardRefusal` 的口径里，**这是个要现场拍了才能改的开口**。
+  ⑤ **`begin`／`commit`／`rollback` 三颗没有「停止」**（口径 5 是刻意的：这三句不可取消，
+  否则"点了提交却中途被砍"比不能取消坏得多）。代价是**网络卡住时只能等驱动自己回话**：
+  把连接指到一个能连上但不答话的地址（现场常见的防火墙放行但不通），点「开始事务」，
+  要验的是**整个窗口不钉住**（那三句走协程，UI 线程只碰原子字段，离线有闸门）、
+  以及这一页停在「正在开始事务…」时**再点别的执行会被拒**（离线只断了状态文案，断不了真网下的等待时长）。
+  ⑥ **关页签／退出程序时服务端那条会话真的消失了**：开着事务直接关页签，到服务端数
+  `sp_who2`／`pg_stat_activity`／`V$SESSION` 里自己那个登录名，**条数要减一**、且不留 `open transaction`。
+  离线 `TestClosingTxSessionRollsBackThenClosesConn` 钉的是"先回滚再关连接"这个次序（反过来会永久堵死在
+  `Conn.closemu` 上，本机实测），**但"堵死"这件事本身只有真网能撞出来**，而它决定的是许可按会话计数时
+  现场挂着几条——**这一条与 §6.20.8 第 ④ 项是同一个数的两半**。
+  ⑦ 两项**只需眼验**（不碰库）：工具栏那一排现在是「执行／执行计划／开始事务／提交／回滚／…」，
+  三颗新按钮在 **150%／175%／200%** 与窄窗下**会不会把原有那几颗挤出去或换行**；
+  以及页签上「未提交」那一格与状态栏「未提交 ｜ SPID 57」那一段在**深浅两板**都读得清
+  （离线夹具停在空态，这两段压根不排版）。
+
+
 ---
 
 ## 十一、重要修复记录
@@ -5990,11 +7844,10 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
 | 09-22 | **【副本】** 修复「鼠标点击自动补全候选词没反应、字打不出来」：候选行的 `widget.Clickable` 在**按下**时执行 `key.FocusCmd` 把键盘焦点抢到自己身上（与 09-21「回车重复触发」同出一条 vendored 行为），而 `layoutEditor` 开头就有「编辑器失去焦点即 `Completion.visible=false`」的规则，于是按下那一帧之后浮层连同行的命中区一起被撤掉，Release 无处可落、`Clicked()` 永不成立。键盘 Tab/Enter 走 `processCompletionKeys`，完全不碰这条链路，所以现象是「键盘能选、鼠标点了没动静」。修法：`layoutCompletionPopup` 的行轮询循环顺带读 `clicks[i].Hovered()`，指针停在候选行上时在浮层布局末尾 `gtx.Execute(key.FocusCmd{Tag: &page.Editor})` 把焦点按回编辑器——命令按入队顺序在 `Router.Frame` 执行，本条排在行的抢占之后，故整次按下-松开浮层都存活，接受后直接可继续打字；没有改 vendored Gio，也没有放宽失焦收起规则（那会让浮层赖在界面上）。新增 `completion_click_test.go` 两条：`TestClickingCompletionRowInsertsCandidate`（按下→浮层仍在且焦点仍在编辑器→松开→文本变 `SELECT`、浮层收起、焦点仍在编辑器）与负对照 `TestPressOutsideCompletionPopupStillDismissesIt`（浮层外 300px 按下仍须收起且不改文本），共用 `newCompletionPopupHarness` 以真实 `input.Router` 逐帧驱动；首行可点坐标由 `revealRow` 用 `Move` 事件扫出而非写死——浮层锚在光标下，编辑器工作区在窗口里随侧栏/工具栏推移，硬编码几何一改布局即静默失效。逐条还原验证：去掉 `FocusCmd` 后第一条在「按下」断言处失败，第二条在两种实现下都通过（说明它守的是「修过头」那个方向）。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在该缺陷（同一份 vendored Gio 与同样的失焦收起规则），**回补需另行授权** |
 | 09-22 | **【副本】** 修复 SQL 查询「显示所有标签」浮层「点条目只关菜单、不切页签」，并给条目加悬停高亮。根因是页签浮层的全屏收起监听排在浮层之后登记、又带 `pointer.PassOp`，于是条目上的按下同时落到收起逻辑：按下那一帧 `tabOverflowOpen=false`，下一帧条目命中区随浮层消失，Release 落空、`Clicked()` 永不成立。修法是把关闭改成**按矩形放行**：`layoutTabOverflow` 记下浮层本帧的宽高与上边（右边缘与视图右边缘对齐，故关闭判定时用页面自己的 `Max.X` 还原矩形），`processTabOverflowDismiss` 只对矩形外的按下收起，矩形内交给条目在松开那一帧收尾。不用 `Hovered()` 做闸门是为了连浮层卡片四角与行间的亚像素缝隙一起放行，也不依赖「按下前必须先有一次 Move」；不用 `Pressed()` 是因为按下后拖出弹层松手会把 `pressed` 永久挂住（见 3.9）。既有的 `TestTabOverflowItemClickIsNotBlockedByDismissTarget` 把 press+release 压在同一帧，恰好绕过这条时序，所以它一直是绿的——真实点击必跨帧，闸门 `newTabOverflowHarness` + `TestTabOverflowItemClickAcrossFramesSwitchesPage` 按「Move→帧、Press→帧、Release→帧」重放，并逐条还原验证：把 `inside()` 短路掉即在「按下」断言处失败。高亮：条目底色改由「当前页签 `SecondaryContainer` / 鼠标划过 `HoverControl` / 其余卡片底」三态决定，`Clickable.Layout` 先排空事件再调绘制回调，故绘制里读 `Hovered()` 就是本帧真值（与 `DataGrid` 行悬停同一写法）；浅色彩色板里 `HoverControl` 与 `SecondaryContainer` 同为 `#E2E8F0`，鼠标划过会把非当前条目染成「当前页签」的样子，故当前页签再补一条与 `DataGrid`/`SelectBox` 同 token 的 `ActiveBarWidth` 左侧品牌条来区分。夹具另需把页签 ID 换成确定值：`newPage` 用 `time.Now().UnixNano()` 生成，同组用例跑得快时几页撞成同一 ID，`switchPage` 只认第一个匹配，症状看着像「切错一格」（既有那条用例已就地规避过，本次是第二次踩到，故写进注释）。新增 `TestTabOverflowItemHoverReportsRow`（划入报悬停、不得串到邻行、移出后电平必须落下）。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在该缺陷（同一份页签浮层与同一条收起链路），**回补需另行授权** |
 | 09-22 | **【副本】** 修复「数据库下拉库太多时显示不全、也无法滚动」并给选项行加悬停底色，改 `internal/ui/components/select_box.go` + `internal/ui/theme/size.go`。① **先证伪了「滚轮坏了」**：用真实 `input.Router` 逐帧把弹层展开、往选项行投 `pointer.Scroll`，`optionList.Position.First` 从 0 走到 6、反向回到 0，滚动链路本身是通的（滚轮落在卡片那 4dp 内边距上不算，只有行上有命中区）。② **真根因是弹层自己垂出窗口**：`popupLimit` 原先按「整窗高 − 状态栏」取高，可弹层顶部本来就在窗口往下 112dp 处（标题 40 + 页签 36 + 执行条 40 + 主框居中余量），400px 高的窗口里就会算出 376px 的弹层、底部超出窗口 88px——超出的那几行既画不出来也滚不到，症状正是「显示不全 + 无法滚动」。组件拿不到自己的窗口原点（见 3.10.1），所以把预留做成 token：新增 `theme.DropdownAnchorReserve` 132dp（逐点核对过所有长列表落点：SQL 查询/API 工具栏 ≈110~112dp，MSSQL/Oracle/SSH profiler ≈76dp，`Shell.layoutBody` 是横向 Flex、模块视图上方没有纵向堆叠，故按 dp 估成立且与 DPI 无关）。③ **收口改成两项一起算**：`min(视口剩余高, theme.DropdownMaxRows 16 行)`、下限一行高。只按行数收口矮窗口照样垂出窗口，只按窗口收口则 40 个库名会铺满一整屏把工作台盖住；`Viewport` 零值（离屏夹具）仍按「不限」，避免夹具里凭空缩列。④ **悬停档换成语义正确的 token**：行底色/墨色抽成 `optionVisual(selected, hovered)` 三档，悬停从 `SurfaceContainerHighest`（那是「嵌套浮层」的容器色，指弹层本身而非其中一行，用它时高亮行与卡片内边距糊成一片）改成 `HoverControl`，与 `DataGrid` 行悬停、页签浮层同档；左侧 3dp 品牌条保留。⑤ 闸门新增 `select_box_popup_test.go` 三条：几何（40 个库名 × 三种窗口高，断言可视行数与「`(Count−1)×行高 + 2×内边距 ≤ 可用高`」，修复前该式实测 360 > 244 直接失败；`Count` 含半行所以不能当高度用）、滚轮（划过选项行能把最后一行滚进可视区、弹层不收起、反向滚回 `First=0 && Offset=0`）、配色（两档色板下断言悬停与相邻行底的最大通道差 ≥16、三档底色与三档墨色两两不等；**不能拿行底与卡片底比**，浅色板只差 6 个通道，而行是满宽绘制的，眼睛比的是相邻行）。`select_box_nav_test.go` 里按旧公式写的算术注释一并更正。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物。真正的「往下放不下就往上翻」仍需在 vendored `app` 层透出窗口原点，不在换肤阶段做。基线 `db_ops_studio` 同源存在该缺陷（同一份 `select_box.go`），**回补需另行授权** |
-| 09-22 | **【副本】** SQL 查询结果框改为「按需出现 + 可收起」，改 `internal/modules/sql_query/view.go`。① **新建页不再画一条空结果框**：`layoutEditorAndResult` 在 `QueryPage.resultActivated()` 为假时只排编辑器，分隔条与其 ±15px 拖动命中区一起不注册（留着就是在编辑器中间横一条拖不出任何东西的带子）。激活判据取「页内有状态可看」（`page.Status != ""`）而非新增「已跑过查询」布尔量——执行中/成功/失败/导出提示/生成建表语句/加载源码六条路径都写 `Status`，加字段会漏掉后几条只报状态不落结果的，界面上就会出现「跑了东西但什么都看不到」。② **导出右侧新增「收起 / 展开」按钮**（`resultCollapse`，Tonal 纯文本，与对象资源管理器的 `schemaCollapse` 同一族）：收起只折掉表格与「共 N 行 | 耗时」状态条，头部条带留在窗口底部，否则展开入口跟着一起消失。为此把条带从 `layoutResult` 抽成 `layoutResultBand` 供两条路径复用，「结果集 N (x 行)」标签的刷新也一并搬进去（留在 `layoutResult` 里收起态就不更新行数）。③ 收起不动数据也不动 `splitterValue`，展开回到上次拖出的比例；查询完成**不**自动展开（用户收起来就是为了腾编辑器空间，弹回去等于替他做决定，行数由条带标签回报）。④ 闸门新增 `result_panel_test.go`：真实 `input.Router` 驱动整模块、扫指针命中点判定那块界面在不在，三条用例（新建页点不到导出、收起后条带下移且展开按钮仍可点、隐藏后分隔带拖不动）逐条做过还原验证——把隐藏/收起分支短路掉，对应断言立刻失败。两处假绿写法已记进 6.3.2：控件不再被布局时 `gesture.Click` 的悬停电平会残留，不能用 `Hovered()` 判「不在了」；拖动断言每轮必须把比例拨回同一已知值，否则撞上 520dp 编辑器上限后「值没变」其实是「不能再变」。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物；`module-query.png` 复核新建页已是整块编辑器。基线 `db_ops_studio` 同源，**回补需另行授权** |
+| 09-22 | **【副本】** SQL 查询结果框改为「按需出现 + 可收起」，改 `internal/modules/sql_query/view.go`。① **新建页不再画一条空结果框**：`layoutEditorAndResult` 在 `QueryPage.resultActivated()` 为假时只排编辑器，分隔条与其 ±15px 拖动命中区一起不注册（留着就是在编辑器中间横一条拖不出任何东西的带子）。激活判据取「页内有状态可看」（`page.Status != ""`）而非新增「已跑过查询」布尔量——执行中/成功/失败/导出提示/生成建表语句/加载源码六条路径都写 `Status`，加字段会漏掉后几条只报状态不落结果的，界面上就会出现「跑了东西但什么都看不到」。② **导出右侧新增「收起 / 展开」按钮**（`resultCollapse`，Tonal 纯文本，与对象资源管理器的 `schemaCollapse` 同一族）：收起只折掉表格与「共 N 行 \| 耗时」状态条，头部条带留在窗口底部，否则展开入口跟着一起消失。为此把条带从 `layoutResult` 抽成 `layoutResultBand` 供两条路径复用，「结果集 N (x 行)」标签的刷新也一并搬进去（留在 `layoutResult` 里收起态就不更新行数）。③ 收起不动数据也不动 `splitterValue`，展开回到上次拖出的比例；查询完成**不**自动展开（用户收起来就是为了腾编辑器空间，弹回去等于替他做决定，行数由条带标签回报）。④ 闸门新增 `result_panel_test.go`：真实 `input.Router` 驱动整模块、扫指针命中点判定那块界面在不在，三条用例（新建页点不到导出、收起后条带下移且展开按钮仍可点、隐藏后分隔带拖不动）逐条做过还原验证——把隐藏/收起分支短路掉，对应断言立刻失败。两处假绿写法已记进 6.3.2：控件不再被布局时 `gesture.Click` 的悬停电平会残留，不能用 `Hovered()` 判「不在了」；拖动断言每轮必须把比例拨回同一已知值，否则撞上 520dp 编辑器上限后「值没变」其实是「不能再变」。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物；`module-query.png` 复核新建页已是整块编辑器。基线 `db_ops_studio` 同源，**回补需另行授权** |
 | 09-22 | **【副本】** SQL 查询去掉默认页签、允许关掉最后一个页签，改 `internal/modules/sql_query/view.go` + `internal/ui/components/chip.go`。① `NewView()` 不再 `newPage("Query1.sql")`；`currentPage()` 在空列表上**返回 nil 而不是就地建页**（旧行为让「关掉最后一个页签」立刻被自己补回来，看着像关闭按钮坏了），`closePage` 里的补页分支一并删掉；由此逐个给 `runQuery`/`formatSQL`/`exportResult`/`applyDatabaseContext`/两个 SelectBox 的 `OnChange`/结果集与执行消息页签的 `OnClick` 加判空（`profileForPage`、`executionSQLText`、`syncEnvironmentSelection`、`syncDatabaseOptions`、`processEditorShortcuts` 本就容忍 nil）。② 空态主区＝页签栏 + 整块 `ColorSurface` 背景（`layoutEmptyEditorArea`），执行条与编辑器不排版，`TabOverflow` 箭头也不注册（点它只会开一张空卡片）；不放提示文字，「+」就在正上方。③ **踩到的真坑是判空时机**：页签的「×」长在 `layoutToolbar` 里，关掉最后一个页签发生在本帧中途，右侧列若在排版前一次性选分支，下一行就会拿着已消失的页签去排版，实测在 `layoutSQLToolbar` 里 nil 解引用当场崩；改成每行各自 `if len(v.pages) == 0` 才成立。`layoutEditor` 的 `defer recover` 里原本又调一次 `v.currentPage().Editor.Text()`（nil 时会在崩溃日志里再崩一次），把 page 提到函数开头复用。④ 闸门新增 `empty_state_test.go` 三条（空态、点「+」回到有页签态、关掉唯一页签后不再长页），负对照只用从未被划过的控件（划过之后的「×」不能拿 `Hovered()` 判存在，见 6.3.2）；四处还原验证：恢复 `closePage` 补页 → 第三条失败，恢复 `NewView` 默认页签 → 三条全失败，去掉逐行判空 → 第三条当场 nil 崩溃。组件侧为测试开 `Chip.Clicked()`/`Chip.CloseClicked()`（与 `Button.Clicked()` 同约定），既有夹具统一改走新的 `newTestView()`（`NewView()` + 一页），空态用例直接用 `NewView()`。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 30 项全绿，`bash build.sh` 重建两份产物；`module-query.png` 复核空态只剩「+」。基线 `db_ops_studio` 同源，**回补需另行授权** |
-| 09-22 | **【副本】** 统一「可选条目」的悬停底色与选中主题色（要求原文：程序里所有的下拉框内容、多选内容等，鼠标滑动经过都要有背景颜色，选中的颜色要和主题色保持一致）。新增 `components.OptionVisual(selected, hovered)` 与 `components.OptionBar`（`internal/ui/components/background.go`），把散在 11 个文件里的行配色收成一份判定：静止 `SurfaceContainerLow`+`OnSurfaceVariant`、悬停 `HoverControl`+`OnSurface`、选中 `PrimaryContainer`+`OnPrimaryContainer`。**两处根因**：① 原先多处拿 `SecondaryContainer` 当选中底，而它在浅色板的取值就是 `#E2E8F0`，与悬停档 `HoverControl` 同一个十六进制——「选中」与「划过」天生长一样，且各模块在中性色与主色之间漂移；② 补全浮层、Schema 右键菜单、两张跟踪表的导出菜单的行直接以宿主卡片色 `SurfaceContainerHigh` 铺底（与悬停档只差 6/5/3 个通道），SFTP 文件行更彻底——与所在卡片同为 `SurfaceContainer`（差 0 通道、整条隐没），悬停档还借用 `SurfaceContainerHighest`（只比卡片暗 18/13/10）；鼠标划过等于没画，故把静止档统一降一级到 `SurfaceContainerLow`（不动 `HoverControl` 本身：它同时是标题栏按钮的悬停底，加强会连带改窗口按钮手感）。**改到的站点**：下拉候选行、SQL 补全候选、「显示所有标签」溢出条目、对象浏览器右键菜单、对象树节点（活动节点仍按 token 清单走 `PrimarySubtle`）、MSSQL/Oracle 导出菜单与详情页签、首页快捷卡、设置中心主题卡与 SSH 终端背景卡、设置中心强调色卡、API 收藏行与历史行、SFTP 文件行、左侧导航项（原 `SurfaceContainer` 与栏底 `SurfaceContainerLow` 只差 14/10/9 通道）、`ButtonText`/`ButtonTonal` 的悬停底。**一处例外**：强调色卡整块底就是那个强调色，铺悬停灰等于把样本盖掉，所以它的划过反馈走描边提亮（`OutlineVariant`→`OnSurface`；原型同一处是 `hover:scale-105`，Gio 没有可用的缩放变换，颜色是唯一表达通道）。**色板一处改动**：浅色 `PrimaryContainer` 由 blue-100(`#DBEAFE`) 提到 blue-200(`#BFDBFE`)，选中与悬停两档从差 14 个色阶单位拉到 35；`OnPrimaryContainer`(#1E40AF) 在其上仍有 6.1:1，过 WCAG AA；深色板取值不动。**刻意未改**：Filled 按钮的悬停（浅/深两板 `PrimarySolid` 同为 `#2563EB`，要造一档就得凭空发明 hex，与 token 清单冲突）、`material.CheckBox`（vendored 组件自己按 `Hovered() || Focused()` 给圆圈染色）、API 的 KV 表单行（嵌着输入框，铺悬停底会被误读成整行可点）、`Chip` 选中时显式让开悬停档（已有 `PrimarySubtle` 底 + 主色描边 + 主色字，再叠一层灰就把「当前页」唯一的标识盖掉）以及 DataGrid **表头**点击区（只给 `CursorPointer` 不铺底：表头带本身是 `SurfaceContainerLow`，铺 `HoverControl` 会与「已排序列的主色」抢视线）。**闸门**：`select_box_popup_test.go` 的旧配色断言换成 `TestOptionVisualRowsDistinguishable`（两套色板下三档底色两两 ≥16 通道、三档墨色两两不等）与 `TestOptionVisualSelectedIsThemePrimary`（选中档必须等于 `PrimaryContainer` 且**不等于** `SecondaryContainer`）；`cmd/themecheck` 新增 `dropdownLadderShots`——给 headless 窗口挂一个进程内 `input.Router` 合成 `pointer.Move`，把展开后的下拉真渲染成像素，再采行右端空白断静止/悬停/选中三档与「换行后上一行退档」，深浅各 5 项、断言 30→40，坐标全部由 `InputHeight`/`DropdownRowHeight`/`Pad4` 推出（`unit.Metric{}` 下 1px==1dp），机制见新增的 3.12。逐条还原验证：把 `layoutOption` 的 `hovered` 短路成 `false` 后浅/深正好 4 项 FAIL（`row-hover`、`row-follow`），证实这几条咬住的是悬停链路而不是碰巧通过。第一版闸门曾断「指针移出弹层后底色退回静止档」而 FAIL——下拉的底色跟的是 `active`（高亮行），高亮行在指针移开后按设计留在原地（原生下拉同此语义，`Enter` 落定的也必须是画出来的那一行），故改成断「底色跟着指针换到新行、且上一行退档」，产品代码未动。`cmd/editorprobe` 的行带参照色一并改走 `OptionVisual`，全仓库已无任何绘制点引用 `ColorSecondaryContainer`。文档同步 3.5.1（新增）/3.6/3.10.1/3.12（新增）/8.3/10.3。业务逻辑零侵入：改动全部落在 `Layout` 的取色分支与常量引用上。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 40 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在这些不一致，**回补需另行授权** |
+| 09-22 | **【副本】** 统一「可选条目」的悬停底色与选中主题色（要求原文：程序里所有的下拉框内容、多选内容等，鼠标滑动经过都要有背景颜色，选中的颜色要和主题色保持一致）。新增 `components.OptionVisual(selected, hovered)` 与 `components.OptionBar`（`internal/ui/components/background.go`），把散在 11 个文件里的行配色收成一份判定：静止 `SurfaceContainerLow`+`OnSurfaceVariant`、悬停 `HoverControl`+`OnSurface`、选中 `PrimaryContainer`+`OnPrimaryContainer`。**两处根因**：① 原先多处拿 `SecondaryContainer` 当选中底，而它在浅色板的取值就是 `#E2E8F0`，与悬停档 `HoverControl` 同一个十六进制——「选中」与「划过」天生长一样，且各模块在中性色与主色之间漂移；② 补全浮层、Schema 右键菜单、两张跟踪表的导出菜单的行直接以宿主卡片色 `SurfaceContainerHigh` 铺底（与悬停档只差 6/5/3 个通道），SFTP 文件行更彻底——与所在卡片同为 `SurfaceContainer`（差 0 通道、整条隐没），悬停档还借用 `SurfaceContainerHighest`（只比卡片暗 18/13/10）；鼠标划过等于没画，故把静止档统一降一级到 `SurfaceContainerLow`（不动 `HoverControl` 本身：它同时是标题栏按钮的悬停底，加强会连带改窗口按钮手感）。**改到的站点**：下拉候选行、SQL 补全候选、「显示所有标签」溢出条目、对象浏览器右键菜单、对象树节点（活动节点仍按 token 清单走 `PrimarySubtle`）、MSSQL/Oracle 导出菜单与详情页签、首页快捷卡、设置中心主题卡与 SSH 终端背景卡、设置中心强调色卡、API 收藏行与历史行、SFTP 文件行、左侧导航项（原 `SurfaceContainer` 与栏底 `SurfaceContainerLow` 只差 14/10/9 通道）、`ButtonText`/`ButtonTonal` 的悬停底。**一处例外**：强调色卡整块底就是那个强调色，铺悬停灰等于把样本盖掉，所以它的划过反馈走描边提亮（`OutlineVariant`→`OnSurface`；原型同一处是 `hover:scale-105`，Gio 没有可用的缩放变换，颜色是唯一表达通道）。**色板一处改动**：浅色 `PrimaryContainer` 由 blue-100(`#DBEAFE`) 提到 blue-200(`#BFDBFE`)，选中与悬停两档从差 14 个色阶单位拉到 35；`OnPrimaryContainer`(#1E40AF) 在其上仍有 6.1:1，过 WCAG AA；深色板取值不动。**刻意未改**：Filled 按钮的悬停（浅/深两板 `PrimarySolid` 同为 `#2563EB`，要造一档就得凭空发明 hex，与 token 清单冲突）、`material.CheckBox`（vendored 组件自己按 `Hovered() \|\| Focused()` 给圆圈染色）、API 的 KV 表单行（嵌着输入框，铺悬停底会被误读成整行可点）、`Chip` 选中时显式让开悬停档（已有 `PrimarySubtle` 底 + 主色描边 + 主色字，再叠一层灰就把「当前页」唯一的标识盖掉）以及 DataGrid **表头**点击区（只给 `CursorPointer` 不铺底：表头带本身是 `SurfaceContainerLow`，铺 `HoverControl` 会与「已排序列的主色」抢视线）。**闸门**：`select_box_popup_test.go` 的旧配色断言换成 `TestOptionVisualRowsDistinguishable`（两套色板下三档底色两两 ≥16 通道、三档墨色两两不等）与 `TestOptionVisualSelectedIsThemePrimary`（选中档必须等于 `PrimaryContainer` 且**不等于** `SecondaryContainer`）；`cmd/themecheck` 新增 `dropdownLadderShots`——给 headless 窗口挂一个进程内 `input.Router` 合成 `pointer.Move`，把展开后的下拉真渲染成像素，再采行右端空白断静止/悬停/选中三档与「换行后上一行退档」，深浅各 5 项、断言 30→40，坐标全部由 `InputHeight`/`DropdownRowHeight`/`Pad4` 推出（`unit.Metric{}` 下 1px==1dp），机制见新增的 3.12。逐条还原验证：把 `layoutOption` 的 `hovered` 短路成 `false` 后浅/深正好 4 项 FAIL（`row-hover`、`row-follow`），证实这几条咬住的是悬停链路而不是碰巧通过。第一版闸门曾断「指针移出弹层后底色退回静止档」而 FAIL——下拉的底色跟的是 `active`（高亮行），高亮行在指针移开后按设计留在原地（原生下拉同此语义，`Enter` 落定的也必须是画出来的那一行），故改成断「底色跟着指针换到新行、且上一行退档」，产品代码未动。`cmd/editorprobe` 的行带参照色一并改走 `OptionVisual`，全仓库已无任何绘制点引用 `ColorSecondaryContainer`。文档同步 3.5.1（新增）/3.6/3.10.1/3.12（新增）/8.3/10.3。业务逻辑零侵入：改动全部落在 `Layout` 的取色分支与常量引用上。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 40 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在这些不一致，**回补需另行授权** |
 | 09-22 | **【副本】** 查清「整个界面有点不清晰、文字发虚边缘糊」（实机环境：单屏 100%）的真根因并修掉。① **先证伪自己提的假设**：把 44 处 `.5sp` 字号改成整数后 `themecheck` 五张 PNG 的 md5 一字不变——`widget/label.go` 用 `fixed.I(gtx.Sp(size))` 取字号，`unit` 层的 `Sp()` 是 `math.Round(PxPerSp × v)`，100% 屏下 `10.5sp` 与 `11sp` 本来就落在同一批像素上，「整数化」对界面文字零作用，那套改动已全部回退。② **真根因在密度**：`Shell.Layout` 过去把 `UIScale × Density` 一并乘进 `PxPerSp`，紧凑档的 0.92 让整条字号阶梯集体掉一档（`FontTable 11.5sp` 12px→11px、编辑器 `12.5sp` 13px→12px、`FontNavLabel 9sp` 9px→8px），而 §3.8 的皮肤迁移会把老安装强制写成 `compact`，所以每台升级过的机器都在跑降档字号；实测每字有墨像素少 15%~20%、实心墨占比 2.4%→1.0%。③ **改法**：新增 `theme.ScaleMetrics`，`PxPerDp *= UIScale × Density`、`PxPerSp *= UIScale`，即「行更密、字不变」（与 VS Code 的密度语义一致）；整窗真像素 A/B 复核，导航栏/对象面板/顶底栏/状态栏墨量 +5.1%/+3.7%/+15.3%/+12.4%，无新增裁切（导航「Oracle跟踪」改动前后同样截断为「Ora跟踪」）。④ **顺手挖出的闸门盲区**：headless 渲染用零值 `unit.Metric{}`，而 `0 × 任意因子` 仍是 0、再由 `nonZero()` 兜回 1，于是 `themecheck`/`editorprobe` 里所有缩放与密度偏好都不生效，这条缺陷因此长期隐形；要复现缩放相关行为必须显式写 `Metric{PxPerDp: 1, PxPerSp: 1}`，已记进 §3.9。⑤ **量化过但决定不动的三条**：把浅色板次要墨色从 `#475569` 压到 `#0F172A`（Δ墨底 451→670）实心墨占比反而由 0.9% 降到 0.4%，只涨对比不涨锐度；`font.Medium`(Weight 100) 在系统字体集里没有对应字面，渲染与 Regular 逐像素相同，字重不是可用杠杆；深/浅两板的文字锐度不可横向比较（同 50% 覆盖，浅底深字回读约 27%、深底浅字约 73%，线性空间合成所致）。⑥ **闸门**：新增 `internal/ui/theme/preferences_test.go`，`TestScaleMetricsKeepsFontLadder` 断四种偏好组合下 `11.5sp` 必须落 12px（缩放 1.25 档落 14px）、`TestScaleMetricsKeepsZeroMetric` 断零值度量不被乘成非零；一次性测量夹具 `cmd/textprobe` 用完即删，不进仓库。剩下的清晰杠杆只有「每字拿到更多像素」：把字号阶梯整体抬一档（代价是横向占用与 1:1 原型偏离）或把界面缩放拖到 1.25（实测等价于 12px→14px，实心墨 2.4%→10.3%），两者都留作验收后的备选；**实机验收已通过（2026-09-22）：发虚消失、行高仍紧凑，这两条路都不必走**。Per-Monitor V2 DPI 感知（`os_windows.go` 目前只 `SetProcessDPIAware`）在 100% 单屏上零收益，只对其它机器有意义，暂未动。另修一处 hygiene：上一轮实验在 13 个 `.go` 文件里留下 CRLF，`core.autocrlf` 把差异掩成 clean 而 `gofmt -l` 整文件报花，已统一回 LF。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 40 项全绿。基线 `db_ops_studio` 同源存在该缺陷（同一份 `Shell.Layout` 乘算），**回补需另行授权** |
-
 | 09-22 | **【副本】** 对 8 张「改动前 / 改动后」成对截图做像素级比对，只记录结论、**产品代码零改动**（用户决定「暂不修改」）。① **确认收益**：首页快捷卡副标题、设置中心表单三档墨色、SSH/格式化/Oracle 的占位文字全部由灰泥状变笔画可分；`PxPerDp` 未动，所以两列的间距、控件高度、卡片尺寸逐像素一致，这条修复不改任何布局几何。② **纠正比对前提**：成对截图的「上排」是更早的副本构建，除字号还带着「默认页签 / 常驻结果框 / 无收藏星标」三处功能差异（§十一 09-22 前三条），不能都记到清晰度头上——已把这条判据写进 §10.3。③ **发现一处真回归并定位到行**：MSSQL 跟踪筛选行在窗口宽 ≈1235px 时「全库事件」下拉被行尾「☑ 滚屏」复选框压住，最大化到 1920px 不复现；根因是 `layoutFilters` 用 `Flexed(1)` 装 11 个 chip + 下拉、`Rigid` 装复选框，而下拉的 `Width = unit.Dp(120)` 在 `select_box.go` 落成 `Constraints.Min.X`，**Min 约束在空间不足时不收缩**，chip 总宽一超额度就横过去盖人。属既有脆弱布局被 +1px 字宽（每 chip 2~4px、合计约 +30px）推过临界点，不是新缺陷；动手方案（折行为主、横向滚动为退路）与代价一并记进 §10.2。④ **三处只是变紧、未重叠**：Oracle 模式下拉文案贴上箭头（6dp 缝被吃掉）、Oracle 搜索占位提前截断、API 工具栏 `USER-2026123A…` 与「0 bytes」提前省略，均只在非最大化窗口显形。⑤ 本轮取证方式留档：一次性 Go 夹具（`image/png` 解码 + 最近邻放大 + 按行统计墨色列数定位 UI 带）在临时目录运行，不进仓库——`themecheck` 的 headless 截图按 1px/dp 量，验不出这类真实缩放下的横向溢出（见 §3.9 盲区一条） |
 | 09-22 | **【副本】** 实现 §10.2 里那条「MSSQL 跟踪筛选行窄窗口折行」（同日早些时候记为「经决定暂不修改」，据实机比对结论转为动手，机制见新增的 3.14）。① 新增可复用原语 `internal/ui/components/wrap.go`：`NaturalWidths` 在**无界约束**下量每个控件的自然宽度，测量上下文取 `gtx.Disabled()` 并换一条 scratch `op.Ops`——禁用事件源后 `Event()` 恒不返回、`Execute()` 空转、`Focused()` 恒假，于是既不会吃掉本帧的按下-抬起，也不会翻转 chip/复选框的状态；不用宏回放（`op.Record`+`CallOp`）是因为 `SelectBox.Layout` 自己就用它画弹层，回放会把指针收集器的节点链重置回根区域。`PackRows` 贪心装箱返回每行的控件数，`avail <= 0`（额度未知，如离屏渲染）时退成单行＝折行之前的行为；曾误写成返回 `[0]` 把控件全部丢掉，被自己的表驱动用例抓住。② 接线：`layoutFilters` 拆成 `planFilters`（量一次、装箱、算带高）+ 排版一次，`avail` 按 `gio.Flex` 自己的算法算而不是估——整条额度 − 左右 `Pad12` − `Rigid` 复选框的自然宽度 − 预留的 `filterColGap`（`SpaceBetween` 在此插间隙，不给会让下拉贴上复选框），剩下原样下发给 `Flexed(1)`，故「每行之和 ≤ 额度」成立后结构上不可能再重叠；带高单行仍是 `ButtonHeightMini+Pad12`（34dp），每多一行加 `InputHeight+filterRowGap`。删掉只此一处使用的 `chipChild`。③ 每个闭包一帧走两遍，`filterWidgets` 因此必须可重入（`v.TargetDB.Width = unit.Dp(120)` 是幂等赋值，留着；往里塞计数器或消费事件就是 bug）。④ 闸门：`wrap_test.go` 5 条（装箱表驱动、`avail` 1..700 全扫断「不丢控件且每行塞得下」、测量额度与父约束无关、测量不偷点击、测量不双翻布尔）+ `mssql_profiler/filter_layout_test.go` 3 条（700→2400 逐 10px 扫窗口宽断 `avail > 0`／每行不越额度／控件总数不变／窄窗口确实折行，带高随行数线性增长，三次排版零 `OnClick`）。两条活性闸门做过还原验证：把 `gtx.Disabled()` 换成 `gtx` 后，第一条曾因「判不出哪一轮是测量」而假绿，改成按 op 流指针认路（`gtx.Ops != &h.ops`）、第二条改成帧首先记布尔初值，此后两条都如期失败。⑤ 顺带确认另外三处「只是变紧」不是同一病因：Oracle 模式下拉与搜索框、API 工具栏的资产名与「0 bytes」都在自己的盒模型里按 `MaxLines=1` 省略号截断，容器完整、不重叠，逐项加宽度特例只会与 token 清单打架，故不动。gofmt、`go test ./internal/... ./cmd/studio -count=1`、vet(amd64+386)、`themecheck` 40 项全绿，`bash build.sh` 重建两份产物。基线 `db_ops_studio` 同源存在该重叠，**回补需另行授权** |
 | 09-22 | **【副本】** 动作控件点击后把键盘焦点**归还**上一个持焦的文本控件，改 `internal/ui/components/button.go` 等七处（机制见新增的 3.13）。旧行为是「消费点击那一帧清空焦点」——那是为修「回车重复触发页签」加的，副作用是点一次执行/停止/导出后 F5、Ctrl+Space 全无接收者（F5 在 `sql_query` 是按 `key.Filter{Focus: &page.Editor}` 过滤的），要再点一次编辑器才恢复。不改 vendored `Clickable`（去掉按下那次 `FocusCmd` 会连带改变指针派发，见 09-21 那条），Gio 也不暴露上一焦点标签，于是在副本内自己记一份：包级 `focusHome event.Tag` + 导出的 `KeepFocusHome(gtx, tag)`（**只在 `gtx.Focused(tag)` 为真那帧改写**；`Focused` 读上一帧状态，所以同帧内谁先排版无关），`releaseClickFocus` 改成 `FocusCmd{Tag: focusHome}`，从未登记过时为 `nil`＝等价旧行为。登记点五处：`SingleLineEditor`（一处覆盖所有 `TextField` 与单行编辑器）、`sql_query.layoutEditor`、`api_client.layoutEditorBox`、`format.layoutEditor`、`ssh_terminal.handlePointer`，后四处是多行/终端编辑器、不是 `components` 的控件，只能各自显式登记。DataGrid 的 `gridTag`（只接 Ctrl+C）与 `SelectBox` 的 `focusTag` 刻意不登记：归还给它们等于让 F5/Ctrl+Space 失效，而它们没有「按下去继续输入」的语义。按钮按下那帧焦点在按钮上、输入框的登记自动跳过，标签因此停在「最后一次真正持焦的那个」，正是抬起时要归还的对象；目标消失时路由器自己收回焦点，无需清理，变量只在渲染线程读写故不加锁。闸门 `focus_home_test.go` 2 条走真实 `input.Router`：①两个输入框排队、焦点给后者，点过按钮后断言焦点回第二个输入框且不在按钮上；②无焦点输入框排在持焦者**之后**，断言归还目标没被它刷掉。两处还原验证：`FocusCmd{Tag: nil}` 退回旧行为 → ①失败；去掉 `KeepFocusHome` 的持焦判据 → ②失败（此条要求 bystander 排在后面，第一版排在前面时是假绿）。gofmt、全量 test、vet(amd64+386)、`themecheck` 40 项、`bash build.sh` 全绿。基线同源存在该次优行为，**回补需另行授权** |
@@ -6007,7 +7860,6 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
 | 09-22 | **【副本】** 按用户决定**整体撤掉结果集分页条**（机制、删除清单与代价全写在新增的 3.20）。起因是用户拿一张「网络结果 (第 1 页 · 1000 行) ＋ `« < [1] > 第 1-1000 行 · 每页 1000 行`」的截图要求「点下一页再查 1000 行，而不是现在这种查出 1000 行然后上一页下一页的翻看」——这句话点破了 3.19 之后真实存在的错位：网格里的分页条翻的是**已读回的那 1000 行**，长得像服务端翻页、做的是本地滚动。就问「用户 SQL 没写 ORDER BY 时怎么办」（服务端翻页的先决条件，见 3.19），答复是**「那就去掉上一页下一页的功能，就只使用系统设置中的行数限制」**，于是整条能力删除而不是留着误导人。删的是 `DataGrid.PageSize` 字段与 `page`/`pagePrev`/`pageNext`/`pagerReady` 状态、`SetPage`/`Page`/`PageCount`/`pageOffset`/`viewCount`/`layoutPager`/`pagerSummary`/`ensurePager` 九个方法、纵向 Flex 末尾那条带，以及 `sql_query` 的 `resultPageSize = 200` 与两处接线；**没有留「把 `PageSize` 设成 0 就关掉」的分支**，因为那是一条没人走也没人测的代码。`viewCount()` 的五个调用点直接换成 `len(g.Rows)`，`dataIndex(view)` 不再叠加页偏移、只剩排序置换。排序完整保留且契约一字未动（置换不改写 `Rows`、行点击回报原始下标、换结果 `SetSort(-1, true)`）：`datagrid_sort_test.go` 11→8 条（两条「排序 + 第 2 页」组合断言改成纯排序，新增越界行号返回 -1），`TestApplyResultResetsSortAndPage` 改名 `TestApplyResultResetsSort` 并补「30 行结果全部进网格」；`cmd/themecheck` 撤掉 `pager-line`/`pager-bg`/`pager-sum` 三条像素断言，**40 项→37 项**（第〇节回并验收口径同步改了）。与原型对账：`db_ops_studio_complete_suite.html` 里搜不到任何分页条/每页行数/跳页控件，撤掉之后结果区反而更贴 1:1，§10.2 那条「分页没给跳页输入框和每页行数选择器」的欠账描述随之作废。代价写在 §10.3 实机项里：「不限」档两万六千行是一条到底的长列表，只能滚不能跳。gofmt、全量 test、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建为 x64 `31,229,952` / x86 `23,674,880` 字节（见第九节）。基线同源（基线也有这批分页代码），**回补需另行授权** |
 | 09-22 | **【副本】** 按用户要求「收起展开改成按钮不要文字」，把结果框条带末端的 `resultCollapse` 从 `components.Button`（`ButtonTonal`，文字「收起」/「展开」）换成 `components.IconButton`：展开态 `chevron-down`、收起态 `chevron-up`，箭头指向结果框移动的方向，文字改由 `Hint` 悬停提示给出（机制与取舍写在 6.3.2 新增的那条）。方向选 `chevron-*` 而不是对象浏览器那对 `«`/`»`（`collapse`/`expand`）：纵向折叠的面板配横向箭头读不出方向，这条「同轴」规矩记进 3.11。`chevron-up` 字形仓库里没有——顺手把「`lucide_data.go` 的 `DO NOT EDIT MANUAL` 已名存实亡」查清了：`cmd/genicon` 是个空目录、没有任何生成器，而 `collapse`/`expand`/`window-*`/`copy` 连 `doc/index.html` 都没有，历次都是手抄（`IconCopy` 见 `8040e6a`、`IconCollapse` 见 `68a6a54`），于是按同一惯例补 `IconChevronUp`（`chevron-down` 沿 `y=12` 镜像，`y' = 24 - y`）。几何零改动：`IconButtonSize` 与 `ButtonHeight` 同为 28dp、条带仍 32dp。闸门侧 `result_panel_test.go` 两条比 `Label` 的断言改成比 `Icon`，命中扫描/条带下移/比例保持的断言一字未动。**一个已知的边角**：`IconButton` 的提示卡固定画在按钮下方，收起态条带紧贴 24dp 的全局状态栏，按 1px/dp 算余量只剩 3dp——没为它加「放不下就朝上画」的分支（那要改共享组件），改成实机项挂在 10.3。目测靠一次性 headless 夹具（`PEEK=1` 渲染四张 PNG 后删除，未入库）确认两条箭头都真画出来 |
 | 09-22 | **【副本】** 按用户要求「查看全部标签页功能，展开后，右侧增加关闭按钮」，给「显示所有标签」浮层每行右端加「×」（新增 6.3.4 记录全部要点）。三处不是想当然就能写对的地方：① **动作走 `askClosePage` 而不是 `closePage`**——前者才带「编辑器有内容先弹确认」+ `delete(v.pageChips, id)` + `syncPageSelection()`，直接关会悄悄丢掉用户写的 SQL 并留下脏 chip；② **父子命中区不互相屏蔽**：第一版按「子区更晚登记、吃掉按下」的直觉写，实测点「×」同时触发了整行的 `switchPage`（`activePage` 先被指到 2、`closePage` 再夹回 1，症状是「关一个标签，选中跳一格」）。翻 vendored 源码定性：`io/pointer/doc.go` 那句「events go to h2」讲的是**兄弟**，父子走 `io/input/pointer.go` 的 `hitTest`（沿命中树向上收，只要 `pass` 为真）+ `deliverEvent`（对整串 handler 逐个投递，只给最前的那个标 `pointer.Foremost`，而 `gesture.Click` 不看它），于是父子同帧都报 `Clicked()`；正确写法是在行那一层先判「×」再判行（`components.Chip` 靠 `OnClose` 后直接 `return` 达到同一互斥）。这条不变量记进 3.9；③ 行内用 `Flexed(1)` 把「×」顶到右端时，标题项必须如实回报整宽（`Constraints.Min.X = Max.X`），否则撞上 3.9 那条「Flex 按回报尺寸累加」——「×」会贴回文字后面，且**不报错、只有渲染出来才看得见**。浮层关掉一个后保持打开便于连续清理，两个例外当帧撤：弹了确认框（浮层是延迟绘制的真命中区，压在弹窗上会抢按下）、列表空了（否则 `tabOverflowOpen` 悬真，下次新建页签自己冒出来）。行末右内缩 4dp→6dp 让「×」离开卡片边框。新增闸门 2 条（`TestTabOverflowCloseRemovesThatTabOnly` 断 `activePage` 纹丝不动 + `pageChips` 不残留 + 浮层仍开；`TestTabOverflowCloseWithUnsavedSQLAsksConfirm` 断有内容先弹确认、页签不掉、浮层当帧撤），夹具 `revealClose` 从右边缘往左扫且**断命中点落在右端 40px 内**（②③两条缺陷都会让它失败）。gofmt、全量 test（13 包）、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建为 x64 `31,235,584` / x86 `23,680,000` 字节（见第九节）。基线同源，**回补需另行授权** |
-
 | 09-22 | **【副本】** 按用户要求「存储过程右键执行存储过程功能，增加图形化功能，现在只是一个代码……是弹窗方便还是单独一个标签页方便」实现「执行存储过程」图形弹窗（形态定为**弹窗**，理由与全部细节见新增的 6.3.5；视觉稿 `doc/prototype_exec_procedure.html` 先行）。新增 `internal/modules/sql_query/exec_procedure.go`（不含任何 Gio import：形参目录读取、三方言脚本生成、执行与 OUT 回读）+ `exec_procedure_view.go`（排版）。① **脚本与执行同源**：预览框、复制、「在查询页签中打开」和真正发出去的语句都出自 `execProcedureCall.script()`／`oracleBlock()`，不是两份近似实现。② **OUT 回读三家没有共同子集**：MSSQL 把 `SELECT … AS [参数], … AS [值]` 钉成批处理的最后一条语句，由 `readProcedureBatch` 按「最后一个结果集」分拣；MySQL 的 go-sql-driver 根本不支持 OUT，改走会话变量 `@P_SP_OUT_n` 并在**同一条 `*sql.Conn`** 上补发第二条 SELECT（换连接读到的是 NULL），再由 `narrowMySQLOutParams` 收成与前两家同形的两列；Oracle 执行用 `sql.Named(槽位, sql.Out{…})` 绑定变量，**复制出去的脚本不回显 OUT**（PL/SQL 的 OUT 只能靠宿主变量带出），这一条按原样写进注释与文档而不是假装做得到。③ 值全部按类型落成字面量（空=`NULL`、MSSQL 宽文本 `N'…'`、Oracle `DATE '…'`/`TO_DATE(…)`、`BOOLEAN` 用 `TRUE`/`FALSE` 而不是 `1`，否则 PLS-00382），手工行的参数名与类型分别过 `procParamNamePattern`/`procTypePattern`——不过这道门，「类型」那一栏就是注入向量。④ 目录读不到就退化成手工填参、并把数据库的原话留在提示条里；元数据行锁死、手工行可编且带「×」。⑤ 右键动作语义变更：`schemaMenuSQL("execute_procedure", …)` 改为返回空串（弹窗独占这条 SQL），`mysql_test.go` 里「菜单生成裸 CALL」的旧断言随之改写。⑥ 踩到 3.9 那条 Flex 规矩的**反向**分支（该段本次一并补齐）：卡片右缘三个控件原本用「回报整宽的 `Rigid`」当弹簧，结果按钮在 `Max.X=0` 的约束里排版、再按自然宽度被摆到容器外彻底画不出来；改 `gio.Flexed(1, execProcSpring)`，并由 `TestExecProcedureEdgeControlsStayInsideCard` 锁住。闸门 `exec_procedure_test.go`：三家方言各一份逐字节脚本断言 + 按类型字面量 + 校验首个问题 + 对象名引号 + MySQL 宽表收形，另加 4 条走真实 `input.Router` 的 UI 用例（行内「×」只删自己那一行、元数据行的「×」点不到、执行中 Esc 不关窗、右缘控件不出框），可点坐标全部由命中区扫出。gofmt、全量 test（13 包）、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建为 x64 `31,404,544` / x86 `23,838,208` 字节（见第九节）。**这是新增的一条对数据库的 SQL 执行路径，不属换肤；基线没有此功能，回补需另行授权** |
 | 09-23 | **【副本】** 按用户「跑一下 10.3 列的三种方言测试用例」把执行存储过程弹窗的 OUT 回读**真的连库跑了一遍**：新增 `internal/modules/sql_query/exec_procedure_live_test.go`（`DBOPS_LIVE` 既当开关也当方言白名单，MSSQL 探针固定建在 `tempdb`，机制见 8.3），走 `runProcedureCall`/`readProcedureParameters` 这两条弹窗自己用的路径，建四个探针过程（安静、体内先 `SELECT` 两次、`OUTPUT` 带初值、空值与数值字面量）→ 执行 → 核对 → 删除。**MSSQL 全绿，同时暴露两处 40 多条单测一条没拦住的静默缺陷**：① `sys.parameters.is_output` 是 `bit`，go-mssqldb 交回来的是 Go `bool`，扫进 `int64` 直接报 `converting driver.Value type bool ("false") to a int64` → 目录读取**每次都失败**，界面上永远退化成手工填参数而用户不知道本该能自动列出（同仓库 `schema_actions.go` 读 `is_nullable` 用的就是 `bool`，是一处不一致）；② T-SQL 的 `OUTPUT` 是双向的，但 `mssqlScript` 只给 `IN OUT` 那档赋初值，而目录里根本没有 IN OUT 一档，于是用户在 OUT 行填的值被丢掉（实测 `SET @io = @io * 2` 拿到 NULL 而不是 42）→ 改为**填了值就 `DECLARE @p T = <字面量>`、留空仍保持裸 DECLARE**，逐字节断言里既有的 `DECLARE @count int;` 不受影响，另补 `TestMSSQLOutParamSeedsDeclareOnlyWhenFilled`。MySQL/Oracle **不跟改**：这两家的 OUT 形参进过程时本就取不到实参值，赋初值只会让脚本看起来做得到而实际做不到。**MySQL 与 Oracle 两档本次没跑成**：本机 MySQL 端口开着但配置里没有连接、Oracle 无 1521 监听，闸门会直接 Fail 并说明怎么补（见 10.1/10.3）。顺带修掉闸门自己的两处坑：`t.Cleanup` 里复用已 `defer cancel()` 的 context 会让 DROP 撞上 `context canceled` 而把探针留在库里（现在建之前先容忍失败地 DROP，残渣自愈）；「按状态选分支」式的空值断言写错了对象（IN 形参不开变量，`@n = NULL` 内联在 EXEC 上）。gofmt、全量 test、vet(amd64+386)、`themecheck` 37 项全绿，`bash build.sh` 两份产物重建（字节数不变、哈希变，见第九节） |
 | 09-22 | **【副本】** DataGrid 表头横线改用 `ColorBorderLight`（原 `ColorOutlineVariant`），改 `internal/ui/components/datagrid.go` 一行：表头那条是网格与外框相接的边界，与五成强度的行分隔线同色时表头看着像又一行数据（两档分工写进 3.7）。连带 `cmd/themecheck` 的 `af-edge`——它采的就是这条线的右端点，断言里的色名跟着换成 `gp.BorderLight`，几何含义一字未动。同批**查清 `themecheck` 三条长期误报的根因，产品配色代码零改动**：`sel-bar` 与深浅两板 `row-sel` 在本次动手之前就是红的（把 `datagrid.go` 临时还原回 HEAD 复跑做了对照定性），症状是采到 `#A78BFA`/`#241A45`/`#EDE9FE`——这三个值正是强调色 **purple** 的 dark / darkContainer / lightContainer 三档，不是色板漂移也不是选中色不跟主题：`applayout.NewShell()` 会构建设置视图，其 `NewView` 里就按 `%APPDATA%\DBOpsStudio2026\app_settings.json` 的持久化偏好调 `ApplyPreferences`，本机「设置 → 强调色」选中的紫于是把整套断言染了色。修法是在 `NewShell()` 之后补 `theme.SetAccent(config.AccentBlue)` 把闸门钉回色板基线（机制与理由写进 3.12），闸门从此与个人偏好解耦；用户选紫时界面本就该是紫，这与「选中色要和主题色一致」那条要求并不冲突。gofmt、全量 test、vet(amd64+386) 全绿，`themecheck` 由 3 红转 37 项全绿 |
@@ -6022,14 +7874,10 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
 | 09-23 | **【副本】** 按用户「SFTP 树中的选中的操作行，移动到最下面。并且完善下 SFTP 功能，参考下主流方案，你自己抉择最优方案不需要问我」（方案由本次自行选定、不再回问）把 SFTP 面板**先挪位置、再补能力**：动作栏移到列表下方，并补齐主流客户端已成默认的七项（设计与取舍见新增的 6.5.4，验收项见 10.3）。**盘点出的缺口**：动作行原本画在列表**上方**且只作用于最后点的那一项；没有多选/全选（下载 10 个文件要来回 10 次）；列表只有名字一列、排序固定且点不动；没有按名过滤；面包屑是纯文字；上传明确拒绝本地目录而「选择目录」那颗按钮早就挂着；删除要求「文件夹必须为空」。**布局**：`layoutSFTPDrawer` 改为「导航头 → 过滤行 → 状态条 → 表头 → 列表（`Flexed(1)`）→ 传输条 → 本地路径行 → 动作栏」，把传输动作和它的落点（本地路径）并到面板同一头；**没有钉最小高度**，动作栏在底部是 Flex 的自然结果，用 `Min.Y` 钉死会在矮窗口把列表挤没。**模型**：新增 `sftpView`（排序 + 过滤后真正渲染的行，首行恒 `..`）与 `sftpSelected`（**按远端路径存而不是按下标存**——异步列目录落地时下标整体错位，路径不会）；可见行做成一份真数据是因为 Shift 连选要按可见顺序取区间，而 `widget.List` 只给可见行排版。**多选走 `pointer.Event.Modifiers` 而不是键盘**：Windows 驱动在按下/松开时一并上报 Ctrl/Shift，于是这套多选**不必把键盘焦点从终端抢过来**（抢了就把用户发往远端的 `Ctrl+A` 打坏了），也因此刻意没做 `Ctrl+A` 全选；`index<=0`（`..` 行）一律清空选择。**两处修的是「行号还合法但含义已经变了」**：`rebuildSFTPView` 把被过滤掉的行同时剔出选择集（批量删除绝不能碰到用户看不见的行），并把 Shift 锚点**按路径重定位**（过滤到只剩两行时旧锚点 1 仍在范围内，却指着另一个文件）。**排序**：点列头换列、再点翻转，目录恒在前，箭头与 DataGrid 共用同一对 `↑`/`↓`；`applySFTPSort` 是本地动作，闸门断 `listSeq` 不变——点一次列头等一次 RTT 是不能接受的；行内补大小与**真实 `ModTime`**（`FileEntry` 存 `time.Time` 而非格式化串，`01-02 15:04` 这种无年份串会把 12 月的旧文件排到 1 月的新文件前面）。**面包屑**分段落可点、`fitTrailingCrumbs` 从右往左装箱（藏前缀不藏当前目录），测量走 `NaturalWidths(gtx.Disabled())` 所以不消费点击。**批量传输**按界面顺序排队、一次只开一条 SFTP 流、任一项失败即停、起步一秒内不报速率、换项时 `done/total/startedAt` 一起归零（否则速度带着上一项的用时）、`drainXferTicks` 按 `id` 丢弃迟到消息（被取消那次会把新传输的进度条拽回去）。**目录递归上传**保留所选那一层、总字节先由 `localTreeSize` 量（只算常规文件）；`remoteUploadTarget` 给上传套用下载侧的 ` (1)`/` (2)` 避让（覆盖远端文件比覆盖本地更危险），而 `Stat` 是一次网络往返，**避让必须在后台 goroutine 做**，放点击回调里就是「点了上传窗口卡死」；目录不避让，目录是合并进去。**递归删除**：SFTP 协议没有递归删除，`RemoveTree` 用 `Walk` 收条目后交给 `deleteOrder` 按「深度降序、同深度路径降序」排，**不能靠 Walk 的字典序**（`a` 与 `a/b/c.log` 之间会插进 `a2`，父目录就先于孩子被删、服务端回 Failure）；`isDir` 决定 `RemoveDirectory` 还是 `Remove`，Walk 那一趟顺手拿到；删除批量做、单项失败不挡剩下的、汇总「x/y 项失败」，确认文案随之改掉旧的「文件夹必须为空」。**闸门**：`sftp_browse_test.go` 19 条（14 纯函数 + 5 条跨帧点击）与 `sftp_engine_test.go` 新增 3 条，「动作栏在列表下方」做成双向断言（下沿之下打得开、上沿之上处处打不开），可点坐标一律由扫描得到；夹具三条前置不做对就整片扫不到命中点（1px/dp 的 `Metric`、合成事件必须带 `Time` 否则从第二次起永远算双击、每格探测前 `resetChrome` 复位异步副作用与那颗会被点到的面板开关），细节见 6.5.4 末。**内存**：新增状态每页一份 map + 一列条目，规模等于当前目录条目数，不随时间累积，`Cell` 仍 16 字节。**基线同源**：`view.go`/`sftp_engine.go` 是基线自带的应用代码，这七项能力基线同样缺，回补需另行授权。**按 8.4 递增 MINOR 到 `1.4.0+ui`**（新增用户可见能力，不在 1:1 原型里）。gofmt、全量 test（14 包）、vet(amd64+386) 全绿，`themecheck` 59 项 / 16 张不变（缺的是行为不是颜色，面板三态底色已由 3.5.1/3.12 覆盖），两份产物重建见第九节 |
 | 09-23 | **【副本】** 用户退回上一条的一处越界：「搞错了，SFTP树的上传地址、选择本地文件，选择本地目录，上传按钮那一行，不需要移动到下面。这一块是上传文件功能，放下面不太合适。」——「把选中的操作行挪到最下面」的字面范围就是**那一行**，上一条把它邻着的本地路径行（上传的来处）一起带走了，属自作主张。`layoutSFTPDrawer` 顺序改回 导航头 → **本地路径行** → 过滤行 → 状态条 → 表头 → 列表 → 传输条 → 动作栏，即上传行回到它在重构前的老位置（紧贴导航头），底部只留作用于选中行的那一排；两处注释与 6.5/6.5.4 的**布局**段跟着改（`sftpActionBar` 原先写着「上传/下载的目标路径就在它上面一行」，改完就是假的）。闸门 `TestSFTPLocalPathClickFocusesEditor` 改名 `TestSFTPLocalPathStaysAboveList`：扫描区间从「列表下沿之下」换成「列表上沿之上」，**区间本身即反向断言**（行要是又被挪到底部就扫不到聚焦编辑器的坐标），因此不补第二次全窗口扫描；焦点判据不往下半区做负对照，点在空白处不会移走焦点、那样写会假失败。跨帧点击仍是 5 条、总数仍是 19 条。实机核对多出一条 ⑩：320dp 抽屉顶部现在要五行才开始列文件，窄窗口下可见行数够不够。**纯布局回退、无新增能力，按 8.4 走 PATCH 到 `1.4.1+ui`** |
 | 09-23 | **【副本】** 按用户「SSH终端里的文本增加颜色」（截图：WSL Debian 登录，横幅与 `root@DESKTOP-7D8BTBD:~#` 一整屏纯黑白）给 SSH 终端加了一层**本地着色：行首提示符取蓝 + 报错/告警/成功关键字取红黄绿**（口径由 AskUserQuestion 选定「关键字 + 提示符」；设计与落点见新增的 6.5.5，验收项见 10.3）。**先取证再动代码，结论是这不是渲染缺陷**：`applySGR` 的 ANSI 链路是完整的，同一份网格里 `ls --color=auto` 有色；Debian root 的默认 `PS1` 是 `\u@\h:\w\$ `、登录横幅也不带任何 SGR，**远端根本没发颜色**，所以「全是黑底白字」是忠实渲染的结果。要在本机补色，就得接受「这是本地猜测，不是远端意图」，因此整层设计成**永不与远端抢**：只有 `Run.Fg == defaultFg` 的格子参与，远端发过 SGR 的一律原样。反显（`top`/`htop` 状态行、`vim` 光标行）不需要例外规则就被排除——`makeRun` 已经把 fg/bg 换好，它天然不是默认前景。**着色做在读取期而不是烘焙进 `Cell`**，这是本节最要紧的一条：`SetDefaultColors` 换档时按**旧档 16 色的身份**重映射单元格（见 6.5.3），本机写进 `Cell.Fg` 的颜色会和远端 ANSI 颜色长得一模一样、被一起搬走，等于每次换主题都污染一次历史。改在 `VisibleRows` 里做 run 切分之后，网格始终是远端原样，开关关掉即恢复、无需重绘历史，`Cell` 也守住 16 字节。**取色只用 ANSI 0-15 的槽位**（提示符 4、报错 1、告警 3、成功 2），于是 6.5.3 那张深浅两档的表自动接上、不需要在这里再判一次明暗；提示符额外走 `scheme.bold()`，让它与远端自己发 `SGR 1;34` 的目录蓝同形。`StartCol` 是**列/游标索引而正则给字节偏移**，切分点必须过 `utf8.RuneCountInString`，选区是按列刷背景的，这一处错了就是「选中范围整体错位」。**`(?i)` 让 `\b` 成为成败关键**：没有词边界则 `token` 染绿、`inactive` 染黄、`passive` 染绿，整屏都是假警报；规则按「报错 > 告警 > 成功」排优先级并先到先得去重。提示符那条正则吃掉的字节区间单独记账（`used`），否则 `pass@host:~#` 的 `pass` 会被成功规则抢先染绿。**默认开启**，但走 `*bool` + `EffectiveSSHTerminalHighlight()`（与 `EditorAutoIndent` 同因：「没设置过」不等于「显式关掉」），基线来的 `app_settings.json` 缺字段即读成开；网格侧的标志位反过来**默认关**，由 `View.syncTerminalTheme` 每帧写入，于是既不需要迁移旧数据，也让 `terminal_test.go` 里那些按 run 断言历史行的既有用例一个字都不用改，新建的标签页也在首帧拿到偏好。设置树新增叶子 `nodeSSHTerminalHighlight` 放在 const 块**末尾**（`clicks [nodeX + 1]widget.Clickable` 那条不变量），详情走复用的 `layoutEditorToggle` 而不是新造控件。**闸门 10 条纯函数 + 3 条接线**（`term_highlight_test.go` 与 `TestGridLocalHighlightToggle` / `TestSSHTerminalHighlightPrefReachesGrid` / `TestWorkspaceTerminalPrefsReachNewTabs`），其中三条是「错了会静默」的守门人：未命中必须返回**原切片**（比较首元素地址，退化成拷贝就红，因为这条路径每帧每行都跑）、CJK 混排行按字节拼回必须逐字节等于原行且 `StartCol` 严格递增、浅档对比度对提示符**与**非提示符分别算（`bold` 只换槽位不叠 attr，只测一种会假过）。刻意没进 `cmd/themecheck`：与 6.5.3 同因，断连时终端区是空的，headless 采不到一行文字。**内存**：新增的是每帧一次的 `utf8.RuneCountInString` 与极少数行的额外 run，回滚区与网格不变。**基线同源同缺**（`applySGR`/`VisibleRows` 是基线自带的应用代码），回补需另行授权。**按 8.4 递增 MINOR 到 `1.5.0+ui`**（新增用户可见能力与一个新设置项，不在 1:1 原型里）。gofmt、全量 test（14 包）、vet(amd64+386) 全绿，`themecheck` 59 项 / 16 张不变，两份产物重建见第九节 |
-
 | 09-23 | **【副本】** 按用户「开发七项工作台」把 10.3 那七条实机验收项过了一遍，判据写成一句话：**能在进程内问出对错的，就不该留在「等眼睛」那一栏**。逐条落点与新增闸门见 6.8 第 6 小节的「同日第二批」段，这里只记结论与两处最要紧的发现。**① 阻塞链行**：`chainRow` 第一行由 `Rigid(实例名) + Flexed(空占位) + Rigid(等待时长)` 改为 `Flexed(1, 实例名)` 让步、红色 `WaitText` 独占自然宽度——长实例名把 `Max.X` 吃到 0 时 **Gio 的标签一个字都不画却照样回报自然宽度**，界面于是读成「这条链没有等待时长」，而整窗尺寸分毫不动、任何 `Dimensions` 断言都无感；新增像素闸门 `chain-wait`（`renderBenchChains` 用 620px 窄列单独渲染，红字最右列须 ∈[560,600)，实测 581）。**③ 收藏**：修掉一处**静默的既有缺陷**——`assetWidgets` 缓存控件时把 `card.Name`/`card.Type` 烘焙进 `OnClick` 闭包，而缓存键是不变的 `ID`，资产改名后卡上的「查询」「跟踪」会一直送到那个已经不存在的名字上且不报错；现在闭包里只留 ID，目标在点击那一刻由 `assetByID` 按当前快照现查（查不到就什么都不做）：**缓存的是控件身份，不是资产身份**。同批把悬停档抽成 `starTier` 四组组合闸门（只断「底色非空」的话，取一个容器色也能过）、给孤儿收藏补 `TestOrphanFavoriteProducesNoCard`。**④ 快照时刻**改为常态印在态势栏摘要里（`postureNote`，零值印「时刻未知」），`reloadNote` 字段与「快照已刷新 …」那句一并删掉。**⑤ 跳转带上下文**：`OnGoTrace`/`OnGoOracleTrace` 加一个资产名参数，卡上的「跟踪」传自己那张卡的名字、看板级按钮与发射台传空串，模块侧新增 `UseProfile` **只改选择**（不启动不停止不碰引擎，名字不在列表里返回假且一字不动）；Oracle 那侧连 `Options` 一起写，因为下拉的 `Current()` 读的是它而非 `Selected`。**⑥**「另有 N 条」抽成 `feedWindow` 七档表驱动。**⑦** `home` 补 `MemoryReport()`，取证串从此有 `[工作台]`——原先「每 2 秒重折一份快照」在这条日志里是隐身的，`TestSnapshotMemoryAttribution` 的负对照换成 `[设置配置]`。**附带四项**：行尾补位格换成与其余弹簧同形的 `Flexed(1, gio.Spacer{}.Layout)`（回报 0 的那处在行尾暂时不出事，但同一份代码不该留两种弹簧）；窄窗四列等宽补坐标闸门 `TestNarrowWindowKeepsAssetColumnsEqual`，**实测 880px 下本来就等宽**（星号格距≈210），这条是防回归不是修 bug；分层改为直接比像素（`checkTierDiffers`，深/浅各把导航条/工作区/卡片两两比一次，逐点 `check` 在两档 token 收敛成同值时会全过）；`clipRunes` 上面那句「Gio v0.6 的标签不会自己加省略号」是错的，vendored `widget/label.go` 的 `MaxLines=1` 本就默认带 `Truncator`「…」，留它的真理由是**决定省略号留哪一头**。<br>**本轮最贵的一条是夹具失真不是产品缺陷**：`home/view_test.go` 的 `click` 原先把按下与抬起塞进**同一次** `r.Queue`，两个事件对着同一份区域快照派发，指头从上一个可点区挪过来时抬起找不到落点，目标 `Clickable` 卡在 `pressed=true`，下一次按下被 `if c.pressed { break }` 吞掉——测试里表现为「点第一下没反应、第二下才 toggle」。真机不走这条路（`app/window.go:719` 是一条事件一次 `Queue`）。**窄窗口那条等宽闸门一度就是被它绊住的**：整片扫描时每个星带会撞上好几个采样点、毒害只废掉第一个，所以扫描型闸门完全察觉不到，只有固定坐标的单发点击才暴露。夹具改为两次 `Queue` + 两个帧周期后两条闸门同时转绿。**这一轮没有改任何 vendored `widget`/`gesture` 代码，也没有动业务逻辑。**计数：工作台闸门 27→35（六个文件）、可点动作 15→18、`themecheck` 像素断言 59→66、截图 16→17（新增 `bench-chain.png`）；§6.7 那段抄死计数与断言种类的地方改为「当前值只在看 8.3」，§10.3 的工作台条目同步收窄为真机项。10.3 里剩下的仍是真机项：长实例名的省略位置、三张「未采集」卡的观感、22dp 星在 125%/150% 的指感、2 秒节流能否被接受、跳转落地后的整体状态、事件流口径、静置十分钟的内存读数。**按 8.4 递增 MINOR 到 `1.7.0+ui`**（跳转带上下文、快照时刻常驻、工作台自报内存都是新增的用户可见能力，不是纯样式）。`go.mod` 一个字没动。gofmt、全量 test、vet(amd64+386)、`themecheck` 全绿，两份产物重建见第九节 |
-
 | 09-23 | **【副本】** 实机报回的第一条：**「纳管态势，4 个卡片高度不一致」**（用户截图圈住四张 KPI 卡）。根因在 `metricValue` 两档字号不同——有值是 `FontMetric`（20sp）、「未采集」是 `FontSmall`（11sp），而四张卡排在一条横向 `gio.Flex` 里各量各占，于是差出 13 像素；那一处上面的注释写着「两档刻意共用同一行高」，**这句话从来就没成立过**：共用的是同一行位置，不是同一个行高。修法是把「未采集」撑进大数字档同一格再垂直居中，**行高就地量、不写死 dp**（字号跟着 UIScale/textScale 走，写死的数在放大档下会把数字夹掉），量的探针与画的数字共用同一个 `metricNumber`（字族/字号/行数只此一处定义），探针 `op.Record` 完即丢弃、一个字都不画。<br>**像素层顺带证伪了一个第一判断**：我以为矮的那两张是被垂直居中推的，实测四张卡的**上沿一直是齐的**（99/99/99/99）、错的只有下沿——这条 Flex 没写 `Alignment`，而它的零值是 `Start`（`third_party/gioui/layout/layout.go:50`）即顶对齐。**看错方向会去改对齐，而该改的是行高。**两道闸门**都做过负对照**：撤掉撑高后布局层报 `[69 82 82 69]`、像素层报下沿 `[169 182 182 169]`，与截图里那 13 像素一一对上。`TestMetricCardsShareOneHeight` 除比各卡高度外另断「整条指标带 == 单卡高」（等高却被对齐推开的那种走形只比整排才看得见），并先逐档计数——四种全有数字时比高度是空话，所以夹具取的是「两格未采集 + 两格有数字」那一屏；`themecheck` 的 `dark:kpi-edge`/`light:kpi-edge` 在已标定的 (250,160) 那一行按面板底色把四张卡横切成四段，再沿每段列心上下找最近的一行面板底色，断上沿与下沿各成一条直线。顺带订正 10.3 的一处口径错误：没开跟踪时落进「未采集」的是**两格**（捕获事件、阻塞链），终端会话与纳管资产恒有数字（0 也是真话），原文写成了三张。<br>计数：工作台闸门 35→36、`themecheck` 像素断言 66→68（截图仍 17 张）。**按 8.4 只走 PATCH 一档到 `1.7.1+ui`**：纯样式修复，没有新增用户可见能力，也没改任何文案口径。业务逻辑、`go.mod` 与 vendored `widget`/`gesture` 代码零改动。gofmt、全量 test、vet(amd64+386)、`themecheck` 全绿，两份产物重建见第九节 |
 | 09-23 | **【副本】** 按用户「实现网格单元格悬停和热力条补量程」→「同意默认方案，直接开始写实现」落地 6.9 那版方案（规范进 3.5.1/3.7，结果进 6.9 第 6 小节，欠账相应收窄）。**悬停档既没有新状态也没有新命中区**：`OnRowClick == nil` 的网格里每格本来就挂一只 `gesture.Click`，而 vendored 那只早就申请 `Enter`/`Leave` 并导出 `Hovered()`（`third_party/gioui/gesture/gesture.go:173-175`、`:195`、`:258-265`）——此前只是没读，`processCellGesture` 的循环把非 Press/Click 的事件 `continue` 掉了。档位判定抽成纯函数 `cellPaint(selected, hovered)`，唯一入口 `cellState(index, view, col)`：**选中按 `Rows` 下标、悬停按视图槽位**，两套下标混用就会在排序之后把高亮刷到别的记录上（`TestDataGridHoverTracksVisualRowWhenSorted` 就是钉这一条）。优先级 选中 > 悬停 > 静止，静止档刻意不铺底；三张已有行级悬停的表按「颗粒度跟着可点性走」一字未动。**逻辑读接热力条是对原型的偏离**（原型画成紫色裸文本 `html:852`、`:868`），过板后按③采纳；告警档不新发明数字，复用筛选芯片那个 `ReadsThreshold` 默认值 5000，满格取其 2 倍让琥珀档恰好落在半格（与耗时档 `800/1500≈53%` 同一视觉语义，`>=` 而非 `>` 也与筛选侧一致）。<br>**本轮最该记下的一条是订正自己的算式**：方案⑥写着「热力条 112dp + 两侧 `Pad8` = 144dp」，而新加的 `TestHeatColumnsFitTheBar` 一算就是 `112+8+8=128`——**144 这个数没选错，错的是我给它的理由**（144 与「耗时(ms)」列同宽，保留；装下条其实只需 128dp）。原文没有回头抹平，⚠ 订正就地留在 6.9 第 3 小节。同一轮把 `Heat` 字段那句「`Max` 由使用方按当前结果集算出」也订正成「固定量程」——它与同文件里「禁止按结果集最大值归一」本来就是矛盾的。<br>计数：新增 9 条单测（`datagrid_hover_test.go` 5、`heat_cell_test.go` 2、`mssql_profiler/heat_test.go` 2）、`themecheck` 像素断言 68→**84**、截图 17→**18**（新增 `grid-cell-hover.png`）；**四道闸门逐条做过负对照**（悬停恒假 → 2 条红、悬停按数据下标判槽位 → 1 条红、选中改整行铺底 → 1 条红、悬停复用选中档底色 → 1 条红）。`reads-near-full` 是这一屏唯一能分清「固定量程」与「按结果集最大值归一」的采样点：9120 在前者铺到 91%（柱右端 618）、在后者只有 28%（547），所以 x=600 那点就是分水岭。一处按「不改没有调用点的行为」原则**放弃**的改动：本想让 `Max<=0` 时 `Warn` 也不生效，实测会改掉 `HeatCell` 现有的文字琥珀档，而两个预设都有 `Max`、没有调用点落在这一档，于是只留断言的一半。<br>**按 8.4 递增 MINOR 到 `1.8.0+ui`**：划过格子有反馈、逻辑读长出柱子都是用户看得见的新呈现，不是纯样式。业务逻辑、`go.mod` 与 vendored `widget`/`gesture` 代码零改动。gofmt、全量 test（14 包）、vet(amd64+386)、`themecheck` 84 项全绿，两份产物重建见第九节 |
-
 | 09-23 | **【副本】** 按用户「都认可，开始写代码」把 6.10 那版 **DataGrid 列筛选**方案落地（token 进 3.4，规范进 3.7，落地结果与五处偏离进 6.10 第 8 小节，使用说明进 §七 第 13 条，实机项进 10.3）。落点全在视图层：新增 `components/datagrid_filter.go`（566 行）＋两份测试，宿主侧只改了五张表的列定义（`Column.Filterable`）、`applyResult` 并排加一句 `ClearFilters()`、结果带文案在筛选生效时改读 `VisibleRows()`；`database/sql`、`executor.go`、任何 channel 与 `go.mod` 一行未动，vendored `widget`/`gesture`/`list` 也没动。**筛选复用排序那层置换**，所以「筛完不改写 `Rows`、导出拿到的还是整份结果集」是零改动的既有结果。<br>**三处真缺陷全部由闸门当场抓出，都不是「测试写错了」**：① `visibleCount()`/`dataIndex()` 拿 `len(order)==0` 当恒等哨兵，而命中 0 行的筛选合法地产出空置换，于是**「一行都不该画」被渲染成「全画」**——判据改成 `order == nil`，并让断言直接钉住哨兵本身；② `widget.Editor.Submit` 是零值 `false`，关掉它的后果不是「Enter 没反应」而是 **Enter 往筛选条件里塞了一个空格**（vendored `editor.go` 的 command 分支把 `"\n"` 换成 `" "` 插入，`SubmitEvent` 永远不来），显式开 `Submit` 才对；③ 浮层只在宏外登记了「点外面收起」那块，而**录制宏把命中链重置回根区域**——面板内没有控件的 `Pad8` 内缩与带间距会让顶层命中落回 dismiss 区，用户视角是「点一下面板它自己就没了」，补一块宏内的 `cardTag` 不透传命中区。<br>**过板那八条一条没走样**（右键触发、只有「子串包含」、匹配器忽略千分位逗号、导出不跟随、生效标记＝该列表头底边 2dp 主色短带且标题不改色、`Filterable` 显式开且 `#` 列不开、结果带 `共 M 行 · 命中 N` 而页签标题不动、版本走 MINOR）。两条本轮才确认的事实值得记下：**「先收后开」成立**——`processFilterDismiss` 排在 `Layout` 开头，同一次右键既命中「面板外」又命中另一列表头时落在「面板换列」上而不是刚弹出就自杀（此前只能靠推断，现在 `TestFilterHeaderRightClickOpensPanel` 补 4 个空闲帧坐实）；**右键既不会翻排序也不会调列宽**，因为 vendored `gesture.Click.Update` 忽略非主键按下（`gesture/gesture.go:234`）、`gesture.Drag` 只认 `ButtonPrimary`（`:408`）。<br>计数：新增 25 条单测（`datagrid_filter_test.go` 12 条纯函数与状态、`datagrid_filter_click_test.go` 13 条走进程内 `input.Router` 的交互，夹具新增 `rightClick`/`waitFocus`/`typeText`）、`themecheck` 像素断言 84→**93**、截图 18→**19**（新增 `grid-filter.png`，同一夹具跑静止帧与「右键 → 逐字打 `wal`」帧两帧，九条里四条是负对照）；**七处「改坏即红」的负对照逐条做过**（跳逗号删掉 → `TestMatchCellFold` 红、多列「与」退化成「或」→ 2 条红、`cardTag` 撤走 → 面板空白点击那条红、`Submit` 改回 `false` → Enter 那条红、nil 哨兵保护撤走 → 0 命中那条红、短带不画 → `filter-band`+`filter-w` 红、置换不重建 → `filter-row1-gone` 红）。第 5 小节原文写「像素层两列带条件」，实际按**一列生效 + 右邻列对照**收口——两列同时生效会让「短带只属于生效列」失去对照物。gofmt、全量 test（14 包）、vet(amd64+386)、`themecheck` 93 项全绿，回归侧 `datagrid_autofit_test.go`（15 条）/`TestSortableAutoColumnReservesSortArrow`/`TestDataGridHoverTracksVisualRowWhenSorted`/`shell_nav_test.go`/`dialog_button_gate_test.go` 全绿。**按 8.4 递增 MINOR 到 `1.9.0+ui`**：表头右键可筛、结果带报命中数、生效列多一条主色短带，都是用户看得见的新能力，不是纯样式。两份产物重建见第九节 |
-
 | 09-23 | **【副本】** 按用户「开始按照原型图重构工作台界面」把首页从「三张 KPI 卡 + 快捷入口 + 一句空态」重建为原型 `view-bench` 的**四带工作台**（方案与四条口径见 6.8 第 1-5 小节，落点与闸门见其第 6 小节，验收项见 10.3）。**四条口径逐条拍定**：数字只画真拿得到的，无源处显示「未采集 · 原因」；阻塞链只读 + 跳转，不给 KILL；审计流走内存版「本次会话」，`history.db` 不接线；⌘K 命令面板与环境/集群实体都不做。落点：`home/snapshot.go`（199 行纯数据层）、`home/view.go`（865 行四带）、`ui/layout/workbench.go`（359 行跨模块装配，收口为纯函数 `buildWorkbenchSnapshot(in, at)`）、四个模块侧 `workbench.go` 只读访问器、`shell.go` 接线；「`home` 不 import 任何业务模块」这条依赖方向没有松动。**顺带修掉一处既有缺陷**：`oracle_profiler/blocker.go` 的 `BuildBlockerTree` 曾按 `SessionRow.Key()`（含 `Serial`）配对父子，而 `GV$SESSION.BLOCKING_SESSION` 只给 SID 不给 Serial——父节点永远找不到，整棵阻塞树退化成一群没有孩子的根；该函数此前没有调用方，所以一直没人在界面上撞上，现改按 `blockerID{inst, sid}` 构链并补 6 条回归（含互指死锁恰好断一条边、乱序输入孩子序恒定）。**限流**：`workbenchReloadGap = 2s` 且只在 `Active == ModuleHome` 时重算（`config.LoadAppSettings()` 每次调用都读盘），切页签/「刷新」/收藏写盘走 `force`。**四处靠 `cmd/themecheck` 的 `module-home.png` 实拍才发现、闸门报不出来**：① 指标卡把「未采集」在大数字位和副行各写一遍，读起来像布局坏掉而不是没数据，现副行只留原因；② ★ 收藏星只有 14dp 且紧贴资产名，是整页最难点中的动作，扩成 22dp 见方并补悬停底色（同时也是交互扫描步长能落在它里面的前提）；③ 态势栏三枚胶囊与右侧摘要之间没留缝，实渲染粘成「0 终端会话资产 3 个 · 收藏 1 个」一句（`Badge` 只有内衬），补一道 `Pad12`；④ 「管理全部资产」和阻塞链右侧的红色等待时长都用 `gio.Flexed(1, … return gio.Dimensions{})` 当弹簧，而 Gio 的 `Flex` 按子件**回报**的宽度推进，回报 0 就白拿宽度，按钮于是静默贴回左边那句「(3 个资产 · 0 个已接入监控)」后面（实测首个命中点 x=262 / 窗宽 1180）；换成仓库既有惯用法 `gio.Flexed(1, gio.Spacer{}.Layout)`，并给该按钮补一条 x ≥ 900 的坐标闸门（换回空占位必失败，已实测）。这一条 3.9 与项目 Gio 不变量记忆里早就记过，本次仍在新代码里复发——所以它同时是「要靠闸门而不是记忆」的一条实证。闸门 27 条（`home/snapshot_test.go` 6、`home/view_test.go` 5（原 2 条重写）、`ui/layout/workbench_test.go` 10、`oracle_profiler/blocker_test.go` 6），含 1180×900 全窗逐点合成点击要求 15 个动作全部可点、一次试击走两帧；`TestShellLayoutSmoke` 的模块表补上 `ModuleHome`。§6.7 的分区映射表与「刻意未做」清单、§10.2 那条「`view-bench` 整块搁置」一起更正 |
 | 09-23 | **【副本】** 按用户「文字颜色看起来比较淡不够清晰，有没有什么方案能够优化」抬**第三级文字墨色**（规范进 3.21，取值进 3.1/3.2/3.3，可选欠账进 10.2 末条）。**先算账再动手**：`ColorOutline` 深 `#475569` / 浅 `#94A3B8` 在卡片底上只有 **2.43:1 / 2.34:1**，不到 AA 正文 4.5:1 的一半，而三级阶梯是 `16.8 : 7.2 : 2.4`——第三档掉得太狠。**用户截图取证**：把两张图裁到资产卡文字列做直方图，那一列只有两种墨色（主文字 + 这一档），KPI 卡上除大数字外全部走这一档；也就是说这一档承载的是**真话**（资产地址、连接状态、KPI 标签与副行、空态原因、时间戳、页脚、输入框占位符、图标与文本光标），全仓 53 处引用（含 2 处测试断言；50 处落在 `internal/` 交付代码里，另 1 处在开发探针 `cmd/editorprobe`），`home` 一个模块 19 处，实机读起来就是「看不清」。**修法只改 2 个色值、不动任何使用点**：深 `#475569` → `#8291A7`、浅 `#94A3B8` → `#556377`；9 种承载面（四级容器 + 悬停底 + 编辑器/终端表面 + 告警卡 `ErrorContainer`）上的最小值由 2.05 → **4.85**（深）、2.05 → **4.89**（浅），卡片底上 2.43 → **5.74** / 2.34 → **5.58**。改完在 `themecheck` 实拍的 PNG 上复核过：新档色值确实出现在渲染结果里（精确等于色值的**锚点像素**深 90 / 浅 70 个；小字号抗锯齿下多数笔画落在混合色上，所以按区间匹配数会高一个数量级），不是只改了常量。<br>**闸门 2 条 13 项**（`palette_test.go` 的 `TestTextTiersMeetContrastFloor` + `TestStateContainerPairsKeepReadableInk`）：主文字 ≥7:1、次要与弱化档 ≥4.5:1、三级**对卡片底的对比度**严格递减。第三条不能写成比亮度——深色板越弱越暗、浅色板越弱越亮，两板方向相反；严格递减同时拦下「把三档抬成同一个颜色」这种把层次做没了的改法。**负对照实测**：把两个色值还原成旧值 → 18 条断言全红（9 表面 × 2 板）。<br>**途中挖出一条「闸门假红」并记进 8.3**：在禁止写 `%APPDATA%` 的沙箱里跑闸门时，`theme.New()` 的字体索引缓存建不起来，Gio 字体扫描退化成「文字仍参与排版、字宽测量塌成 0」，一次报出 12 处红（`datagrid_autofit_test.go` 6 条、`wrap_test.go` 1 条、`filter_layout_test.go` 2 条、`home` 2 条、`layout` 1 条，外带 `themecheck` 的 `af-edge`/`sort-ink`/`chain-wait` 三项），看着像「配色把布局改坏了」；把 `%APPDATA%` 指到一个可写目录后同一批用例立刻全绿。**先分类再动手**是这一轮最省时间的一步。<br>**三处刻意不动**：`OnSurfaceVariant`（深 7.17 / 浅 6.92 本就达标）、字号阶梯（09-22 那笔已证伪 `.5sp` 整数化与 `font.Medium` 两个杠杆）、使用点（曾考虑新增 `ColorTextTertiary` 再逐处判定真话与装饰，工程量最大而收益只是让未来的 hint 能更淡，当前没有这样的需求）。三级阶梯因此收窄到 `16.8 : 7.2 : 5.7`（深）/ `16.3 : 6.9 : 5.6`（浅），日后要拉开就抬次要档、不是把弱化档压回去。**偏离原型**：原型 `text-darkops-muted` 是 `#64748B`，本轮取值比它更亮，3.3 节「以任务书 token 为准」在字色这一档让位于可读性，属用户明确要求的偏离。`themecheck` 93 项像素断言与 19 张截图**条数不变**（`af-edge` 采的是线色，不受文字档影响）。**按 8.4 递增 PATCH 到 `1.9.1+ui`**（修可读性缺陷，没有新增用户可见能力），两份产物重建见第九节。**基线同源同缺**（同一份 `palette.go` 与同一批 `ColorOutline` 使用点），回补需另行授权 |
 | 09-23 | **【副本】** 按用户「review 代码」对本轮抬档做**独立对抗性审查**，抓出 1 条事实错误 + 4 条副作用并全部修掉（规范进 3.21/3.22，产物见第九节）。**必须修的事实错误是我自己写错的**：文档与 `palette.go` 注释里「最差档落在成功容器 `#0F2E23` 的 4.57」既不成立——那个色**不在闸门实际使用的 9 种表面清单里**，也不是弱化档的真实承载面（`BadgeSuccess` 的墨色是 `OnSuccessContainer`）；按闸门口径复算，深色最差是 **4.85 @ `#1F2430`**。同批订正两处口径：引用计数「53 处」含 2 处测试断言与 1 处开发探针（`internal/` 交付代码里是 50 处）；实拍像素「深 1127/浅 138」是**区间匹配**（把抗锯齿混合色也算进去）而非精确值，精确锚点像素是 90/70。<br>**四条副作用逐条取证并修复**：① **禁用态被一起抬亮**——`ColorOutline` 原本兼任 Button/IconButton 的禁用墨色，抬完禁用图标 6.10 对上启用态 6.05，几乎相等，「图标变暗」这个禁用信号消失（且测试对禁用态外观**零断言**，是闸门盲区）。新增第四级 token `ColorDisabled`（取抬档**之前**的旧值，禁用态外观一字未变），2 处调用点改掉。② **主色当文字比灰档还淡**——`ColorPrimary` 是填充色（设计给实心按钮配白字 5.17），当文字深色底只有 4.67~5.00、浅色 4.39~4.72，抬完灰档之后排序表头（4.67 vs 5.36）、设置选中项、SFTP 目录名、连接面包屑、API 历史状态标签共 13 处**读反**；另一处更严重的事实是**选中行的半透明主色底上它只有 4.11/4.00**（默认蓝，浅色下 6 个强调色里 5 个不到 4.5）。13 处文字改 `ColorOnPrimaryContainer`（6 强调色 × 2 板 × 3 种底最小 **5.50**），**图标/边框/滑块/光标保持 `Primary`**——这个分工是 `settings/view.go:802` 与各处 `Indicator.HoverColor` 早就写下的先例，不是新发明。③ **收藏星反转**——同一个 `IconStar` 字形下未收藏 5.74 亮于已收藏 5.00，已收藏档改 `ColorOnPrimaryContainer`（7.23/7.96）。④ **弱化档落在半透明主色选区上**——SFTP 修改时间列在 6 个强调色里有 4 个不到 4.5（orange 4.37 最差），改走次要档；此后「弱化档不得落在半透明主色选区上」是硬约束。<br>**闸门从 2 条加厚到 4 条断言 + 1 条源码扫描**（3.21/3.22）：补**防空过兜底**（`len(surfaces) >= 9`，此前把清单削空即全绿——违反本仓 `dialog_button_gate_test.go:48` 自己立的规矩）；补**半透明合成面**覆盖（6 强调色 × 2 板 × 2 底，主文字 ≥7 / 次要 ≥4.5，弱化档刻意不承诺并写明代价）；补两条**层次不变量**（主色墨在任何承载面上都要比弱化灰与 `ColorPrimary` 更醒目；禁用墨要明显弱于弱化档且 ≥2.0）；新增 `primary_ink_gate_test.go` **扫源码**禁止 `lbl/label/arrow.Color` 与 `textCol/titleCol` 取 `ColorPrimary`（带两条防哑兜底），把「语义错而取值全达标」这类盲区变成一次失败。**四道新闸门逐条做过负对照**：禁用墨取弱化档值 → 红（报「6.10 不比 6.10 更弱」）；`OnPrimaryContainer` 取 `Primary` 值 → 红（逐底报「没有比弱化灰更醒目」）；选区蒙色改橙色 80% → 红（报主文字 2.88、次要 1.23）；排序表头改回 `ColorPrimary` → 源码闸门点名 `datagrid.go`。深色 `OnPrimaryContainer`/`PrimaryContainer` 的 4.52 余量只有 0.020，已把「改色前先代算」写进测试注释。**按 8.4 递增 PATCH 到 `1.9.2+ui`**（新增一个 token + 15 处墨色调整，全是修错与配色，无新能力）。gofmt、全量 test（14 包）、vet(amd64+386) 零告警、`themecheck` 93 项全绿，两份产物重建见第九节。**基线同源**（同一份 `palette.go` 与同一批使用点），回补需另行授权 |
@@ -6040,9 +7888,8 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
 | 09-24 | **【副本】** 修「结果网格点过某一格之后，那格的主色底**只进不出**」（取证、方案与落地见 6.11，`1.10.0+ui`）：全仓没有任何一条清除路径，焦点早已回到编辑器，而格级选中唯一的消费者 `Ctrl+C` 挂在 `key.Filter{Focus: &g.gridTag}` 上、随焦点一起失效，屏幕上留下的是一块**没有任何功能跟着的残影**。改成 `DataGrid` 每帧末尾自查 `gtx.Focused(&g.gridTag)`，不持焦即归零 `selectedRow/selectedCol/selectedWholeRow`（`clearSelectionIfUnfocused`）。**原方案里的「单帧闩」在同笔里被自己的负对照拆掉**：把 `focusLanded` 删干净之后四条闸门仍然全绿 ⇒ 另写探针实测「点格子那一帧末尾 `Focused()` 已经是真」，因为 `key.FocusCmd` 在 `e == nil` 时由 `Router.changeState` 并入 `changes[0]`、而 `Source.Focused` 读的正是它，且 `app/window.go` 的 `queue.Frame(frame)` 收尾顺序与测试夹具一致 ⇒ 闩是**观测不到的死代码 + 一条写错的注释**，连同字段一起删。闸门 `components/datagrid_focus_test.go` 4 条（`clickCellFrames` 逐帧 Move/Press/Release 而**不**用 `h.click`，为的就是能单独观察点击那一帧）。另两条教训也记进 6.11：`cellState` 把悬停与选中合成一个 `fill`，所以断言必须比 `OptionVisual` 的**档位**而不是比 `fill`（指针还停在格上时，撤掉清除也照样绿——第一版就是这么假通过的）；方案里「失焦后 Ctrl+C 复制不出来」那半条是**恒绿断言**（改坏前后都失败），换成「持焦时 Ctrl+C 真复制得出」的正向断言。行级 `Row.Selected`（跟踪页当前行、设置中心当前资产）不在范围内，那是业务状态不是指针痕迹。**像素闸门一字未增**，`themecheck` 仍 93 项 / 19 图 |
 | 09-24 | **【副本】** SQL 查询接入 **PostgreSQL V1**：连接 + 对象树 + 查询执行 + 补全 + 源码查看（方案、八条拍板与逐文件落点见 6.12 / 6.12.6，`1.10.0+ui`）。驱动只可能是 `lib/pq v1.10.9`（Go 1.20 + Win7 + `CGO_ENABLED=0` 三重约束，pgx 要 go≥1.21；缓存里那个从未发布的 `v1.12.3` 按来源不可核对排除）；DSN 走新增的 `config.PostgresDSN` **URL 形式**、转义交给 `net/url` 而不是手写引号，`application_name` 随 DSN 送进服务端供 PG 侧把自己认出来；对象树按 **Oracle 的形状**（连接即定库，没有「全部数据库」一层），scope 切换用 `SET search_path TO "x"`，`relkind` 分 `r/p/f` 与 `v/m`、`prokind` 要 PG 11+（低版本由实机闸门 `Skipf` 说清楚，而不是把 42703 抛给用户）；系统 schema 走排除式白名单，且**任何路径都不把库名喂进 search_path**（PG 对不存在的条目**静默接受**，错了不报、只是切错库）。设置中心新增 PG 引擎档与默认端口 5432，`EngineBadge` 显式列 `POSTGRESQL`（落 `default` 会返回小写原文，而 `assetOrder` 按字符串排序 ⇒ 整排徽章跑到大写前面），资产表「类型」列宽由注释里的估算改成 `typeColWidth` 常量并由闸门实测（`POSTGRESQL=73px` vs 可用 `92−2×Pad8=76dp`）。切分器同笔补 `$tag$` 与 `` ` `` 两个引号态，后者修的是 MySQL 既存缺陷、与 PG 无关，回补基线时单独过板（见 §10.2）。V1 明确不含：PG 的 `CALL`/OUT 回读（右键菜单按 `execProcedureSupportedDialect` 白名单**不给这一档**，不留着入口让用户撞上「不支持的数据库类型」）、DDL 导出、对象重命名、索引节点、PG 跟踪。**闸门 38 条新增**（`postgres_test.go` 21、`dsn_test.go` 4、`profile_test.go` 4、`engine_test.go` 5、`badge_width_test.go` 1、`script_exec_test.go` 3）＋实机 `postgres_live_test.go`；**实机记为「未验」**：本机 5432 上确实有 `postgres.exe` 在听，但没有登记任何 PG 资产，`DBOPS_LIVE=postgresql` 实跑报 **FAIL 而不是 Skip**，按「没有凭据就记未验，绝不把 Skip 当通过」处理，凭据不由我猜（清单见 §10.3） |
 | 09-24 | **【副本】** 按「review代码，测试程序，修复bug」把 6.12 那批 PG 代码逐行过了一遍，抓到 **6.12.7** 的两处，都是**不报错、只有真数据才看得见**的那一类：① `loadPostgresSchemaList` 的 `nspname NOT LIKE 'pg_%'` —— LIKE 里 `_` 是「任意单字符」通配，这条看着像 `HasPrefix("pg_")` 实际把 `pgx`、`pgs_data` 这类**合法用户 Schema** 一起排掉，对象树静默少节点、无日志，而 `isPostgresSystemSchema`（实机闸门拿它做断言）用的是字面前缀，两边**并不等价**，函数上那句「与查询条件里的过滤等价」是写错的注释 ⇒ 查询改 `NOT LIKE 'pg!_%' ESCAPE '!'`（没用 `left(nspname,3)`：那是 PG 10 才有的函数，而 schema/表这一档要在更老的服务器上跑得通）；② `postgresSourceSQL` 的函数/存储过程一档 `LIMIT 1` 前面没有 `ORDER BY`，重载在 `pg_proc` 里是同名多行、树里被 `DISTINCT proname` 压成一个名字 ⇒ 同一个节点连点两次可以给出不同的 DDL ⇒ 补 `ORDER BY p.oid`。**闸门 21→22 条**：新增 `TestPostgresSchemaListFilterMatchesGoPredicate` 不是文本断言，而是按 PG 的 LIKE 语义（`%`/`_`/escape 之后按字面）把 WHERE 里那条 LIKE 真的跑一遍，与 Go 口径比 13 个名字，两边排掉的必须是同一批 —— 文本断言只认那一串字符，改写法就得跟着改，语义对照认的是「排掉了谁」。**负对照逐条翻红**：摘掉 `ESCAPE '!'` ⇒ 文本条与语义条**一起红**（后者报 `"pgx"：Go 口径排掉=false，SQL 的 … 排掉=true`）；删掉 `ORDER BY p.oid` ⇒ `TestPostgresSourceSQLByKind` 红在「缺稳定的重载次序」。同一遍 review 查过并确认没问题的三处也记下：全仓再无第二处「LIKE 带裸 `_`」（`oracle_profiler/engine.go:515` 那三处只用 `%`，是主机名域匹配、有意为之）、`schemaMenuSQL` 的 PG 分支排在「非 MSSQL 返回空串」那道闸门**之前**不会被吞、视图档走 `regclass` 本身只解析一个对象不存在重载问题。10.3 的实机四查里第 ② 查随之改成**双向**（既不漏系统 schema，也不误杀 `pgx`/`pgaudit` 这类用户 schema），第 ④ 查补上「同名重载连点两次必须同一份 DDL」。**纯修错、无新能力 ⇒ 按 8.4 走 PATCH 到 `1.10.1+ui`**，`go.mod`、vendored `gioui`、业务逻辑零改动，`themecheck` 仍 93 项 / 19 图 |
-| 09-24 | **【副本】** 回答「pgsql 还有什么没开发」时逐条走真代码（不是复述 6.12.3 的分档），抓到 **6.12.8**：PG 对象树右键「查看源码」**在界面上根本走不通** —— 点开只报 `读取源码失败: 不支持的数据库类型 "postgresql"`。根因是两层错位：1.10.0 把 PG 的源码查询生成器 `postgresSourceSQL` 只接进了 `view.go` 的 `schemaMenuSQL`，而 `schemaMenuSQL` 连同 `handleSchemaMenuAction` 末段自 #46（撤掉「选中对象后自动生成查询语句」）起就是**不可达代码** —— 五个 action 全在前面提前 `return`，`schemaMenuItems()` 也只发这五种。**闸门为什么两遍都没抓到**（这一条比缺陷本身更值得记）：`TestPostgresSourceSQLByKind` 钉的是生成器、实机闸门第 5 步也是**直接调生成器**再自己发查询，而真调用方 `loadSchemaSource` / `startSchemaSourceView` **全仓零测试**（三家老方言同样没有）—— 「SQL 长什么样」验了两遍，「谁去发它」一遍没验。修法三条同笔：① `loadSchemaSource` 补 `case config.ProfilePostgres`，复用生成器，落在**单列 `sql.Row` 那一支**（6.12.3 的 V3 留的前置问题「`if p.Type != config.ProfileMySQL` 那句落哪一支」就此答掉：`pg_get_viewdef`/`pg_get_functiondef` 单列单行，与 MySQL `SHOW CREATE` 的多列形状不同）；② 删掉不可达的 `schemaMenuSQL`、`schemaNodeObjectName` 与末段（连一个早已没人发的 `edit_view` action），留着它的代价不是几行死代码，是**下一个人还会照着它以为这条链是通的**；③ 实机闸门第 5 步改调 `NewView().loadSchemaSource(...)`，让下次真连库跑的是界面那条路。**新闸门 3 条**（`postgres_test.go` 22 → 24）：`TestLoadSchemaSourceDispatchesByDialect`（四方言各一条，假驱动收下真发出去的语句与绑定参数：MSSQL 走 `@p1` 绑定、Oracle 三个 `:n`、MySQL 从多列里挑 `Create View` 那一列、PG 两条分别是 `pg_get_viewdef` 与带 `ORDER BY p.oid LIMIT 1` 的 `pg_get_functiondef`）、`TestLoadSchemaSourceRejectsUnknownDialect`（`db2` 与 PG 的表 ⇒ 报错**且一条 SQL 都不许多发**，把 6.12.6 那句「兜底不得回落成 T-SQL 的 `OBJECT_DEFINITION`」从断字符串升级成断零条查询）、`TestSchemaMenuItemsHideUnsupportedActions`。夹具补 `openMetadataDriver`（`loadSchemaSource` 自己 `sql.Open`，要驱动名不是 `*sql.DB`；`scope` 传空串跳过会话语句，「只收到一条查询」才只盯业务 SQL）。**负对照逐条翻红**：把 PG 的 case 换成认不出的类型 ⇒ 两条子用例红在 `不支持的数据库类型 "postgresql"`，**与用户看到的那句原话一字不差**；把 `schemaRenameSupportedDialect` 改成恒真 ⇒ 红在 `PostgreSQL 表菜单 = "复制名称 | 重命名 | 导出表结构"`。顺带收口第二类同形缺陷：「重命名」「导出表结构」对 PG 也是**入口给了、能力没有**（`schemaRenameSQL`/`generateTableDDL` 都落 `default:`），按 6.3.5 为执行存储过程定下的口径（`execProcedureSupportedDialect`：给一个点开就报错的入口不如不给）把三处各写各的判断收成一张支持面 `schemaMenuActionSupported(action, type)`，`source`→四家、`rename`/`export_schema`→三家、`execute_procedure`→原谓词；**「认不出资产（`p == nil`）时保留全部入口」这条老规矩原样保留**。要说清的两点：这不是「PG 少了两个功能」，那两项上一版点了也只是报错；也不是把它们做了，V3 接上 `ALTER TABLE … RENAME TO` 与 PG 版 DDL generator 时只需在 `schemaRenameSupportedDialect` 加一档，菜单自己会回来。同一遍还**更正 6.12.7 的两处口径**：那句「`schemaMenuSQL` 的 PG 分支排在……不会被吞」字面没错而结论是错的（分支根本到不了），而 B 那条写的用户症状「连点两次查看创建脚本换了一份」在界面上不可能发生。**「PG 查看源码」的能力起点因此是 `1.10.2+ui` 而不是 `1.10.0+ui`**。定档走 **PATCH**：无新引擎、无新字段，界面上多出一条能用的源码查看属**兑现 1.10.0 已承诺的能力**而不是新增，理由完整写在 6.12.8 末段。`go.mod`、vendored `gioui`、业务逻辑零改动；`themecheck` 仍 93 项 / 19 图；实机四查**仍是未验**（差的还是那一条凭据） |
+| 09-24 | **【副本】** 回答「pgsql 还有什么没开发」时逐条走真代码（不是复述 6.12.3 的分档），抓到 **6.12.8**：PG 对象树右键「查看源码」**在界面上根本走不通** —— 点开只报 `读取源码失败: 不支持的数据库类型 "postgresql"`。根因是两层错位：1.10.0 把 PG 的源码查询生成器 `postgresSourceSQL` 只接进了 `view.go` 的 `schemaMenuSQL`，而 `schemaMenuSQL` 连同 `handleSchemaMenuAction` 末段自 #46（撤掉「选中对象后自动生成查询语句」）起就是**不可达代码** —— 五个 action 全在前面提前 `return`，`schemaMenuItems()` 也只发这五种。**闸门为什么两遍都没抓到**（这一条比缺陷本身更值得记）：`TestPostgresSourceSQLByKind` 钉的是生成器、实机闸门第 5 步也是**直接调生成器**再自己发查询，而真调用方 `loadSchemaSource` / `startSchemaSourceView` **全仓零测试**（三家老方言同样没有）—— 「SQL 长什么样」验了两遍，「谁去发它」一遍没验。修法三条同笔：① `loadSchemaSource` 补 `case config.ProfilePostgres`，复用生成器，落在**单列 `sql.Row` 那一支**（6.12.3 的 V3 留的前置问题「`if p.Type != config.ProfileMySQL` 那句落哪一支」就此答掉：`pg_get_viewdef`/`pg_get_functiondef` 单列单行，与 MySQL `SHOW CREATE` 的多列形状不同）；② 删掉不可达的 `schemaMenuSQL`、`schemaNodeObjectName` 与末段（连一个早已没人发的 `edit_view` action），留着它的代价不是几行死代码，是**下一个人还会照着它以为这条链是通的**；③ 实机闸门第 5 步改调 `NewView().loadSchemaSource(...)`，让下次真连库跑的是界面那条路。**新闸门 3 条**（`postgres_test.go` 22 → 24）：`TestLoadSchemaSourceDispatchesByDialect`（四方言各一条，假驱动收下真发出去的语句与绑定参数：MSSQL 走 `@p1` 绑定、Oracle 三个 `:n`、MySQL 从多列里挑 `Create View` 那一列、PG 两条分别是 `pg_get_viewdef` 与带 `ORDER BY p.oid LIMIT 1` 的 `pg_get_functiondef`）、`TestLoadSchemaSourceRejectsUnknownDialect`（`db2` 与 PG 的表 ⇒ 报错**且一条 SQL 都不许多发**，把 6.12.6 那句「兜底不得回落成 T-SQL 的 `OBJECT_DEFINITION`」从断字符串升级成断零条查询）、`TestSchemaMenuItemsHideUnsupportedActions`。夹具补 `openMetadataDriver`（`loadSchemaSource` 自己 `sql.Open`，要驱动名不是 `*sql.DB`；`scope` 传空串跳过会话语句，「只收到一条查询」才只盯业务 SQL）。**负对照逐条翻红**：把 PG 的 case 换成认不出的类型 ⇒ 两条子用例红在 `不支持的数据库类型 "postgresql"`，**与用户看到的那句原话一字不差**；把 `schemaRenameSupportedDialect` 改成恒真 ⇒ 红在 `PostgreSQL 表菜单 = "复制名称 \| 重命名 \| 导出表结构"`。顺带收口第二类同形缺陷：「重命名」「导出表结构」对 PG 也是**入口给了、能力没有**（`schemaRenameSQL`/`generateTableDDL` 都落 `default:`），按 6.3.5 为执行存储过程定下的口径（`execProcedureSupportedDialect`：给一个点开就报错的入口不如不给）把三处各写各的判断收成一张支持面 `schemaMenuActionSupported(action, type)`，`source`→四家、`rename`/`export_schema`→三家、`execute_procedure`→原谓词；**「认不出资产（`p == nil`）时保留全部入口」这条老规矩原样保留**。要说清的两点：这不是「PG 少了两个功能」，那两项上一版点了也只是报错；也不是把它们做了，V3 接上 `ALTER TABLE … RENAME TO` 与 PG 版 DDL generator 时只需在 `schemaRenameSupportedDialect` 加一档，菜单自己会回来。同一遍还**更正 6.12.7 的两处口径**：那句「`schemaMenuSQL` 的 PG 分支排在……不会被吞」字面没错而结论是错的（分支根本到不了），而 B 那条写的用户症状「连点两次查看创建脚本换了一份」在界面上不可能发生。**「PG 查看源码」的能力起点因此是 `1.10.2+ui` 而不是 `1.10.0+ui`**。定档走 **PATCH**：无新引擎、无新字段，界面上多出一条能用的源码查看属**兑现 1.10.0 已承诺的能力**而不是新增，理由完整写在 6.12.8 末段。`go.mod`、vendored `gioui`、业务逻辑零改动；`themecheck` 仍 93 项 / 19 图；实机四查**仍是未验**（差的还是那一条凭据） |
 | 09-24 | **【副本】** 按用户「配置数据连接的框子，文本没显示全，并且还有数据发残留的问题」（两张截图：一张组合中途、一张八个框都填了 `pq`）修「编辑数据库连接」表单里 **IME 预编辑串画到框外**。根因两条都在 vendored 驱动 `third_party/gioui/app/os_windows.go`，**本模块业务代码零改动**：① `ImmSetCompositionWindow` 的锚点是**系统自绘那行字的左上角**，而 Gio 传的是 `sel.Caret.Pos.Add(f32.Pt(0, sel.Caret.Descent))`＝**光标底边**，于是整串往下差一整个行高——`theme.InputHeight = 28` dp 的框在实测 PxPerDp≈1.3928 下是 39px，扣掉 6dp 内缩只剩约 22px 正文带，底边锚点必然落到框外；② 那个位置**只在 `WM_IME_STARTCOMPOSITION` 里设一次**，微软拼音在一次组合会话内不再重发它，所以正文一增长锚点就原地不动。用户报的两半由同一处解释：**「文本没显示全」＝正在拼的字画到框外、框内看不见**（截图里框内只有已提交的 `pq`，硬边黑体那行悬在框下沿、压住下一个标签），**「数据残留」＝组合被外部打断（Shift 切中英 / Esc）后那半截系统自绘的字还在框外**。取证是逐像素读截图（`System.Drawing` 裁条 + 取色）而不是推断：量到游离字形落在框下沿之外、横向钉在 x≈1005（正文起点）而光标在 ≈1030。**修法**：抽出 `positionIMECaret(imc)`，**两个锚点分开定**——组合窗改传**光标顶边**（`Pos - Ascent`；这里的 `Caret.Pos` 已含 `single_line_editor.go` 的 `caretPos.Y += verticalOffsetPx` 居中补偿），候选窗仍传**底边**（候选列表是从锚点**向下**展开的，挂顶边会盖住正在输入的这行）；并在 `WM_IME_COMPOSITION` 开头**每次预览都重算**。**排除掉的四条假设**（记下来免得重走）：① 表单串了 editor 状态——`layoutFields` 传的是 `&v.Alias` 等八个各自独立的字段；② 缓冲里混进换行画出第二行——上一轮已在无头里证伪，且那个游离字形是硬边 GDI、不是 Gio 的字形；③ 垂直裁切——降部下方还有约 8px 余量、大写带只偏低约 5.5px，不是 clip；④ `components.TextField` 绕过 `widget.Editor`——它走 `material.Editor`。**两条没走的修法**：把系统那份挪到屏外（IME 会夹取坐标，可能把残影钉在客户区角落，等于制造一个新的残留）；改 `imeBuffered` 极性（没有可复现路径时那是猜）。**一条没猜掉的矛盾照原样记**：用 `input.Router` 搭的无头探针在聚焦的 `widget.Editor` 上第 0 帧报 `TextInputState=Open`、其后 `Keep`，按 6.5 与 09-23 那行的逻辑 `imeBuffered` 应为真、Gio 该在框内画出预览，可截图里框内没有——**本批的修法在两种状态下都成立**（锚点分两处定），所以先修锚点，把「框内该不该同时出现两份」留作实机问句（§10.3 新增那条的 ⑥⑦）。**闸门**：gofmt 干净；全量 test 14 包 `ok`；vet(amd64+386) exit 0；`themecheck` **93 项 / 19 图不变**（改的是系统 IME 窗口的锚点，不进 Gio 的绘制管线）；`./internal/...` 那几路不编译独立模块 `third_party/gioui`，故另在 `third_party/gioui/` 里 `go build ./app/...`，amd64/386 各一次。**驱动代码进不了进程内闸门，验收全在 §10.3 新增的九项实机清单**。**按 8.4 递增 PATCH 到 `1.10.3+ui`**（纯修错、无新能力；两份产物哈希见第九节，那里还记了本批中途一次插错位置导致的重编）。**基线同源**：`d:\Codes\DevTools\db_ops_studio` 同一文件的 `:525-526` 至今两个 `Imm*Window` 都传 `icaret`、且只有一个调用点，**回补需另行授权，本批没动基线** |
-
 | 09-24 | **【副本】** 按用户「pgsql测试连接报错提示：测试失败: pq: SSL is not enabled on the server。本机pg库密码123456，你测试完跟我讲」修 **PG 在无 TLS 实例上一条连接都建不起来**（取证、三条路的取舍与待拍那条见 6.12.9）。**根因不是配置错**：`lib/pq` 在 DSN 里不写 `sslmode` 时按 `require` 处理，而 `require` 撞见 `ssl = off` 的服务端是**直接失败、不降级成明文**（`conn.go:34` 的导出哨兵 `pq.ErrSSLNotSupported`，文案正是用户那句原话），且驱动**根本没有 `psql` 那个 `prefer` 档** —— 「服务端支持才加密」在一条连接串里做不到。另有一条同源的假承诺：`dsn.go` 注释让用户「在资产 `Options` 里显式设 `sslmode=disable`」，而**全仓没有任何界面写得出这个键**（`collectForm` 只有 Oracle 会写 `Options`）。**先复现再改**：用用户给的凭据实机跑 `DBOPS_LIVE=postgresql`，FAIL 在那句 SSL 错误上，症状与报告逐字对上。**修法两条**：① 连接串**永远显式写出** `sslmode`，缺省 `disable`（`PostgresSSLMode()` 与其余三家驱动的缺省同口径 —— `go-mssqldb` 的 `encrypt` 缺省 `EncryptionOff`、MySQL 侧不带 `tls`，PG 是唯一的例外）；② 设置中心的 PG 表单多一格**「连接加密 (sslmode)」**（只在这一档出现，其余引擎那一格留空、行高不变），把选择摆在界面上而不是藏进缺省值。`verify-ca`/`verify-full` **没上界面**：本工具没有放根证书的地方，摆上去只换来更难读的驱动报错。**排除掉的两条路**：应用层模拟 `prefer`（两遍握手两遍认证，会把「密码错误」埋进第一趟）；只对 loopback 自动降级（同一份配置换台机器行为就变，且 `127.0.0.1` 与端口转发到本地的实例分不出来）。**闸门**：`dsn_test.go` 把「只在配了才下发」那条期望整个换成 `TestPostgresDSNAlwaysStatesSSLMode`（6 档输入 × 方法返回值 + `pq.ParseURL` 反解）；`settings/engine_test.go` 5 → 8 条（双向往返、非 PG 引擎不得漏写 `Options`、下标越界落回缺省）。**负对照两处都真翻红**：改回「只在 require 才写参数」⇒ 两条测试一起红在「连接串里的 sslmode = ""」；实机 2c 段把档位翻成 `require` 重连 ⇒ 复现出 `pq: SSL is not enabled on the server`，**与用户报的那句一字不差**，这同时反证修复打在同一根因上而非绕过。**顺带修掉一处恒绿**：`postgres_live_test.go` 原来只看「列出来的第一个 schema」，本机 `appointment` 恰好只有表、没有视图/函数/过程，于是第 5 段源码查询一个对象都没拿到还整条绿；改成逐 schema 扫到四档各有一个为止，样本为空时明写「本轮没跑到（不算通过）」。**实机首验结果**：PG 15.3 / `ssl = off` / 18 个用户 schema，①`application_name`、②schema 树排除方向、③`SET search_path` 三查闭合，④只闭合**函数**一档（`billing.prevent_payment_ledger_mutation` 190 字符 DDL 走的是动作层 `loadSchemaSource`），**视图与存储过程本机没有对象、真库上仍未验**。**九项闸门全绿**：gofmt 干净、14 包 test `ok`、vet(amd64+386) exit 0、`themecheck` 93 项/19 图一字未变（编辑表单从来不在离屏夹具里）、`build.sh` 两份产物。**一条待拍**：默认不加密在医疗现场可能触及「数据库传输加密」的合规口径，缺省档要不要翻成 `require` 由用户定（翻面要同时动 `PostgresSSLMode()` 的兜底与 `pgSSLModes` 的顺序，代价是没配过的旧资产在无 TLS 实例上会重新连不上）。**该条同日已拍板：维持 A** —— 缺省仍是 `disable`，要不要加密改由界面上的勾选框显式给（见 6.13 开头与 6.13.7）。**按 8.4 递增 MINOR 到 `1.11.0+ui`**（新增一个按资产持久化的连接参数与一格界面控件，不是纯修错）。**基线**：`db_ops_studio` 没有 PG 这一档，本批**不涉及基线**，未动 |
 | 09-24 | **【副本】** PostgreSQL 对象树补**「数据库」层**、页签作用域拆成「库 ＋ Schema」两格（`1.13.0+ui`；按用户「修改吧」放行 6.14 那一刀。缘起、四条口径、改动面与落地结果见 6.14）。**缘起是一次答错**：用户并排对比后问「为什么查看表的名字和 navicat 不一样」，我先答「两边连的不是同一个库」，被顶回「确定是同一个库，都是本机的库」；实查（`psql` 只读）结论是**同一台实例、不同数据库**——本工具的 PG 树只有 `连接 → Schema → 分类 → 对象` 四层，资产 `pgsql` 里填 `postgres` 就只看得见 `postgres` 的 18 个 schema，而 Navicat 是 `连接 → 数据库 → Schema → …`。同名 schema 在不同库里内容完全不同（`postgres` 与 `lingshu` 都有 `public`），这就是「表名不一样」的直接来源。**所以这不是缺陷而是层级缺档**：换库要回设置中心再建一条资产。**改法**：`loadPostgresDatabaseList`（`postgres.go:76`）按 `NOT datistemplate AND datallowconn AND has_database_privilege(…,'CONNECT')` 列库（三条都在 SQL 里，Go 侧**不建第二份谓词**，见 6.14.2 那条 `pg_%` 教训），schema 一层的入口从连接节点挪到库节点（`postgres.go:112`）并给每个节点补所属库；跨库目录读取按库拨号（`view.go:1066` 判据、`view.go:1084` 取连接：本库走热池，别的手开一条 `MaxOpenConns(2)` 用完就关 —— 热池键里没有库名，塞进去就是本机 12 库 × 4 连接的常驻后端，直接撞 <500MB 那条线）。**页签两格拆分**是这一刀的承重墙：`QueryPage.Schema`（新）只给 PG 用、装 `search_path`，`page.Database` 回归「真的库」，`resolveExecTarget`（`view.go:734`）一处算清两格，其余三家的读法由表驱动逐条复现（MSSQL 仍是空 DSN ＋ `USE`、MySQL 拨库、Oracle 的 `Database` 格本来就是 Schema）。**两处静默缺陷是负对照抓出来的、不是 review 看出来的**：① `schemaActionTarget` 沿用 Oracle 的 `if node.Schema != ""` —— 新的库节点 `Schema` 恒空而 `Payload` 恰是库名，于是**库名会顺退路进 `search_path`**，PG 对认不出的项不报错也不提示，症状是之后所有非限定名统统查不到，改走 `postgresNodeSchema`（`postgres.go:38`，`NodeType == "database"` 硬返回空串）；② 补层之后 `syncDatabaseOptions` 的 `page.Database = opts[0]` 兜底含义变了，那一格现在是「树里第一个展开出来的库」，新页签会静默绑到一个用户在界面上看不出来的库（定库只发生在连接时），改为 PG 先取资产里填的那个（`view.go:2450`）。**闸门**：离线新增 7 条（`scope_split_test.go`：拨号判据 11 例、两格拆分 10 例、`applyNodeScopeToPage` 7 例、catalog 键、工具栏默认 ＋ MSSQL 负对照、点击链、右键动作跨库 3 段）＋ `postgres_test.go` 4 条盯 SQL 与节点形状 ＋ 实机新增 `TestLivePostgresCrossDatabaseTree`。点击链那条按 6.8 走真实函数序列（`selectDatabaseNode` → 两帧 `syncDatabaseOptions` → `addPage`），两段负对照都做了变异验证——**第一段第一次写出来是恒绿的**：隔着一次 `addPage` 时「作用域一次性消费」已先把 `activeScope` 清零，删掉 `else` 归零那句也测不出来，改成「连着选两个节点、中间不建页」才红（`back.Schema = "iam"`）。**实机输出**（本机 PG 15.3，只读探针，未建未删对象）：`postgres` → `current_database() = "go_task_api"`、跨库列出 `public` 的 5 张表、跨库读到 `his.uuid_generate_v1` 源码 161 字符、**对照组**（同一节点同一作用域只把连接换回本库）读不到、端到端 `SELECT COUNT(*) FROM "projects"` 在 `go_task_api.public` 查得 2 行。**未验两条照实记**：跨库读**视图**源码——本机 12 个可连库的非系统视图与存储过程逐库计数全为 0，样本为空不算通过；树多一层后的界面（缩进/行高/150%·175% 缩放）留给用户实机判。**一个本轮新增的界面开口**：PG 的 `page.Schema` 现在界面上没有任何指示器（工具栏那一列已经是库），数据对但用户读不出「这个页签的非限定名解析到哪个 Schema」——补第二格下拉还是露在标题上属界面决策，见 6.14.3。**§8.3 全绿**：gofmt 干净、14 包 test `ok`（`sql_query` 50.5s）、vet(amd64)＋vet(386) exit 0、`themecheck` 93 项 PASS / 0 FAIL 一字未变（本批没碰绘制管线）。`go.mod`、vendored `gioui` 零改动；MSSQL/MySQL/Oracle 的树与执行路径行为一字未变（由 `resolveExecTarget`/`applyNodeScopeToPage` 的表驱动负对照钉住）。**基线不涉及**：`db_ops_studio` 没有 PG，回补需另行授权 |
 | 09-24 | **【副本】** 按用户「sql跟踪的导出，下拉之后，关闭移出下拉后点击其他位置，下拉框不会消失，而且鼠标滑过的背景色不是主题色，是灰色的。orcale跟踪的导出功能，点击没有下拉框。两个改成一致的效果」（两张 1.13.0+ui / windows-386 截图：SQL 跟踪展开着 JSON/CSV/TRC、Ora 跟踪点开什么都没有）把两处跟踪页的**「导出」下拉**收成一处（三条症状、两个根因与八处负对照见 **6.6.1**，`1.13.1+ui`）。<br>**两个根因互不相同，别当成 3.23 那一条的复发**：① SQL 跟踪「点外面不收起」——旧 `layoutExportOverlay` 的收起区只是 `event.Op(gtx.Ops, &v.exportDismiss)` **登记在原点上的零面积命中点**（不在任何 `clip.Rect` 里），界面上任何按下都不产生 Press；与 09-24 早上修 `SelectBox` 时第一次踩的那道工具栏 `Band` 裁剪同源，但**当时只扫了下拉框那一族、没扫按钮弹层这一族**。② 同页「划过是一片灰」——高亮取 `OptionVisual` 的**悬停档**，浅色彩色板里 `ColorHoverControl` `#E2E8F0` 与卡片**描边同值**、与卡片底 `ColorSurfaceContainerHigh` `#E8EDF3` 只差 6 个通道，整行铺底读起来就是灰。③ Ora 跟踪「点导出没有下拉框」——那份连 `op.Defer` 都没有，`op.Record` 之后就地 `call.Add`（旧 `view.go:425`/`:454`），整块弹层被 `Band` 重放时的 `clip.Rect{Max: 带子尺寸}` 裁成 44dp 里的一条，画不出也就点不着；那一版连收起区都没建，所以「不收起」在这页根本来不及表现。<br>**改法是收成一处，不是修两份**：新增 `components.ActionMenu`（一颗按钮开一列命令；与 `SelectBox` 的区别是它没有「当前值」，每行都是动作、落定即收起），两页各删自己那份手写弹层接上去，整窗 dismiss 从 `select_box.go` 抽成包内共用函数由两边同调。§3.23 三条不变量一次做对：dismiss 与弹层**分两次 `op.Defer`**、dismiss 先登记＝更下层；卡片自带一块**不透传**的 `cardTag` 命中区接住 4dp 内衬与圆角缺口；行的点击队列**在收起判断之后照样排空**（否则就是 09-22 记过的「点条目只关菜单不办事」）。**灰那一档只在组件本地抬**：`actionMenuRowVisual` 给指针停住那行取**选中档** `PrimaryContainer/OnPrimaryContainer`，**`OptionVisual` 全局口径一字未动**（DataGrid 单元格与页签浮层的悬停必须留在 `ColorHoverControl`，那是 §6.9 过板接受的档位）。<br>**闸门净增 12 条**：组件层 `action_menu_test.go` 8 条（两套色板各自钉「画出来的是哪一档」，靠 `ActionMenu.rowBgs` 把「挑档」与「铺档」钉在一起——只测 `actionMenuRowVisual` 的返回值会漏掉 `layoutRow` 里那次传参），两页各 `export_menu_test.go` 2 条（一条钉「弹层之外两个落点都收起**且没落文件**」，一条从真的那一行落定后比对 `%TEMP%` 里的文件集合——断言导出**真的发生了**而不是 `OnSelect` 被调过）。全部走进程内 `input.Router`、Press/Release 跨帧、事件时间戳递增（§6.11 口径）。**八处负对照逐条真翻红**，第 1 条正是报回形状：收起区不 defer ⇒ 只红「带子以下空白」与「带子以下那颗按钮」两条、带子里那条对照组仍绿；弹层不 defer ⇒ 红在「点带子以下的第 2 行没落定」；悬停退回中性档 ⇒ 两条颜色用例红在 `{26 32 46}` ≠ `{30 58 95}`；删 `cardTag` ⇒ 内衬那条与「弹层挡住正文按钮」那条红；两次 defer 换序 ⇒ 三条命中区用例红；整块弹层套 `PassOp`（MSSQL 旧形状）⇒「点弹层覆盖到的位置还点着了下面的按钮」红；摘掉导出按钮 `OnClick`、撤掉 Stack 第二项 ⇒ 两页各自那两条红。<br>**夹具两处坑一并记下**：组件夹具那颗「导出」按钮放进 `gio.Flexed(1, …)` 时回调必须回报真实尺寸（`gio.Spacer{}.Layout`），否则按钮贴回左端、命中区扫不到（同「Rigid 当弹簧」那条不变量）；模块层夹具**不能用 `t.TempDir()`**——`diagnostics` 两个日志器经 `sync.Once` 打开 `%APPDATA%\DBOpsStudio2026\*.log` 且**从不关句柄**，Windows 上断言全绿仍报 `TempDir RemoveAll cleanup: … being used by another process`，改成可复用的 `%TEMP%` 目录 ＋ 跑前记基线文件集 ＋ 只清本轮新建的 `trace-*`。<br>**同一根因还剩一处没动**：MSSQL 的「高级筛选」面板 `layoutAdvancedOverlay`（`view.go:444-446`）仍是 `defer pointer.PassOp{}` ＋ 零面积 `event.Op(&v.advancedDismiss)`，因此同样点外面不收起；它靠面板里的「取消/应用」能关，而用户这次只点名了「导出」，按「只改点名的那一行」的口径留作**待拍项**（一并换到 `ActionMenu` 或直接复用 `layoutDismissArea` 随时可做）。<br>**2026-09-25 对本行两处更正**：① 「零面积命中点」这个因是**错的**——那块区域有面积，只是继承的是 `Band` 重放时那道 `clip.Rect{Max: 带子尺寸}`，所以「带子里收得掉、带子以下收不掉」，由 §6.6.3 的对照 B 证伪（真是零面积该两处都红）；② 那一处待拍项已在 **`1.14.1+ui`** 落地，见 §6.6.3 与本节同日那行。<br>**无新能力、纯修错 ⇒ 按 8.4 走 PATCH 到 `1.13.1+ui`**（两份产物各 −2,560 字节，哈希见第九节）。`go.mod`、vendored `gioui`、导出与文件写出逻辑零改动；`themecheck` 仍 93 项 PASS / 0 FAIL（本批不进像素夹具，菜单行的颜色档由组件层闸门在两套餐板上各自钉住）。八处负对照在**构建之后**又逐条重跑一遍、还原后拿 `cmp` 与产物同版核对，所以「表里那对哈希＝文档所述」有独立证据。**实机未验**：新的高亮档在真机上是否过亮、150%/175% 缩放下弹层下垂量与第 3 行是否被窗口底切到，见 §10.3 同日那条。**基线同源存在这三条缺陷**（同一族手写弹层），**回补需另行授权** |
@@ -6050,8 +7897,22 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
 | 09-25 | **【副本】** 按用户「sql 查询的高级筛选按钮，点击之后的下拉框，没有在按钮下方。鼠标移出下拉框，点击其他位置不会消失，只有点击模糊搜索才会消失。」（附 1.13.0+ui / windows-386 截图：面板贴在窗口右沿、盖住「导出」那一列）修 SQL 跟踪「高级筛选」面板的三条症状（三句报回对两个根因、九条闸门与七处负对照见 **6.6.3**，`1.14.1+ui`）。这一条正是 6.6.1 末段记下的那个待拍项，用户点名之后落地。<br>**三句报回只有两个根因，第三句是第二句露出来的形状**：① 「不在按钮下方」——旧 `x := gtx.Constraints.Max.X - width`（HEAD `view.go:481`）锚的是**内容区右沿**而不是那颗按钮，工具栏右组是「本机 ⟩ 高级筛选 ⟩ 模糊搜索 ⟩ 导出」，按钮右边还压着两格，于是面板画到窗口右沿、顺手把「导出」那一列盖住。②③ 「移出点别处不收起 / 只有点模糊搜索才收起」——同一处：`defer pointer.PassOp{}` 罩着一次裸 `event.Op`（HEAD `view.go:441-442`），那块命中区没有矩形可接，就继承了工具栏 `Band` 重放时那道 `clip.Rect{Max: 带子尺寸}` ⇒ 只有 44dp 那一条接得住按下，而带子里最宽的那一格正是模糊搜索框。**所以 6.6.1 当年把同一形状写成「零面积命中点」是猜的**：本轮对照 B（收起区内联登记、不 defer）只红「带子以下」那一条、带子里那条仍绿，证伪了「零面积」（真是零面积该两处都红），文档已改。<br>**改法不另起机制**，把 `components.ActionMenu` 那三条不变量照搬到这份模块层弹层（`view.go:486-543`）：整窗 `DismissArea`（由 6.6.1 抽出的包内 `layoutDismissArea` 导出，`select_box.go:511-513` 与本页共用一份）单独一次 `op.Defer`、卡片自带一块**排在内容之前**的不透传命中区、整层不再套 `PassOp`（旧那层透传还意味着弹层覆盖到的位置会穿透点着正文网格）；锚点改成「只加按钮右边那几段的本帧实测宽度」（`view.go:462`）再由 `advancedPanelX` 做两级夹取，写死坐标在别的缩放档下扫不到。<br>**同页顺带查出、用户没报的一条**：旧实现根本没有卡片命中区，点面板自己的 12dp 内衬与圆角缺口就把它收起了。<br>**闸门净增 9 条**（`advanced_panel_test.go`，新文件；此前那一屏只测过纯函数 `advancedPanelX` 的表驱动，点击链一条没有）：三条按报回逐句对号（落点在按钮下方、精确到左沿 ±1px、带子里与带子以下各收起一次），另钉「点内衬不收起也不生效」「取消/应用真的走点击链」「与导出菜单互斥」，加三条尺寸推导的收据。**七处负对照逐条真跑，其中两处的结果是「全绿」而不是翻红**——这恰是本轮最贵的部分：C′ 给卡片命中区登记一个没人读的 tag 想冒充「撤走命中区」，**全绿**，因为 `Router.collect` 会替任何 tag `stateFor` 建出处理态、照样挡住下层（`third_party/gioui/io/input/router.go:807-810`），真对照得改成 `pointer.PassOp`；D1 把「收起当帧不再排卡片」改成早返回，也**全绿**（不透传的卡片命中区拦在前面，收起区收不到落在面板里的按下）——据此把 `action_menu.go:71-75` 与 `view.go:492-496` 两处注释从「不排就会只关不办事」改成实话，并说明留着是为了两份弹层不长成两套。还有一处**恒绿盲区被 E 翻出来**：改之前弹层高度钉成 `Min==Max==advancedPanelHeight`，那条「推导 == 真实尺寸」的对账比的是同一个数自己。<br>**一处 vendored 行为的坑**：「无界」不能写成 `Max.Y = 0`——这份 Gio 的 `Constraints.Constrain` 没有「`Max==0` 视作无界」那道判断，`Flex` 收尾拿它夹住总高 ⇒ 卡片夹成 0 高，而 `components.Card` 按 `dims.Size` 裁剪，画不出、里面每一格的命中区也一起没了（`view.go:509-514`，`advancedPopupMaxHeight = 1<<20`）。<br>**按 8.4 走 PATCH 到 `1.14.1+ui`**：无新能力、纯修交互缺陷，但产物要重出。**§8.3 全绿**：gofmt 干净、14 包 test `ok`（`mssql_profiler` 7.377s）、vet(amd64)＋vet(386) exit 0、`themecheck` 93 项 PASS / 0 FAIL 一字未变（本轮只动命中区与锚点，没有任何色档进出像素夹具）。`go.mod`、vendored `gioui`、筛选与 `BuildXEventSessionDDL`、导出写出零改动。**实机未验两条**（真实缩放档下面板会不会被窗口底切到、整窗收起对拖列宽/右键菜单/页签这些按下的连带副作用），见 §10.3 同日那条。**基线同源存在这两条缺陷**（`db_ops_studio/internal/modules/mssql_profiler/view.go:379-380` 的 `PassOp`＋裸 `event.Op`、`:419`/`:482` 的 `Max.X - width`），**回补需另行授权** |
 | 09-25 | **【副本】** 按用户「sql查询的全库事件是什么功能，下拉只有一个，根据下拉的筛选增加下条件」（附 1.13.0+ui / windows-386 截图，红框圈住筛选行最右那颗下拉，展开后屏上只有一行「全库事件」）把 SQL 跟踪的**目标库下拉接上真条件**（报回原话、四条口径、八条闸门与七处负对照见 **6.6.4**，`1.15.0+ui`）。<br>**先答「是什么功能」：它是目标库筛选，但它从原型阶段起就一次也没筛过**。控件是 `view.go:39` 的 `TargetDB`，取值确实流进了 `FilterState.Database`（`view.go:351`），旧判据也真的读它（`if db != "" && db != "全库事件" && …`）——问题在候选：`NewView` 把它写成 `NewSelectBox([]string{"全库事件"}, "")`，**而那串唯一的字面量恰好就是「不按库筛」的哨兵**。所以「下拉只有一个」不是渲染坏了、不是候选没加载，是**唯一可选项 == 不筛选**这一结构本身：选它与不选它结果集一个字节都不差，用户看到的是一颗永远不变的控件。**根因的根因是哨兵在两处各写了一遍字面量**（下拉的候选表、判据的比较串），改哪一处都不会报错，于是它一直没接上。<br>**改法四条，每条都被症状逼着**：① 哨兵常量化并改名「全部数据库」（旧名既不指库也不指事件类型，用户看到它第一句问的就是「这是什么功能」——标签自解释程度不够是这一整轮的缘起）；② **候选取自留存事件**（`databaseOptions`：第 0 项恒为哨兵、大小写同名只留首次出现的拼写、空库名不入列、按码位定序），**刻意不查 `sys.databases`**——那要凭据、多一条查询，而且医疗现场一台实例几百个库，会把真正要选的那两三个埋进滚动条里；③ 重建时**按名字**恢复选中而不是按下标（新库插到前面就会悄悄换掉筛选条件，N1 就是这一条），且只在 `rowsDirty` 时跑、**排在 `Layout` 里 filter 比较之前**；④ 库名与主机名的不可见字符清理合成一份 `stripInvisible`（`engine.go:521,523` 两处入口，`cleanHostname` 删除）——XEvents 的 NUL/零宽填充会让**显示值**与**比较值**不是同一个串，少裁一边就是「选了下拉里那一行、列表却空掉」，与 §6.6.2 那条是同一族缺陷。<br>**两条刻意保留的不对称**（都不是漏改）：这一档**不**豁免没有库字段的事件，与「本机」那一档相反——那格是默认就开着的（豁免是为了不把死锁图凭空筛没），这格是用户当场选定的收窄条件，「只看 HIS 库」把没有库字段的死锁图暂时请出去可预期、选回哨兵就回来；下拉与「高级筛选」里的库名子串走**合取**，两格各管一格。<br>**闸门净增 8 条**（`target_db_test.go`，新文件，与前两份**共用同一份 `toolbarHarness`**）：3 条判分（`databaseOptions` 6 行表、`databaseMatch` 8 行表、与高级筛选的合取）+ 5 条逐帧驱动，其中**只有 1 条走完整真点击链**（`TestMSSQLTargetDBOptionsFollowEventsAndClick`：候选跟上事件 → 真点开下拉 → 真点弹层那一行 → 只剩该库的行 → 点回哨兵全回来），另 4 条按状态语义钉「新库插到前面时**按名字**保住已选」「库消失后落回哨兵」「被裁掉那一帧**同一帧** healed」「候选没变时不重排（比 `Options` 的切片指针）」——后四件的课题是重建与恢复、不是点得着与否，多铺四份点击扫描只会让夹具边界一漂就全红。为那根点击扫描在 `components.SelectBox` 上加了只读访问器 `Clicked()`（`select_box.go:103`，与 `Button.Clicked()` 同形）——测试扫不出自己的命中区就只能写死坐标，而写死坐标在别的缩放档下扫不到。<br>**两处踩坑值得记**：一是**中文库名按码位不是拼音**，我按拼音写期望值，红了才发现 `归`(U+5F52) 排在 `登`(U+767B) 前面，于是把「刻意不做 collate」写进注释与用例名，免得下一个人当 bug 改回去；二是 **N7 红得比预想更早**——把 `syncTargetDatabases()` 挪到 `refreshRows()` 之后不是「晚一帧」，`refreshRows` 会清掉 `rowsDirty`，那道守卫于是**永远不再放行**，重建整笔不跑（`Selected` 越界后 `Current()` 落回哨兵，夹具的前置断言先炸）。这条顺序不变量此前没有任何地方写着。<br>**按 8.4 递增 MINOR 到 `1.15.0+ui`**：一颗控件从「永远不变」变成「真能筛」、标签改名、候选开始跟着会话变动，都是用户看得见的新能力，不是纯修错；不动配置与存储格式、不删任何已发布能力（手填库名仍在高级筛选里）⇒ 不是 MAJOR。<br>**§8.3 全绿**：gofmt 干净、14 包 test `ok`（`mssql_profiler` 6.228s、`ui/components` 13.581s 带上 `Clicked()` 后仍绿）、vet(amd64)＋vet(386) exit 0、`themecheck` 93 项 PASS / 0 FAIL / 19 图一字未变（本批不进像素夹具：只加候选与判据，色档零进出）。`go.mod`、vendored `gioui`、XEvents 会话 DDL、导出写出、`FilterState` 结构体字段零改动。<br>**没顺手做的两件**：给这颗下拉加一枚库图标提升可发现性（120dp 固定宽会被图标挤短库名，且用户没报读不出「下拉是干什么的」而是报「只有一个选项」，属范围外）；把 Oracle 跟踪页对齐（那一页**没有**这颗控件，全仓库再无第二处「单项且哨兵自指」的下拉）。<br>**实机未验三条**（新标签读不读得懂、候选在真会话里是否真的跟着事件出现/消失、长库名在 150%/175% 下会不会被 120dp 裁掉），见 §10.3 同日那条。**基线同源**：`db_ops_studio/internal/modules/mssql_profiler/view.go:116` 仍是写死一项的候选、`filter.go:64` 仍是字面量哨兵，那颗下拉在基线上同样**永远筛不动**，**回补需另行授权** |
 | 09-25 | **【副本】** 按用户「程序里所有的按钮，取消勾选之后背景多一圈背景，再就取消不掉背景了。把按钮周围一圈的灰色背景去掉。」（附 `1.13.0+ui` / windows-386 截图，红框圈住 SQL 跟踪工具栏最右那颗「滚屏」，勾选框底下一圈淡蓝椭圆）修**勾选框点完那一圈「取消不掉」的背景**，`1.15.1+ui`（报回原话、三条 vendored 事实、三个取舍与四组负对照见新增的 **6.6.5**，这里只记结论）。**那一圈不是勾选框的状态，是一笔没人收回的焦点**：`material/checkbox.go:38` 传给绘制层的 `hovered` 是「悬停**或**持焦」二者取或（开关同形，`switch.go:101`），而 `widget/button.go:157-160` 在 `gesture.KindPress` 且来源是指针时执行 `key.FocusCmd` 把焦点抢到自己身上，于是 `checkable.go:43-57` 那颗直径 34px 的 27% 蒙色椭圆一直点亮到用户点了界面别处为止——**它不挂在 `Value` 上**，所以「再点一下取消勾选」恰恰消不掉它，截图里那一格正是未勾选态却照样带圈。**修法**：新增 `internal/ui/components/checkbox.go`（`CheckBox`＋`Switch` 收在一处），在被包控件排完版之后、本帧被指针按住（`b.Pressed()`）时调用 §3.13 既有的 `releaseClickFocus` 把焦点**归还**给最近持焦的输入框（不是清空——清空会连带让 F5、Ctrl+Space 失去接收者；命令也必须在被包控件之后发，同一帧里后发的 `FocusCmd` 赢）；全仓库 9 处裸调用点（8 勾选框＋1 开关：API 请求头/查询参数行、两页跟踪的「本机」「滚屏」、全局设置三颗、SSL 两颗、「退出确认」开关、存储过程弹窗 BIT 参数）一起收口，`third_party/` **一字未改**（撤掉那次 `FocusCmd` 会连带改变指针派发，09-21 实测过：删掉它对象树双击闸门即翻红）。**本轮唯一有分岔的选择是闸门挂在 `Pressed()` 而不是「值翻转」**：键盘那条路只置 `pressedKey`（`widget/button.go:190`）、不碰 `gesture.Click.pressed`（`gesture/gesture.go:178,243`），按「翻转就归还」写会顺手废掉键盘激活与它唯一的焦点指示。**闸门净增 4＋2**：`checkbox_focus_test.go` 4 条（指针点击归还且归还到输入框／反向闸：键盘激活后焦点必须留着／开关同一件事／**走全仓库源码的「绕过即红」扫描**，最后一条才钉得住用户那句「程序里所有的」，前三条对它全部无感）＋ `cmd/themecheck` 2 处像素断言（三帧对照：静止／键盘持焦／鼠标**勾上再取消**，指针特意停在远处把悬停这条干扰项排掉，采样点由 `maxDiff` 在椭圆盒子里找出来不写死，色差不足 8 直接 FAIL 而不让「与静止同色」假绿；暗色实测 (52,69) 差 119、亮色 (56,68) 差 32）。四组负对照逐条真跑：撤掉归还那句 ⇒ 两条指针闸门＋两条像素闸门红；改成「值翻转就归还」⇒ 只有键盘闸门红、两条指针闸门照旧绿（这正是分岔点）；改成每帧无条件归还 ⇒ 键盘闸门红得**更早**，`FocusCmd` 根本落不到勾选框上；重新引入一处裸 `material.CheckBox(` ⇒ 扫描闸门红（改调用点过程中它就先红过一次）。§8.3 全量重跑：gofmt 干净、14 包测试全绿、vet amd64/386 零告警、`themecheck` **97 项像素断言 PASS / 0 FAIL / 21 图**（由 93/19 增到 97/21）。真机待验三件（九处逐一确认那圈没了、悬停档必须还在、高 DPI 下悬停与持焦的读法），见 §10.3 同日那条。**基线同源**：`db_ops_studio` 里裸调用点一个不少（6 处）且没有这层封装，那一圈在基线上同样点完就去不掉，差额是 `1.14.0+ui` 的「本机」与存储过程弹窗两处副本独有控件，**回补需另行授权**。**⚠ 本行只记到第一轮**：用户当场二次报回「还是没去掉」——归还焦点只撤掉了 `hovered` 这一个 bool 的一半，且 `CheckBoxStyle` 里那圈椭圆仍是悬停档；第二轮（`1.15.2+ui`）见下一行与 6.6.5-b，上面那句「悬停档必须还在」在第二轮被**反过来**了 |
-| 09-25 | **【副本】** 按用户第二次报回「按钮的背景还是没去掉，再排查一下」把勾选框／开关周围那一圈**彻底不画**，`1.15.2+ui`（两条根因、为什么只能自己画、闸门与负对照 N5 见 **6.6.5-b**，这里只记结论）。**第一轮只撤了一个 bool 的一半**：`checkable.layout` 收到的 `hovered` 是 `Hovered() || Focused()` 合成后的**单个**参数（`material/checkbox.go:38`），落笔只看它（`checkable.go:43-57`）——归还焦点只让 `Focused()` 恒假，**指针还压在框上时 `Hovered()` 照旧为真**，而「刚点完」正是指针必然还在的那一刻，用户视角与修之前没有区别。另有一条第一轮没查的：开关的按下墨盘按 `b.History()` 绘制（`switch.go:70-82`），记录要**满一秒**才剪（`widget/button.go:117-126`），设置中心又没有自绘循环 ⇒ 那枚灰盘一直留在最后一帧，**收焦点收不到它**。（还要记一句：用户报回那张图的页脚是 `1.13.0+ui`，现场跑的产物本来就不含第一轮的修复。）**修法**：`components/checkbox.go` 从「包一层 material」改成**照抄 material 的几何与配色、只撤掉那几行落笔**——判据与落笔都在**非导出**的 `checkable` 里，外面关不掉，而改 `third_party/` 是第一轮取舍 3 已经否掉的路。`layoutCheckIcon` 抄 `checkable.go:32-85` 撤 43-57、`layoutSwitch` 抄 `switch.go:41-131` 撤 70-82 与 98-104，`f32color` 的四个小函数逐式抄进本包（内部包 import 不进来）；**34dp 命中盒与开关的回报尺寸 `Pt(36,20)` 原样保留**，9 处调用点一像素不挪。`releaseClickFocus` 留着，但它管的已是回车重复点击（§3.13），与这一圈无关。**闸门净增 2＋4**：`mssql_profiler/checkable_focus_test.go` 2 条在**真视图**上点「滚屏」「本机」（那两颗先被 `NaturalWidths` 在 `gtx.Disabled()` 下量过一遍，命令被丢弃 ⇒ 只有视图自己的 `Layout` 能证明测量那一遍不翻值也不抢焦点）＋ `cmd/themecheck` 每模式 4 项（`:drawn` 正对照挡「整格没画所以三帧相同」的假绿，暗 222／亮 211；`ring-hover`／`ring-focus`／`ring-uncheck` 三条各自与静止帧整盒最大差 ≤2）。`checkableHaloShots` 重写为五帧的 `checkableRingShots`，悬停那帧要 `Move` 之后**连排两帧**（`Hovered()` 下一帧才为真）且夹具自报 `:setup` 挡假绿。**先红**：换掉画法、还没改闸门时旧的正对照立刻在两板各红一次（「持焦帧与静止帧只差 0(<8）」）。**负对照 N5**：把 `checkable.go:43-57` 三行原样抄回去、判据也照抄 `b.Hovered() || gtx.Focused(b)` ⇒ `halo-dark:ring-hover`/`:ring-focus` 红（(52,69) 差 119）、`halo-light` 红（(56,68) 差 32），而 `:ring-uncheck` 与 `:drawn` 照旧绿——三条 `ring-*` 是三个不同探针，不是同一件事抄三遍；从备份撤回后 8/8 绿。§8.3 全量重跑：gofmt 干净、14 包测试全绿、vet amd64/386 零告警、`themecheck` **101 项 PASS / 0 FAIL / 21 图**（由 97 增到 101；亮色两帧改存 `checkbox-hover.png`／`checkbox-checked.png`）。**按 8.4 走 PATCH 到 `1.15.2+ui` 而不是复用 `1.15.1`**：1.15.1 的产物虽未交付但已在 `bin/` 落过盘，一个版本串只对应一份字节。**代价写明白**：勾选框与开关**从此没有悬停反馈**（那一圈就是 material 唯一的悬停档），实机若读成「划过去没反应」，改法是给悬停单开一档而不是把焦点还回来；照抄的画法会随 material 改版漂移，所以每处都标了 vendored 行号——四条真机待验（九处逐一、悬停档的读法、高 DPI 下抄的画法有无走形、开关墨盘不再残留）见 §10.3 同日那条。**基线同源**且第二轮之后要回补的是整个画法而非一行归还，**回补需另行授权** |
+| 09-25 | **【副本】** 按用户第二次报回「按钮的背景还是没去掉，再排查一下」把勾选框／开关周围那一圈**彻底不画**，`1.15.2+ui`（两条根因、为什么只能自己画、闸门与负对照 N5 见 **6.6.5-b**，这里只记结论）。**第一轮只撤了一个 bool 的一半**：`checkable.layout` 收到的 `hovered` 是 `Hovered() \|\| Focused()` 合成后的**单个**参数（`material/checkbox.go:38`），落笔只看它（`checkable.go:43-57`）——归还焦点只让 `Focused()` 恒假，**指针还压在框上时 `Hovered()` 照旧为真**，而「刚点完」正是指针必然还在的那一刻，用户视角与修之前没有区别。另有一条第一轮没查的：开关的按下墨盘按 `b.History()` 绘制（`switch.go:70-82`），记录要**满一秒**才剪（`widget/button.go:117-126`），设置中心又没有自绘循环 ⇒ 那枚灰盘一直留在最后一帧，**收焦点收不到它**。（还要记一句：用户报回那张图的页脚是 `1.13.0+ui`，现场跑的产物本来就不含第一轮的修复。）**修法**：`components/checkbox.go` 从「包一层 material」改成**照抄 material 的几何与配色、只撤掉那几行落笔**——判据与落笔都在**非导出**的 `checkable` 里，外面关不掉，而改 `third_party/` 是第一轮取舍 3 已经否掉的路。`layoutCheckIcon` 抄 `checkable.go:32-85` 撤 43-57、`layoutSwitch` 抄 `switch.go:41-131` 撤 70-82 与 98-104，`f32color` 的四个小函数逐式抄进本包（内部包 import 不进来）；**34dp 命中盒与开关的回报尺寸 `Pt(36,20)` 原样保留**，9 处调用点一像素不挪。`releaseClickFocus` 留着，但它管的已是回车重复点击（§3.13），与这一圈无关。**闸门净增 2＋4**：`mssql_profiler/checkable_focus_test.go` 2 条在**真视图**上点「滚屏」「本机」（那两颗先被 `NaturalWidths` 在 `gtx.Disabled()` 下量过一遍，命令被丢弃 ⇒ 只有视图自己的 `Layout` 能证明测量那一遍不翻值也不抢焦点）＋ `cmd/themecheck` 每模式 4 项（`:drawn` 正对照挡「整格没画所以三帧相同」的假绿，暗 222／亮 211；`ring-hover`／`ring-focus`／`ring-uncheck` 三条各自与静止帧整盒最大差 ≤2）。`checkableHaloShots` 重写为五帧的 `checkableRingShots`，悬停那帧要 `Move` 之后**连排两帧**（`Hovered()` 下一帧才为真）且夹具自报 `:setup` 挡假绿。**先红**：换掉画法、还没改闸门时旧的正对照立刻在两板各红一次（「持焦帧与静止帧只差 0(<8）」）。**负对照 N5**：把 `checkable.go:43-57` 三行原样抄回去、判据也照抄 `b.Hovered() \|\| gtx.Focused(b)` ⇒ `halo-dark:ring-hover`/`:ring-focus` 红（(52,69) 差 119）、`halo-light` 红（(56,68) 差 32），而 `:ring-uncheck` 与 `:drawn` 照旧绿——三条 `ring-*` 是三个不同探针，不是同一件事抄三遍；从备份撤回后 8/8 绿。§8.3 全量重跑：gofmt 干净、14 包测试全绿、vet amd64/386 零告警、`themecheck` **101 项 PASS / 0 FAIL / 21 图**（由 97 增到 101；亮色两帧改存 `checkbox-hover.png`／`checkbox-checked.png`）。**按 8.4 走 PATCH 到 `1.15.2+ui` 而不是复用 `1.15.1`**：1.15.1 的产物虽未交付但已在 `bin/` 落过盘，一个版本串只对应一份字节。**代价写明白**：勾选框与开关**从此没有悬停反馈**（那一圈就是 material 唯一的悬停档），实机若读成「划过去没反应」，改法是给悬停单开一档而不是把焦点还回来；照抄的画法会随 material 改版漂移，所以每处都标了 vendored 行号——四条真机待验（九处逐一、悬停档的读法、高 DPI 下抄的画法有无走形、开关墨盘不再残留）见 §10.3 同日那条。**基线同源**且第二轮之后要回补的是整个画法而非一行归还，**回补需另行授权** |
 | 09-25 | **【副本】** 按用户「设置界面的数据库连接配置，文本框内的英文下半部被挡住了」（附 1770×1140 截图，页脚 `1.14.1+ui \| windows/386`，反推 PxPerDp≈1.39）修**定高输入框吃掉拉丁降部**，`1.15.3+ui`（机制、居中公式的关系、那条取证教训与 9 项像素闸门见新增的 **3.10.4**，这里只记结论）。**根因不在字体也不在居中公式，而在调用方给编辑器的那条约束带**：fork 的 `widget/editor.go` 的 `layout` 先按 `clip.Rect{Max: visibleDims.Size}` 入栈裁剪、**再**套 `op.Offset(0, verticalOffsetPx)`，而 `visibleDims.Size == Constraints.Constrain(内容高)` ⇒ **裁剪高就是带高本身**，向下的 `VerticalOffset` 还会从带底再吃掉等量像素。`components.TextField`（`textfield.go:46`）与 API 调试的 `layoutEditorBox`（`api_client/view.go:1031`）此前都写 `Inset{Top:6, Bottom:6}`，28dp 的格被压成 16dp 的带，而这套 UI 用 CJK 字族、12.5sp 拉丁墨水总高实测约 1.5em（1.45 档 19px），`g/p/q/y` 的降部恰好落在那条线以下——**不是画歪，是被夹掉**。两处现在只留横向内缩（带高 == 整格高），`SingleLineEditor` 的第三个调用点（`datagrid_filter.go:477` 列筛选面板）本来就没内缩 ⇒ **同族只有这两处**。顺带订正一条会引人走错路的性质：**`LineHeight` 从不移动字形**（首行基线恒在 `ceil(lineAscent)`，L 只按 `(L-contentHeight)/2` 决定选区/光标那一格多高，还要 `SelectionLineHeight=true` 才生效），所以带高小于墨水时**没有任何 L 写法救得回像素**——我中途给 L 加过一道 `max(带高, 墨水高)` 下限，随即撤回（它只在那几个像素已经被裁掉的情形里才起作用），`single_line_editor.go` 本轮**只有注释变化**、公式与 `8db175f` 逐字相同。**闸门 9 项**（`cmd/themecheck`：`field-ink` 七档缩放 1.00/1.25/1.40/1.45/1.50/1.75/2.00 ＋ `field-ink-ctl` 两条负对照），判据是**同一取样窗内**「真框里的墨迹行数 == 裸 `material.Editor` 参照的自然行数」（参照与盒共用一个 `inkWindow`，窗口不一致会让参照虚高一行、量出假失败）；负对照走修复前的旧几何，1.00 档给 11<14、1.45 档给 17<19，而**旧几何在 1.40/1.50/2.00 恰好装得下 ⇒ 那三档不拿它当对照**（恒绿的负对照等于没断言）。**同批报回的第二句「下拉框的文本显示也是下半部分被裁切了」没有复现，本档不声称修过它**：查清的是**标签与编辑器受同一条不变量约束**（`widget.Label` 压的也是 `clip.Rect{Max: cs.Max}`，`label.go:73,90`，所以「走标签」并不免疫），区别只在**没人把收起态那一格的带压小**——逐缩放量到格高 28/35/41/42/49/56px 对墨水 12/15/17/17/20/23px，最紧一档（1.45：格 41、墨迹 [+14..+30]）下沿仍留 11px，且用户那张截图里 "PostgreSQL (Pure Go / lib/pq)" 四行降部完好。两种读法各自要现场回答什么，写在 §10.3 那条里（**展开态弹层末行是半行**属 `popupLimit` 收口的既有设计、是 `select_box_popup_test.go` 的断言项，要改口径需拍板，我没擅自动它；**带图标的下拉**走 `IconText` 那条重放宏的路径，本轮未量）。**一条取证教训**：`gioui.org/gpu/headless` 的 `Window.Frame` 只把 ops 交给 GPU、**不跑 input 路由**，`key.FocusCmd` 无人处理、`gtx.Focused(tag)` 恒假，而 `paintSelection`/`paintCaret` 都要求焦点 ⇒ **选区与光标在这类离屏窗口里永远画不出来**；探针里那段「三帧循环等焦点」是白费的（我曾把字母 `l` 当成光标画出来了），已删并把局限写进 `cmd/editorprobe` 文件头。**vendored `third_party/` 一字未改**、`go.mod`/`go.sum` 本批未动。§8.3 全量重跑：gofmt 干净、14 包测试全绿、vet amd64/386 零告警、`themecheck` **110 项 PASS / 0 FAIL / 21 图**（由 101 增到 110，图张数不变因为本批九项只采样不落盘）。**基线同源**：`db_ops_studio` 里那两处同样是上下各 6dp 的内缩，输入框在基线上也裁降部，**回补需另行授权** |
+| 09-25 | **【副本】** 按用户「设置里加一行『退出时关闭所有连接』」（附红框截图）落地该开关，并把它承诺的清理修成真的——**代码已进副本、产物未出**（版本号留给 §6.15–§6.19 那一次交付构建，故本节不带 `+ui` 号）。**与直觉相反的起点**：截图那四件事（断 SSH/SFTP、停监控并删 XEvents、关连接池）**今天已经在做**，链路是 `main.go` 的 `defer shell.Shutdown(ctx)` → 按 `views` 注册顺序逐个关，注册顺序还恰好是对的（MSSQL 的 `ALTER EVENT SESSION … STATE = STOP` + `DROP` 要在**自己那条还活着的连接**上发，先关 SQL 查询那步的热池就发不出去了）。所以这一条不是「补上没做的清理」，而是**给一份没人能验证、且有三处会静默少关的清理加开关**：① `shell.go` 旧代码 `if err != nil { return err }` —— Oracle 的 `Close` 在远端已断时必报错，于是后面的热池、API、**全部 SSH 会话**一个都不关；② 预算 5 秒 vs Oracle 最多 3 秒 + SSH **逐页串行**每页最多 2 秒 ⇒ **开两三个页签就能吃光**，而预算一旦用尽是「后面的模块一个都不关」；③ `ssh_terminal` 的 `Stop()`/`Shutdown` 收到的 ctx 被忽略，超时救不了正在阻塞的那一步。修法按「把关闭过程变成可断言的」来：错误**收集**后 `errors.Join` 并带 `%T`（这一句原样进 startup.log，只有一句 `connection closed` 没法定位是谁没关干净）、总预算收成 `shutdownBudget = 8s` 具名常量、**每模块再发一份 4 秒子预算**（`shutdownStageBudget`，把上界从「模块数 × 各自内部超时」压成「子预算」）、预算用尽后 `break` 且 select 之后再复查一次 ctx、SSH 各页签改**并行**停机（`shutdownTabsConcurrently`，一页一份错误按下标归位，汇总顺序仍等于页签顺序）、`Engine.Stop(ctx)` 的等待改成 `run.done`/`ctx.Done()`/`stopWaitGrace` 三档谁先到算谁、`View.Shutdown` 开头查 ctx（`sftpClient.Close()` 会在一条死 TCP 上写请求而不再返回，正是该跳过的那步）。开关侧：`CloseConnectionsOnExit *bool`（**必须指针**——默认是 On，而 `bool` 零值 `false` 与「用户显式关掉」撞成同一个值）、`EffectiveCloseConnectionsOnExit()`、`Shell` 走**注入回调**读 UI 那一格（不在退出路径上重读偏好文件，那会读到与界面不一致的旧值）、OFF 一档**允许存在但把代价写清**（XEvents 会话是服务器对象，不 DROP 就一直挂在 `sys.server_event_sessions` 里、`ring_buf` 持续占服务器内存，而 DDL 写的是 `STARTUP_STATE = OFF` ⇒ 只有重启实例才没掉；对「一台实例挂十几个科室库」的现场这是真影响）。设置行的收敛判据用**与偏好比对**而不是「变化前快照」——后者是先前 `layoutQueryRowLimit` 记过的易漏写法，且这次的闸门**真的**因为先用了快照写法红过一次。`settings.View` 的 `Shutdown` 是只查 ctx 的空壳，所以真关东西的是五档（文档 6.15.7 把 6.15.5 那句「五档」订正成「五档 + 一档空壳」）。**闸门 18 条**（全进程内、不碰网络；`CGO_ENABLED=0` ⇒ `-race` 跑不了，故并行那条按**峰值并发计数**判而不是掐墙钟）＋ **负对照 10 条逐条真翻红**（含两条容易写成恒绿的：`Effective…` 对 `nil` 也返回 true，所以抽掉 `WithDefaults` 那三行只有「补齐后指针非空」这一支抓得到；select 之后那次复查要跑 64 轮才压得住 `select` 的随机挑拣，单轮是抛硬币）。**一条取证教训**：第一次做负对照时用 `perl -0pi` 打 `View.Shutdown`，替换**静默没命中**、测试照样绿，我差点把这次「绿」记成「这条断言抓不到」——grep 复核文件后改用 Edit 重做才见到真红；**sed/perl 之后必须 grep 确认落没落地**这条仓库里已记过一次，这次是它自己又犯了一遍（详见 6.15.7 末段）。§8.3 全量：gofmt 干净、测试全绿、vet amd64/386 零告警、`themecheck` 110 项 PASS / 0 FAIL / 21 图（本批无像素面）。**实机三项未验**（ON 档服务端会话表为空 / OFF 档那条**应该还在** / 慢网退出要在预算内消失），只有用户能验，见 §10.3 |
+| 09-26 | **【副本】** 按 §6.16 落地设置项「监控采集间隔」（100 毫秒起档）——**代码已进副本、产物未出**（版本号留给 §6.15–§6.19 那一次交付构建，故本节不带 `+ui` 号）。**动手前实测到的三件事**：① MSSQL 的轮询 ticker 写的是 `time.NewTicker(time.Second / RefreshFPS)`，而 `RefreshFPS = 30` 是 **Gio 视口帧率常量**——一个后端采集频率钉在 UI 帧率上，等于 33 毫秒一询，每询都把**整个 ring_buffer 的 XML 全量读回**本机再去重；② Oracle 的 `EngineConfig.Interval` 字段一直存在、默认 500 毫秒，但视图建引擎时**从没传过**（有槽位没接线），MSSQL 连槽位都没有；③ 会话 DDL 的 `MAX_DISPATCH_LATENCY` 默认 3 秒、低于 1 秒被夹回 1 秒，含义是**事件在服务端最多可以憋 3 秒**才落进 target——所以 33 毫秒在效果上是浪费不是「更实时」，而只降 ticker 不降这一项的低档位是假的（选了「100 毫秒」照样几秒才见事件）。**改法**：`RefreshFPS` 删除；两个引擎各加 `EngineConfig.Interval`（MSSQL 新增、Oracle 把那一格填上），兜底统一读 `config.DefaultMonitorIntervalMS`（**默认值只有一处**）；新增纯函数 `dispatchLatencyFor` —— **派生而不是配默认值**：亚秒档显式写 `MAX_DISPATCH_LATENCY = 0`（SQL Server 的合法值「尽快派发」），整秒档跟着间隔走，原来那道为 `%d` 格式化兜底的 1 秒夹取一并撤掉；设置树在「数据库与查询」页加第二个分节（六档 100/200/500/1 秒/2 秒/5 秒，默认 500 毫秒），接线照「默认行数上限」那条的既有五步（`*int` 偏好 + 与**偏好**比对的收敛判据 + 注册即下发的回调 + `applyRuntimeSettings` 回灌 + Shell 一处扇出给两个跟踪页）；生效时机按拍板的 A 档：**下一次点「捕获」时生效**，说明文字写明白，不做服务端热重建（那要 `STOP`+`DROP`+`CREATE`，捕获中的事件流会断、ring_buffer 会清空）。**两次「负对照第一次跑是绿的」**（同一类错，形态都是**闸门拿的就是被测那份状态**）：档位表里那一行 500 起初写成 `config.DefaultMonitorIntervalMS`，于是「默认档必须在表里」这条结构上永远绿（常量改成多少表里就是多少，而标签是手写的「500 毫秒」）⇒ 改成字面量、并补一条「标签上的数字必须等于这一档的值」；Shell 扇出起初只断言 `NewShell` 之后两个视图的读数，而两个 `NewView` 自己会读偏好 ⇒ 少接一页被另一页掩盖，改成 `s.applyMonitorInterval` 具名方法 + **注册之后再经回调驱动一次**才见到真红。另一处顺手收口：Oracle `poller.start interval_ms=` 那行取证日志与下面的 ticker 原本各写一遍 `e.cfg.Interval`，改成同读一个 `interval` 局部变量，于是 §10.3 那条实机判据验的就是真在跑的那个值。**闸门 16 条**（偏好默认与下限、档位往返与列表外回落、标签↔值、接线三处一致、外部改值回灌、整页布局必须走这一行的落盘路径、派发延迟配套档（**含 2 秒与 5 秒两行**，因为 0 既是亚秒档的正确值也是 Go 零值，只断言亚秒档会恒绿）、两引擎兜底同源、两视图建引擎带档位、Oracle 轮询线程实拿值、Shell 双腿扇出），负对照 15 次逐条真红再改回绿；`ui/layout` 那条闸门开头必须先碰一次 `diagnostics.RuntimeLogPath()`（`sync.Once` 单例的日志句柄开在重定向后的 `t.TempDir` 里不关，清理会红在 `RemoveAll` 而不是红在断言）。**离线没验到三段**：MSSQL `pollRingBuffer` 那一行 ticker（那侧没有对应的取证日志行）、`StartXEventSession` 里 `startSessionConfig()` 的**调用点**、以及「正在捕获时改档不影响当前会话」——最后这条是**没接线**才成立的性质，离线闸门抓到它反而说明做错了。§8.3 全量：gofmt 干净、`go test ./internal/... ./cmd/studio` 14 个包全绿、vet amd64/386 零告警、`themecheck` 仍 **110 项 PASS / 0 FAIL / 21 图**（下拉与说明文字都是既有组件，本批无新像素面）。**实机四项未验**（100 毫秒档的真实延迟与服务端 CPU / 100 毫秒 vs 1 秒各 60 秒的对比数字 / Oracle 那行 `interval_ms=` 跟着档位变 / 正在捕获时改档），只有用户能验，见 §10.3。基线 `db_ops_studio` 同源存在这三处（33 毫秒 ticker、Oracle 槽位没接、3 秒派发延迟），**回补需另行授权** |
+| 09-26 | **【副本】** 按 §6.17 落地设置页新组「存储与日志」三行：查看配置（打开配置目录）/ 日志存放位置 / API 调试日志——**代码已进副本、产物未出**（版本号留给 §6.15–§6.19 那一次交付构建，故本节不带 `+ui` 号）。**这一条真正的工作量不在三行界面，而在八份日志各自内联拼路径**：`UserConfigDir()` + 目录名的写法在六份 `sync.Once` logger、选择器日志、启动日志里各抄了一遍，所以"改一次设置"原本只改得到 1/8；本批收成 `diagnostics` 里的一处真值（`SetLogDir`/`LogDir`/`logPath`/`LogPathCandidates`/`OpenLogAppend`，目录 0700、文件 0600、返回**真正落盘**的那条路径），`cmd/studio/main.go` 把「读偏好 → 定目录 → 起日志」的先后写死在任何一份 logger 的 `sync.Once` 之前，目录选择器子进程读同一份偏好所以父子解析到同一个 `picker.log`。跟随范围按拍板：八份 `.log` + `heap-*.pprof`（画像本来就是从 runtime 日志路径取目录）跟，`oracle-raw/` 与 `font-cache/` 不跟。**「API 调试日志」是新能力不是加开关**：`api_client` 整目录此前零 `diagnostics` 调用、会话历史只在内存，所以新建了一份按月轮转的 `api-debug-<YYYYMM>.log`（全仓第一份带轮转的），月份取**记录自己的时间戳**而不是写入时刻，每条记录开一次关一次句柄（关掉不留空文件、开着不漏句柄），正文上限是**新常量 `16<<10`**——不是 `client.go` 那个 8 MiB 的响应读取上限，复用等于每请求写 8 MiB；截断后按 `utf8.RuneStart` 退回码位边界。**脱敏只能做在 `api_client` 侧**（`diagnostics` 已被 `config` import，反向引用成环），授权头走既有 `redactHeader`，因此最关键那条闸门的形状是：先在 httptest 服务端断言 `Authorization == "Bearer "+secret`（证明凭据**确实上了线**），再把日志文件读回来断言不含明文——只断"`********` 在位"的话，一条根本没写头的实现也能过。**可写性用探针文件判、不看权限位**（Windows 的 ACL / 只读共享盘 / OneDrive 占位与"这个进程能不能写"经常不一致，而日志的缺陷形状恰好是"设置存了、磁盘上一个字都没有"），探针用 `O_TRUNC` 不用 `O_EXCL`（崩在半路留下的探针不该让一个目录永远选不上）。SSH 那套选目录接线抽成了公共「选目录行」（`newFolderPicker` + `registerFolderPicker` 注入 `conflict = folderPickerBusy`），**两行共用一把原生模态锁**，SSH 原有取证字符串一字未动只多一个 `row=`；回填**只写编辑框**，校验与落盘仍只有设置行那一条路径（否则点完 picker 就绕过了归一化）。开资源管理器那两颗键按"不能被退出状态判断"处理：路径必须是**一个 argv 元素**（`revealDirArgs` 有闸门，带空格 + `&` + 引号的路径要活着穿过）、只 `Start()` 不 `Wait()`（`explorer.exe` 成功时也返回非零，等它会冻住 UI 线程）。**跑红才暴露的一条**：`layoutEditorToggle` 的 `onChange` 只在"本帧内变化"才触发，所以任何外部改了偏好的入口都永远不落盘——第一版按 `nil` onChange 写直接 panic，改成**与偏好比对后自己落盘**的同页形状（`layoutCloseConnections` 那一族）并给 `onChange` 补 `!= nil`；同批删掉 `settingsNodeState.groupOpen` 这个零调用点的死方法。**两处如实记下的不对称与缺口**：① 首选目录不可写时，走候选的选择器/启动/API 三份跳系统临时目录，**六份长句柄 logger 是落到 `io.Discard` 静默丢弃**（设置行的探针挡住了正常路径，只剩手改 `app_settings.json` 与运行期间目录被删两条；要补齐得给六份各开一个 `sync.Once` 重置口子，本批未做）；② SSH「本地着色」那一行仍是 `onChange` 写法且**没有落盘闸门**，是改上面那条时顺手读出来的既有缺口，未动。**闸门 24 条**（一处真值 8/8、默认目录与 `config.AppDirName` 取值同源、归一化表驱动、关掉时**路径不存在**而非"文件为空"、跨月各进各的文件、七种凭据键名、httptest 真凭据往返、三行各自点击/输入即落盘、整页冒烟、argv 单元素、两行共用锁的三段时序）＋ **负对照 8 条逐条真跑红再改回绿**（含最容易被写成"更贴心"的那条：在 `commitLogDir` 里顺手补一句 `SetLogDir` ⇒ 红在「运行中的日志目录被改成了 …：八份日志会分居两处」，而拍板口径正是"重启后全量生效"）。§8.3 全量：gofmt 干净、`go test ./internal/... ./cmd/studio` **15 个包**全绿（`internal/diagnostics` 本批首次有测试文件，故 14→15）、vet amd64/386 零告警、`themecheck` 仍 **110 项 PASS / 0 FAIL / 21 图**（文本框、图标按钮、开关、只读标签全是既有组件，本批无新像素面）。**实机四项未验**（资源管理器真开到那一层 / 改目录重启后八份真搬家且旧目录不增长 / 真 ACL 只读盘的可写判定 / 开着 API 日志发真请求后核对脱敏与截断），只有用户能验，见 §10.3。原型图上那句「DPAPI 已启用」按 6.17.1 的核对结果**没有照抄**（实际是自管 32 字节主密钥 + AES-256-GCM），那一行本批不做；基线 `db_ops_studio` 同样存在这八处内联路径，**回补需另行授权** |
+| 09-26 | **【副本·只改文档】** 用户交来一份 P0/P1/P2 十三项路线（SQL 查询为主）＋ 一份对象模型八条简报，并指出「文档里还写着 `EXEC/CALL/GO` 与多结果集未修复」。**先按"先取证再改业务逻辑"逐条走真代码**，产出两节新方案：§6.20（十三项逐条判定＋建议顺序＋待拍 ①–⑥）与 §6.21（对象树的身份键、层级、四家取数、状态机、能力表、闸门、分期）。**用户那句订正请求是对的**：过期说法共五处（6.3.6 的 D3、D4 两行与末段「没有做的两件事」、6.12.5 那条「`script_exec.go` 从来没有批分隔符概念」、§10.2 的 ① ②），已按"不抹历史、只加日期订正"的写法逐条钉上现状与证据行，§10.2 那笔欠账因此从四笔收窄成**两笔**。**取证推翻了路线自己的四条前提**：CSV 导出今天就是流式的（只有 XLS/XLSX 是内存版）、多结果集的「N/M」页签文案已经有了（缺的是导航不是显示）、`FormatSQL` 与四份方言引号 helper 都已存在（缺的只是方言轴）、PG 的物化视图与分区表**已经加载在树上**只是并进视图/普通表读不出来。**另记一条 bug 形状的确认**：第二页签点「执行」被 `if v.queryRunning { return }` 静默吞掉，而那颗按钮看着完全可点（工具栏唯一的 `Disabled` 写的是取消键），所以路线第 2 项的"页签级执行状态"不是 enhancement 而是可感知缺陷。**一处引用口径的自查**：新写的两节里指回本文档自己的锚点原写成绝对行号，而同一份文件一直在长（本笔的五处订正自己就把后面的行号顶偏了两三行），已全部改成节号；对代码仍用 `path:line`，并逐条复核了新出现的引用（`diagnostics.Schemaf`、四份 `quote*Identifier`、`schema_refresh.go` 的 `normalizeSchemaPath`、§6.16 那条 `TestPollerTicksAtConfiguredInterval` 实名存在；`view.go` 的 `:5630`/`:5571-5587`/`:892` 落在 5,686 行内；`oracle_profiler/engine.go:737` 与 `textformat/format.go:229` 已按真实路径核对，不被同名的 `api_client/view.go`、`mssql_profiler/engine.go` 顶错）。**本笔未动一行 Go**：无新闸门、无像素面变化，§8.3 结果沿用上一行（15 个包全绿、themecheck 110/0/21）。**下一步等拍板**：§6.20.2 的六条（第一条是"先出一次 `1.16.0+ui` 交付构建把 §6.15–§6.17 带出去"）与 §6.21.9 的五条 |
+| 09-26 | **【副本·只改文档】** 把 24 条待拍按建议档落进四张清单（§6.15.6 追记 / §6.18.6 / §6.19.6 / §6.20.2 / §6.21.9），并新开 **§6.22「共享配置的两道写入防护」**。**这一节的立项前提被自己的取证翻回**：review 留下的两条待拍（配置非原子写、无单实例互斥）其实在 09-25 就已写完并接好线（`atomic_file.go` 05:16、`shared_config*.go` 23:01~23:04，含 `cipher.go` / `profile.go` / `secretstore.go` / `appsettings.go` / `main.go` / `shell.go` 六处改动），只是**既没提交（八份文件全在 untracked）也没写进文档**，于是以「待拍」的样子活了一天 ⇒ §6.22 因此写成**覆盖核对记录**而不是新方案：四张格子（四个共享落点 × 原子改名 / 互斥拦截 / 状态行说实话）、七条设计取舍（命名互斥量而非锁文件与信号量、`Local\` 命名空间、锁名带配置目录哈希、`WAIT_ABANDONED` 算接管、未持有每次重探、没试探过一律放行、内核调用失败放行 + 记 `lock_degraded`）、**15 条既有闸门的清单**（`atomic_file_test` 4 + `shared_config_test` 7 + `shared_config_windows_test` 3 + `shell_test` 1，含一条可复用的夹具写法：脚本化探针用完重复最后一项，而**空脚本表示「一次都不该试探」是真断言不是缺省**）。**如实记下没盖到的三处并写明归属**：① 导出文件不是原子写（xlsx `SaveAs`、CSV `os.Create`、JSON `os.WriteFile`，两个跟踪页同形）⇒ 归 §6.20 第 7 项同批做，不单开；② 非 Windows 是恒放行 stub，386 闸门只保证编得动、**不代表互斥在 386 上验过**；③ 不同 `%APPDATA%` 之间不互拦（按目录取名的直接结果，属设计不是漏）。**另一处口径订正**：现有产物停在 `1.15.3+ui`（09-25 03:44 建）而上面两批时间戳都晚于它 ⇒ 「这一版只带 §6.15–§6.17」那句说漏了，`1.16.0+ui` 必然带上这两道防护，第九节按四批记账。**本笔同样未动一行 Go**：§8.3 全量实跑一遍（gofmt 干净、vet amd64/386 零告警、themecheck 110/0/21、`./internal/... ./cmd/studio` 15 个包全绿），版本号已置 `1.16.0+ui`，构建与回填见第九节 |
+| 09-26 | **【副本】** 按 §6.20.1 第一批① 落地**页签级执行状态**（落地记录见 **§6.20.3**，`1.16.0+ui` 之后未发版）。**这一笔修的是可感知缺陷不是 enhancement**：§6.20 表里第 2 行钉的「守卫 `if v.queryRunning { return }` 直接 `return`、连一句状态提示都没有，**静默丢弃**第二页签的执行，而工具栏那个按钮永远看着可点」——第二页签点「执行」没反应也没提示，全窗口的运行态只有一份。**搬家五处**：① `QueryPage` 长出 `Running`/`Cancel`/`Epoch`（`view.go:117-126`），`Epoch` 是**执行代际**而不是布尔，因为"结果回投时页签已被关掉"与"回投属于上一次执行"必须分得开；② `runQuery`（`:691-766`）守卫改成 `if page.Running`，并且**说实话**——`setStatus("这个页签的查询还在执行中，可切到别的页签并行执行，或点「停止」取消")`，静默丢弃变成有出口的拒绝；每次执行 `page.Epoch++` 并把该值绑进回调，回调首句 `if epoch != page.Epoch { return }`；③ `cancelQuery`（`:770-776`）只掐眼前这一页的 `page.Cancel`，另加 `runningPageCount()`/`anyQueryRunning()`（`:780/:790`），状态栏那句「N 个页签正在执行」由**计数**而不是布尔产出；④ `sql_toolbar.go:31-36` 的 `CancelQuery.Disabled` 跟**当前页签**，不再是全窗口共享一份（搬家前别的页签在跑时这一页的停止也是亮的，点了停的是别人）；⑤ `closePage`（`:2572-2594`）关运行中的页签时**先** `p.Epoch++` 再 `p.Cancel()`、清槽，**然后**才把节点摘出切片。**没有拿 `executor.go` 那套 `QueryTab` 当地基**（§6.20 表下那条「顺带查实」警告的就是它：零调用者、未验），物理连接仍走 `executeQuery` 老路径，#1 真要做会话独占时再决定接不接并补闸门。<br>**顺带查实并修掉一个不在路线十三项里的真缺陷**（是新闸门撞出来的）：页签 ID 原本只由 `time.Now().UnixNano()` 构成，同一 tick 内连点两次「+」会造出两个**同 ID** 页签，而 `switchPage`/`closePage`/`pageChips` 全按 ID 找、**第一个匹配者赢** ⇒ 第二页既关不掉也切不到、页签胶囊还会互相顶掉。现由 `view.go:2359-2366` 的 `pageIDSeq atomic.Uint64` 兜一个单调剂数。**这不是防御性加固**：把 `pageIDSeq.Add(1)` 摘掉（负对照 M5）七条闸门立刻红六条。<br>**离线怎么造出"真的在飞"的查询**：黑盒 TCP 监听（`net.Listen` 只不 `Accept`）＋ **真驱动**，不连真库、不要凭据。方言不是随手挑的，是量出来的（同一份夹具、同一个黑洞端口）：**MySQL 约 10ms 就 `context canceled`、MSSQL（go-mssqldb 1.7.2）5s 仍未中止、PostgreSQL（lib/pq 1.10.9）5s 仍未中止**——后两家是 prelogin/拨号阶段不吃 ctx。**这条差异是给第二批（超时档）提前打的桩**：只在"驱动肯吃 ctx"的路径上写超时，Dial 阶段的 hang 靠超时解不了，超时必须落在**自己的等待**上。**闸门净增 10 条**：`page_running_test.go` 7 条（并行不吞、同页重复执行要留话、「停止」反映当前页、只掐当前页且另一页还能自己停、关运行中页签不在状态栏说话、退出取消每一页、状态文案按计数）+ `chip_busy_test.go` 3 条（忙点回报自己的宽度 `X==12`/`Y==6`、加忙点只变宽不变高、只有文案的忙胶囊不顶走关闭按钮；配合 `components/chip.go` 新增的 `Busy` 字段，那是 #1 显示 SPID 时要吃的指示灯）。**像素面 +6 项**：`busyDotStrip`（两颗一模一样的胶囊竖排、上面 `Busy=true`）配新 helper `hexSpan`，深浅两板各 `:dot`/`:idle` 两条 + 蓝绿互换的 `:dot-accent` 两条 ⇒ themecheck **110 → 116 项 PASS / 0 FAIL**、图 21 → 22 张（新增 `tab-busy-dot.png` 只在深色板落盘）。**负对照 8 条逐条真跑红再改回绿**（改的是字节、还原后 md5 核对）：M1 守卫改回 `if v.anyQueryRunning()` → 并行与「停止」两条红；M2 删代际守卫 → 关页签那条红；M3 `cancelQuery` 改成扫第一个有 Cancel 的页签 → 「只掐当前页」红；M4 工具栏改回 `!v.anyQueryRunning()` → 停用状态红；M5 摘 `pageIDSeq.Add(1)` → 7 条红 6 条；N1/N2/N3 分别改 `chip.go:89`（不画）/`:125`（回报宽度记 0）/`:92`（换色），红在存在性、宽度增量与 `:dot-accent`（实测红字 `[FAIL] busy-dark:dot-accent a=#3B82F6 b=#3B82F6`）。<br>**两处"看着对、其实恒绿"的坑值得单独记**：① **切片别名**——`closePage` 用 `append(v.pages[:i], v.pages[i+1:]...)` 原地前移，夹具最初直接把 `v.pages` 交出去，于是关页签后调用方手里的 `pages[0]` 悄悄指向另一个页签，症状长得像"代际守卫失效"，**判别信号很丑但极有效：两份"不同页签"的 `Duration` 一模一样**；② **`gio.Exact` 钉死宽度**——离屏量胶囊若用 `Exact`，任何"变宽了多少"的断言恒读 0，而 v0.6.0 只有 `Exact` 没有 `Max` 常量，所以量自然尺寸要写 `gtx.Constraints = gio.Constraints{Max: image.Pt(2000, 200)}`；顺带一条 Gio 行为：**`components.Chip` 把内容画满传入的约束宽度（实测圆点落在 x∈[625,628]）却只回报自然宽度** ⇒ 跨行像素断言只能按"这一行上有几个品牌色像素"来写，按固定坐标点采样会假红。**§8.3 全量实跑**：gofmt 干净、`go test ./internal/... ./cmd/studio -count=1` **15 个包全绿、0 失败**（`sql_query` 41.1s、`ssh_terminal` 59.1s）、vet amd64 与 386 零告警、`themecheck` 116/0/22。**版本号未动**（仍 `1.16.0+ui`）：按 §6.20.2 ⑤ 这一档是 `1.17.0+ui`，但改号与交付构建是同一笔（改号 → §8.3 → 构建 → 回填第九节，且 `version.go` 与第九节同笔）。**实机五项未验**（真库慢查询点「停止」多久结束、UI 停了库里的会话是否真中止、两页真并行、忙点在 150/175/200% 下读不读得出来、连点「+」还撞不撞身份）见 §10.3 同日那条——**这批一次真库都没连过**。**基线同源**：`db_ops_studio/internal/modules/sql_query/view.go:570-573` 仍是 `if v.queryRunning { return }` 的静默丢弃、`:1709` 仍是 UnixNano 单件 ID，两个缺陷在基线上都还在，**回补需另行授权** |
+| 09-26 | **【副本】** 按 §6.20.1 第一批③ 落地**补全／格式化的方言轴**（落地记录见 **§6.20.4**，`1.16.0+ui` 之后未发版）。取证把这一项从简报里的"方言感知"三大件收窄成**两条真缺**：补全吃的是两份无条件共享的全局数组、`FormatSQL` 没有方言入参（格式化器／高亮器／四套引号 helper 早就在了）。**改法**：`textformat` 新增 `SQLDialect` 五档与 `sqlWords{clause,join,keyword}` 三份集合，**分三份是因为换行与只是大写是两件事**——`clause` 会断行、`keyword` 只改大小写；具名档 = base ∪ 本家 extra，generic 档 = base ∪ **全部** extra（并集不是交集：这条档服务"格式化工具"页与未选资产的页签，收窄的症状是"今天大写明天不写"，那是回归不是方言感知）。补全侧同形（`dialect_terms.go`），**方言挂在 `completionCatalog` 而不是 `completionState`**：目录的键里本来就含引擎，且不留"必须先设字段再调用"的隐式顺序依赖。**四条与加轴前的差异逐字钉死**（旧表原样抄进测试当锚点）：格式化 keyword 档一字不差（58 词）、clause 档唯一加了 `MINUS`、补全关键字是超集（另加 7 条）、补全函数 −`CASE` ＋四条。**闸门净增 14 条**（textformat 6 ＋ sql_query 8，含 3 个 `t.Run`），负对照 **9 条 N1–N9 逐条真跑红再改回绿**（每次 sed/perl 改一个点位、跑完 `diff -q` 核对还原），其中 **N6 是唯一能证到调用点的**：把 `view.go:1190` 改回硬传 generic，纯函数用例全都还绿、只有走真「格式化」动作那条红。**三条顺带查实**：① `CASE` 原本在两份数组里各一次，弹层连着两行一模一样的候选（现只在关键字档）；② **本批闸门第一次跑就红在我自己新写的代码里**——`unionBuiltin` 按家拼接不去重，`LIMIT` 两次、`SUBSTRING()` 三次、`LENGTH()` 两次、`NOW()` 两次，等于把本批要修的症状在并集档复刻一遍（改成"重复只留首次出现的位置"）；③ 初版把 `FETCH/NEXT/ONLY` 只给 Oracle 与 PG，而 `OFFSET … FETCH NEXT … ONLY` 正是 SQL Server 2012+ 的官方分页写法，四家里只有 MySQL 没有这一族（判据是同一词在两家的正反一对）。**明确没做的一条**：`sql_highlight.go:70 hlKeywords` 仍是全局并集，`top`/`limit`/`returning` 在任何页签里都着色——代价不在词表而在 per-View 的 token 缓存键（`highlightTokens(text)` 无方言参数、结果按 `v.hlText` 逐字复用），且牵动编辑器像素面，按 §6.20.1 留给下一批，**不写成本批已完成**（`oracle_profiler/tnsproxy.go:403` 那份同名 `sqlKeywords` 是跟踪面板抽 SQL 用的，与补全无关，未动）。**附带修的一处文档缺陷**：第十一节表格里夹着 **8 个空行**（HEAD 就带 7 个，本批此前那笔又添 1 个），GFM 在空行处把表截断，后半段几十行以纯文本渲染 ⇒ 八处一并删掉（`CR` 计数 0、只少 8 字节 8 行，逐行内容一字未动）。§8.3 全量：gofmt 干净、`go test ./internal/... ./cmd/studio -count=1` **15 个包全绿**、vet amd64/386 各零告警、`themecheck` **116 项 PASS / 0 FAIL / 22 图**——与上一批持平，**本批没有新增像素面**（只改字符串内容不改几何）。**实机侧有一条只有用户能验**（已记进 §10.3，是「实机未验六组」的第 ⑥ 组，**不需要凭据**），请眼验的是一条口径而不是一个功能：Oracle／PG 页签里 `top`、`limit` 这类别家关键字不再被大写、也不再作为候选出现，那正是本批要的变化。**基线 `db_ops_studio` 同源存在这两处**（两份全局候选数组、`FormatSQL` 无方言入参），**回补需另行授权** |
+| 09-27 | **【副本】** 按 §6.20.1 第一批② 落地**多结果集导航补齐**（落地记录见 **§6.20.5**，`1.16.0+ui` 之后未发版）。§6.20 表里第 13 行钉的「缺：下拉列表、**"上一个"**、快捷键、每格的来源语句名、逐格导出」四条界面缺口一次接上，**仍然不做翻页**（口径没变：行数只由设置里的上限决定，这一批加的是"在已有 N 格之间移动"）。**改法六处**：① 纯函数层新建 `result_nav.go`（`statementPreview`/`attachStatementOrigin`/`shiftResultSet`/`resultSetOption`/`resultSetOptions`/`resultSetSwitchText`/`exportSetSuffix`/`exportSetLabel`/`exportDoneText`），把"来源语句名怎么折""换到哪一格怎么算""候选文案长什么样""导出文件怎么叫"四件事全部挪到可以被单测直接调的地方；② `showResultSet`/`stepResultSet`（`view.go:1137-1160`）是唯一改活动格的出口，页签按钮、下拉、两颗箭头、Alt 组合键四条路径都走它，所以「已显示结果集 N/M（第 K 条语句：…）」这种反馈只有一份写法；③ 下拉的候选带**来源语句**（`attachStatementOrigin` 按语句序号编号、空白折成一行，多语句跑出来的第二格能认出是 `INSERT` 还是 `SELECT`）；④ `Alt+←`/`Alt+→` 环绕，**为什么不挂 Ctrl** 是量出来的而不是挑的：gvcode 用 `Optional: ModShortcutAlt\|ModShift` 认领了左右键，而 Windows 上 `ModShortcut == ModShortcutAlt == ModCtrl` ⇒ `Ctrl+←`/`Ctrl+Shift+←` 已被按词移动／选择吃掉，按键匹配又是"先取走者赢"（`io/input/router.go:285` 会把命中事件从队列删掉），在这儿改挂 Ctrl 等于悄悄废掉编辑器的按词导航；`Ctrl+Alt+←` 是显卡驱动旋转屏幕热键，也不用；⑤ 只有一份结果时下拉**不画**（`showSetSel := len(page.ResultSets) >= 2`），两颗箭头改成 `Disabled`——**这里埋着本批最贵的一课**：`IconButton` 禁用时**照样登记命中区**（`icon_button.go:41-52` 仍跑 `b.click.Layout`，只是不吃 `Clicked()`、不给手型、换灰墨），所以"点了没反应"证明不了旗标，那条闸门最初是恒绿的，补上 `Disabled` 直读断言 + setup 兜底之后同一次变异才翻红；⑥ 导出跟着活动格走（文件名 `_setN`、状态文案「已导出（结果集 2/2）」），**待拍 ③「导出＝屏幕内容」的口径一字未改**，加号只加在命名上（刻意选成与防覆盖的 `_1` 不同形，避免两种后缀混读）。**顺带修掉一个不在路线里的真缺陷**：点已展开的下拉主框**关不掉**。三种收起机制叠在这一页上，本批用变异而不是推理分清了谁在承重——组件自带的整窗透传收起区是**唯一承重的那一个**；`View.Layout` 开头那块页级 `dismissTag` 是**冗余且有害**（它没有 `processDismiss` 里"按下落在主框内不算点外面"那道豁免，于是按下那一帧先把弹层关掉、抬起那一帧主框又判成"未开→开"把它弹回来），已连同字段一起删除；四格 `OnOpen` 互斥钩子同样**不承重**（同一次变异里全删，整套闸门仍绿），但**留着**并且改了注释说明理由：`Instance`/`Schema` 两格的候选由 `syncProfiles()` 每帧重写，空 APPDATA 的夹具里它们零候选 ⇒ `len(s.Options) > 0` 那道闸门使主框永远打不开、组件路径给它们证不了岗，所以留给它们的兜底不是"靠它才互斥"。**要把这道兜底拆掉，得先有种子 profile 的夹具**（已记进 #137 review bank）。**闸门净增 14 条**（`result_nav_test.go` 新文件，6 条纯函数 + 8 条交互；夹具 `navHarness` 必须写 `page.Status`——结果框整条带子的可见性由 `resultActivated()`（`view.go:140-142`，就是 `Status != ""`）决定，第一版八条交互全扫不到东西就是这个原因），**负对照五条真跑**（含上面 `Disabled` 那条：先红在"证不出"、加固后红在"改坏了"）。§8.3 全量：gofmt 干净、`go test ./internal/... ./cmd/studio -count=1` **15 个包全绿**、vet amd64/386 零告警、`themecheck` **116 项 PASS / 0 FAIL / 22 图**——**本批没有新增像素面**，116/22 是**重跑实测**得到的而不是沿用（`cmd/themecheck` 里查询模块只有一处 `panel-act` 像素检查，且它走的是离屏无结果态，够不着这条带子）。**实机三项**（多条语句的来源编号要真库、200dp 候选文字在 150/175/200% 下被 `MaxLines=1` 硬裁不加省略号、活 IME 下 Alt 组合键）见 §10.3，**都不需要凭据**。**版本号未动**（仍 `1.16.0+ui`）。**基线同源**：`db_ops_studio/internal/modules/sql_query/view.go:229`（`dismissTag` 字段）、`:2238-2241`（页级收起区）与本批删掉的那块同形，**且基线的 `select_box.go` 也没有 #141 那次补的「按在主框内不算点外面」豁免**（`layoutDropdown` 一带根本没有 `processDismiss`）⇒ 同一条"点已展开的下拉关不掉"在基线上有**两个成因**，回补要两处一起看，**回补需另行授权** |
+| 09-27 | **【副本】** 按 §6.20.1 第一批④ 落地**执行计划一键入口**（落地记录见 **§6.20.6**，`1.16.0+ui` 之后未发版；**第一批四条到此全部完成**）。§6.20 表第 5 行取证那句「比路线说的便宜一半」在这里兑现：`EXPLAIN` 早就在白名单里（`script_exec.go:627`）、Oracle 跟踪页早就在跑 `DBMS_XPLAN`，真缺的只有 MSSQL 的 `SET SHOWPLAN_TEXT` 与「一键」入口本身 ⇒ 本批**没有新造第三条执行路径**，新文件 `exec_plan.go`（310 行）只把现成的 SQL 接上，计划结果照样进 `applyResults`，于是 §6.20.5 那套导航（下拉／上一个下一个／`Alt+←→`／来源语句／逐格导出）对计划窗口**免费成立**。**三条口径**：① 只出估算、绝不执行（MySQL/PG 用**不带 `ANALYZE`** 的 `EXPLAIN`，MSSQL 用会话级 `SET SHOWPLAN_TEXT ON`；不加 `ANALYZE` 是因为它会真跑语句，一条 `UPDATE` 就是真更新，现场不能靠"用户记得没勾"）；② **Oracle 明确没有这一键**（`EXPLAIN PLAN FOR` 往 `plan_table` 写行、读完得 `DELETE` 才不积垃圾，与待拍 ⑥ 撞；`DISPLAY_CURSOR` 要 SQL_ID，不是"选中文本就拿得到"），拒绝文案把这两句理由说清；③ **整段拒绝、不做部分成功**（脚本里一条 `USE`/`SET`/DDL 就整段报错——被跳过的那一条会**改变后面那条的计划**，半个计划比没有计划更容易读错）。**结构上最关键的一步**：`planRequest{Mode,Setup,Teardown,Run,Origins}` 把"在这条连接上按顺序发哪几句话"摊成数据，因为这一族的缺陷形状（少发一条收尾、前缀加两遍）**只在发出的序列上看得见**；`runPlan` 与 `runQuery` **同构**（同一条 `runningTabGuardText` 常量守卫、同一份 `resolveExecTarget` 作用域、同一套 `page.Running/Cancel/Epoch` 与代际回投），差别只有两处——先算语句序列、**算不出来就不拨号**，以及回投写的是计划文案。**两处提前打的桩**：收尾排 `defer` 而不是写在成功分支（今天这条连接出函数就丢，`OFF` 看着多余；但待拍 ② 已定"每页签独占一条物理连接"，那一天漏收尾会让**之后每一次执行都只返回计划**）；收尾用 `context.Background()` 而不是那个被掐断的 ctx（实测 `database/sql` 会把已取消的 ctx **原样透传**给 `driver.ExecerContext`，"序列里有 OFF"对那种写法**照样绿**，只有假驱动记的 `canceled` 快照抓得到）。**闸门净增 9 条**（新文件 `exec_plan_test.go`，655 行；本包 top-level 202→**211**、全仓 745→**754**）：纯函数 2 条（`TestPlanRequestForDialects` 带 11 个 `t.Run`，报错用例还断 `Run`/`Origins` 必空、成功用例还断没有 `ANALYZE` 且前缀没加两遍）、发出序列 3 条（记录型假驱动实现 `driver.ExecerContext`＋`QueryerContext`，`Prepare` 故意报错以逼迫只走带 ctx 的那两条路）、点击链路 4 条（黑洞端口跑完"进执行中→停止→失败"整条生命周期，含 `page.Cancel != nil` 那条不写就没人证的断言）。**负对照七条本轮逐条重跑**（红字原样见 §6.20.6 那张表），最值的是两条：**N4 分两半跑结果不同**——只把 `planModeOf` 给 Oracle 返回 `Explain` 时 `Running`/`Epoch` 两条**照旧绿**（`planVerbAllowed` 没有 Oracle 分支、仍然同步拒绝），只有文案那两条红；再把 `SELECT` 加进 Oracle 的动词档才红在「Oracle 的取计划被拒绝了，这一页却进入了执行中」⇒ **「拒得早」与「拒得明白」是两条独立判据**；**N2 第一次跑毫无反应**，因为那条链路闸门**手搭**了 `planRequest`、把上游（`planRequestFor` 忘了填 Setup）整段从覆盖面里摘掉，改成 `req` 由 `planRequestFor` 现算才让整条链子一起红。**还换掉了一种证据**（本批最贵的取证教训）：初版三条「拒绝不拨号」的闸门数的是 TCP 握手，实测红在一次假阳性（`Oracle 那一档拨了 1 次号才拒绝`），三路排查（放宽时序／资产名改成唯一／打全量 `runtime.Stack`）查清是 `revealIn` 找命中点时把工具栏那一排逐个悬停扫过去、扫到「美化」那颗触发 `scheduleCompletionWarm` 自己去拨号（`view.go:143-150` → `runCompletionWarm → buildCompletionSchemaFromProfile → schemaSnapshot → mysql.NewConnector`），再叠上前一条闸门泄漏的 goroutine 与 `config.SetProfiles` 是**进程级全局** ⇒ **端口计数在这个模块里不可归因**，于是换判据而不是换夹具（改断 `Running`/`Epoch`/状态栏原话这三样能归因的，端口选"没人监听"，好让万一晚到的 `dial …` 文案自报）。另记一条：**N7 那条变异第一次打上去编译不过**（`exec_plan.go:122:6: i declared and not used`——`for i, stmt := range` 的 `i` 只被那句 `return planStatementRefusal(i+1, …)` 用着），**变异不编译不算证伪**。**§8.3 全量实跑**：gofmt 干净、`go test ./internal/... ./cmd/studio -count=1` **15 个包全绿**（`sql_query` 60.1s）、vet windows/amd64 与 386 各**实测 exit=0、输出 0 字节**、`themecheck` **116 项 PASS / 0 FAIL / 22 图**——**本批净增 0 项像素断言**，而且"为什么计数不动"是查出来的：新那颗按钮长在 `layoutSQLToolbar`，而整条工具栏在 `len(v.pages)==0` 时**根本不排版**（`view.go:3500-3503`），themecheck 的离屏渲染恰好停在空态；图张数按"本次运行新写入 temp 的 png 数"实数得到 22，不是照抄。工具栏这排从三颗变四颗（`执行 · 执行计划 · 停止 · 格式化`），那颗**执行中不置灰**——置灰是"静默拒绝"的另一种写法，而这一族的口径是点了要说出为什么没动。**实机四项未验、都不需要凭据**（MSSQL `SET SHOWPLAN_TEXT` 的低权限报错与真实计划的列形状、MySQL/PG `EXPLAIN` 读回来的列形状、四颗按钮在 150%/175%/200% 与窄窗下的排布、计划被行数上限掐断时那句提示与多份计划翻不翻得动），见 §10.3 同日那条；**本批一次真库都没连过**。**版本号未动**（仍 `1.16.0+ui`；按待拍 ⑤，第一批四笔合并那次交付才是 `1.17.0+ui`，改号与构建同一笔）。**基线同源但不等价**：`db_ops_studio/internal/modules/sql_query` 里 `SHOWPLAN`／`runPlan`／「执行计划」三个词**零命中**（只有 `script_exec.go:156` 那行白名单认 `EXPLAIN`），也就是"一键取计划"这个入口在基线上**根本不存在**、不是实现得不好，回补要整颗按钮＋整个 `exec_plan.go` 一起搬，**回补需另行授权** |
+| 09-27 | **【副本】** 按 §6.18 落地**结果网格表头右键「复制列名」**（落地记录见 **§6.18.7**，`1.16.0+ui` 之后未发版）。用户 09-25 那句「sql 查询结果，增加右键复制列名功能」，按 09-26 拍定的 A1 档落地：**右键表头不再一步到筛选面板，而是先弹两行菜单（复制列名／筛选本列）**，筛选因此从 0 击变 1 击——这是这一条唯一真正的代价，也是当时唯一真正的取舍。**改法五处**：① 共享 `components.ActionMenu` 加一条**非导出**的 `layoutAt(gtx, th, anchor)`（`action_menu.go:82`），`anchor==nil` 就是今天"右端对齐、往下 34dp"，两位跟踪页宿主**一行未改**，`Layout:71-73` 退化成一行包装；新增非导出的 `show:60` 而不是复用 `Toggle`，因为右键是"指哪一列"的手势，已开着时再右键另一列该**换列**而不是收起；② 新建 `datagrid_header_menu.go`（`headerMenuItems`／`openHeaderMenu`／`processHeaderMenuDismiss`／`layoutHeaderMenuOverlay`／`onHeaderMenuSelect`），菜单左沿取该列左沿（`columnLeftPx` 已扣横滚）、右端夹进 `g.viewportW`、顶边贴表头下沿，**每帧重算不缓存**；③ 剪贴板写在**组件里**而不是交给宿主（`datagrid_header_menu.go:127-130` 就地 `clipboard.WriteCmd` 再回调新接口 `OnColumnCopy`），因为这条右键要给五张表，宿主侧只该差一句状态栏文案；④ 与筛选面板**互斥**且沿用"先收后开"：`Layout` 开头两道 dismiss（`datagrid.go:239` 面板、`:243` 菜单）都排在表头判定之前，浮层两块排在末尾（`:363`／`:366`），`ClearFilters:132` 两块一起收；⑤ 宿主只在 SQL 结果那一处接 `OnColumnCopy` → `setStatus("已复制列名 " + name)`（`view.go:1106`；建格点只有 `:1101` 一处且 `page.Grid = view.Grid`，一份接线覆盖全部页签），另外四张表按待拍 ⑤ 故意不接，功能照给。**本批最值的一笔是证伪了自己写的口径**：6.18.3 原文写「菜单行是 `widget.Clickable`，不领键盘焦点」，落地取证发现 vendored `widget/button.go:157-160` 让每一颗 `Clickable` 在鼠标**按下**那一步就发 `key.FocusCmd` 抢焦（与 #29 同源），于是「点复制列名」把焦点从网格挪走、`clearSelectionIfUnfocused` 下一帧抹掉格级选中——那条闸门**先红后修**（`TestHeaderMenuKeepsSelectedCell:299`）。修法是 `openHeaderMenu` latch 开菜单前网格是否持焦（`:54`），菜单存续期间**每帧**把焦点按回去（`:105-107`）；承重的是这道每帧命令而**不是**消费回调里那次归位（同一帧后发者赢，对照 C2 撤掉整块仍全绿），口径已就地订正。**闸门净增 10 条**（新文件 `datagrid_header_menu_test.go`，本包 112→**122**、全仓 754→**764**），另有三条既有断言按 6.18.5 第 3 条**改名并加一跳而不是放宽**。**负对照五处逐条真跑，两条红、三条绿**：A 撤 `DismissArea` 登记⇒红；C1 撤每帧 `FocusCmd`⇒红；B1/B2/C2 三处**今天不承重**（B1 被面板自己的整窗收起区覆盖、B2 被 `ActionMenu`"回调时已收起"的契约覆盖、C2 被同帧的 C1 覆盖），三行都**保留**并把"不承重"写进注释（照 `action_menu.go:87-91` 那条既有先例的口径），代价说清：**互斥那两条闸门是"结果"断言，归因不到具体某一行**，不能再对外说成"负对照已证明其必要"。**像素那一环是改出来的不是沿用的**：`cmd/themecheck` 的筛选夹具原本右键一步到面板，改完必须多一跳（移到 `filterMenuX/filterMenuRowY` 点菜单第二行），**补之前 `filter-band`／`filter-w`／`filter-panel`／`filter-row1-gone` 四条立刻红**（红过才证明这四条真在驱动交互链路，不是读了测试后门），补完后 **116 项 PASS / 0 FAIL / 22 图**、净增 0 项 0 图（菜单全是 `ActionMenu` 既有 token；图张数是本次运行新写入 temp 的 png 实数）。**§8.3 全量实跑**：gofmt 干净、`go test ./internal/... ./cmd/studio -count=1` **15 个包全绿**、vet windows/amd64 与 windows/386 各 exit=0 且输出 0 字节。**实机六项未验、都不需要凭据**（粘出来确实是列名、只有 SQL 那张报状态栏、横滚到最右菜单不垂出视口、明暗两板加三档缩放的菜单尺寸、选中格右键再点菜单后 Ctrl+C 仍复制那一格、IME 组合期开菜单不留残字），见 §10.3 同日那条；剪贴板在 headless 下不落系统剪贴板，**"已验证"只到"交给它的那串字是列名"为止**。**顺带发现、本批没动**：两位跟踪页宿主走同一份 `ActionMenu`，行同样抢键盘焦点，与 #29 同形但没有"抹掉选中格"这条具体后果；修要往 `layoutAt` 里加 `releaseClickFocus`，会改动那两位的焦点行为，而本批只点名 SQL 结果 ⇒ 记进 #137 review 台账不动。**版本号未动**（仍 `1.16.0+ui`）。**基线同源**：`db_ops_studio` 的 `datagrid*`／`action_menu` 与本批改的是同一族代码，回补要连 `layoutAt` 锚点、`OnColumnCopy` 与焦点那三处一起搬，**回补需另行授权** |
+| 09-27 | **【副本】** 按 §6.19 落地 **SQL 查询「快捷输入」模板与缩写展开**（落地记录见 **§6.19.7**，`1.16.0+ui` 之后未发版）。用户 09-25 那句「美化 sql 按钮旁边，增加快捷输入配置的按钮，可以配置常用的查询语句，可以通过输入指定文本，然后加上快捷键生成语句」，按 09-26 拍定的七条建议档落地。**这一条真正新造的只有一半**：展开那半不新增任何机制——编辑器补全早就把 Tab/Enter 当作「接受高亮候选」、接受动作就是「把光标前那个词整段替换」，模板只作为补全的一个**新来源**排在最前（`autocomplete.go:475-481`），所以「打缩写 + 按快捷键生成语句」是复用已验过的链路，而不是新造一套热键状态机（独立热键要抢在 `widget.Editor` 之前消费按键，与自动缩进、候选接受三方争键，待拍 ② 已否）。**改法五处**：① 新建 `snippets.go`（321 行）——`SQLSnippet{Key,Title,Body,Dialect}`、方言键存**字符串而不是下拉序号**（序号插队会让旧密文里每一条悄悄换引擎）、`matchSnippets:125` 纯函数（精确优先两趟扫、空前缀直接不投、名额 4）、校验与增删、密文读写走 `config.LoadEncryptedJSON/SaveEncryptedJSON`；② 新建 `snippet_dialog.go`（458 行）——`components.ModalDialog` 里「左列表 + 右编辑区」，弹窗开着时整页 `gtx.Disabled()`（`view.go:3099-3105`），按钮按既有配对（取消 `IconX`、确认 `IconCheck`）；③ `autocomplete.go` 新档 `completionSnippet` 与 `addSnippets:732`，注入点带限定符时**不投**（`completionContextAt` 把 `StartRune` 定在点号之后，接受会把正文插成一条能敲进文档的垃圾语句）；④ `view.go` 接线——候选的 `Text` 保持缩写、正文另存 `Insert` 字段由 `insertText()` 读出（高亮、去重、替换区间三项都按 `Text` 算），`refreshCompletion:5376-5377` 每帧从**用户级**副本抄切片头、方言按**本页签**连接算；⑤ `sql_toolbar.go:52` 那颗 `IconZap` Ghost 按钮。**两条真实数据丢失路径就地堵掉**：`removeSQLSnippet` 返回**复制一份**的切片而不是原地前移（内存副本同时被每页的 `completionState.snippets` 引用，原地搬元素会让另一页在帧中读到错位的一行），以及 `persistSQLSnippets:302-305` 那道「读失败就不写」——写盘这一头必须自己认得「我读到的东西是坏的」，因为漏掉任何一层守卫的结果都是**用空列表覆盖掉用户的全部模板**。**三条口径订正**（都是落地时发现的文档与代码不符，见 §6.19.7）：上限 100 满了从「淘汰最旧」改成**拒绝新增**（模板是用户手写的资产，静默吃掉一条比拒了重；收藏那条能淘汰是因为它本来就是自动记录的历史）；§6.19.5 点名的 `insertSnippetAt` **不存在**，按待拍 ② 复用 `acceptCompletion`；§6.19.5 第 6 条量的是**第 5** 颗而不是第 4 颗，且「加按钮前后位置不许动」是一次历史 diff、树里没有可比对象，改成可执行的等价形状——五颗在 1180 与 960 两档下**都有命中点、横向严格递增、纵差小于 2px、坐标逐点相同**（窄档取 `app.MinSize` 的 960dp；720 那档实测整条工具栏下移 4px 但低于程序允许的最小窗宽，只把数字留在注释里不当闸门，也不对外说"窄到 720 也没事"）。**闸门净增 16 条**（新文件 `snippets_test.go` 738 行；本包 PASS 205→221、全仓 top-level（PASS+SKIP）764→780；7 条 SKIP 一字未动）。**负对照三条逐条改源真跑红再还原**：① 撤方言过滤⇒表驱动四支加端到端那条一起红；② 撤写盘守卫⇒先红在「读失败期间居然写盘成功」，把那条 `t.Fatal` 临时降成 `t.Log` 让执行走到文件比对，第二红是「文件被写成 `"\x1cX\xf9Z…"`，用户原有的模板没了」——**这才是这条闸门存在的全部理由**；③ 撤名额⇒红在「模板占了 16 个名额」（16 就是 `completionLimit`，表名候选被整批挤光）。**两条"红过才算取证完"的修正改的是测试写法不是实现**：第一版在从未布局过的 `Editor` 上 `SetText`+`SetCaret`，展开成 `...ordersf;`、弹层也不开，根因在 vendored gvcode——`textView.Replace`（`third_party/gvcode/editor/text.go:349`）两端都经 `closestToRune` 解算、没有 layouter 时把 `(0, 2)` 的选区解成 1 个 rune，而首次布局会把 `SetCaret` 存的原值按**行尾**解算掉（探针 `sf;` 到 3），修法是把夹具改成逐帧驱动 + 布局后用 `appendThenStepBack` 接文本再退回插入点，**不是**把断言改成"当前这个值"；另一条红在「状态栏没报『快捷输入不可用』」，查下来是 `snippetItems()` 根本不写状态栏、报的人是 `openSnippetDialog()`，于是改断言顺序而不是给 getter 加副作用。**如实记下没做的一项**：密文文件 0600 权限位**没有闸门**——Windows 上 `os.Stat` 拿不回 POSIX 模式位，写了必红在环境而不是红在实现（全仓也没有任何一条测试断言过它），这一档改由「密文里读不出明文」+「读坏了不写」两条守，与 §6.19.2 建议照抄的 `favorites.go` 同处境。**§6.19.3 那句"给右侧方言标签留先省略的余地"本批没需要**：五颗按钮的坐标在两档窗宽下逐点相同，那段标签一位未动。**§8.3 全量实跑**：`gofmt -l` 干净、`go build ./...` 通过、`go test ./internal/... ./cmd/studio -count=1` **15 个包全绿 / 0 FAIL**、vet windows/amd64 与 windows/386 各零告警、`themecheck` **116 项 PASS / 0 FAIL / 22 图**、净增 0 项 0 图（弹窗、卡片、下拉、表格行、按钮全是既有 token；那颗入口按钮与 §6.20.6 那颗同生死——`len(v.pages)` 为 0 时整条工具栏不排版，themecheck 恰好停在空态）。**实机六项未验**（真按 Tab 展开、模板跨重启还在、密钥不在位时不崩且报「快捷输入不可用：…」且密文文件一个字节都不许多、IME 组合期打缩写不留残字、方言绑定在真连接上那一刀、工具条与弹窗在真 DPI 下的形状），前三项不需要凭据，见 §10.3 同日条。**版本号未动**（仍 `1.16.0+ui`，下一个 MINOR 取 `1.17.0+ui`）。**基线同源**：`db_ops_studio` 没有 §6.18/§6.19 这两批，回补要连 `Insert`/`insertText()` 那道分叉与每帧抄切片头的写法一起搬，**回补需另行授权** |
+| 09-27 | **【副本】** 按 §6.20 表第 2 行的**后半**落地**查询超时档**（第二批①，落地记录见 **§6.20.7**，`1.16.0+ui` 之后未发版）。起点不是"想要一个超时"，是 §6.20.3 那张驱动表量出来的**可达缺陷**：MSSQL（go-mssqldb 1.7.2）与 PG（lib/pq 1.10.9）在预登录拨号阶段不认 ctx、黑洞端口上 5 秒都不回，于是"页签永远停在执行中、界面上没有任何一条路自己走得出来"在真库上会发生，而本工具此前**整条查询路径一个 deadline 都没有**。**四条口径**：① **超时落在自己的等待上**——不是"给 ctx 加个 deadline 就完事"，deadline 只约束驱动肯认账的那一段，到点由本工具自己把这一页放回可用、**不等那条协程结束**，它之后真回来那份结果由执行代际丢掉；② **超时与「停止」共用同一条取消通路**（看门狗调的就是 `page.Cancel` 那个闭包本身，不另建第二套取消真值，§6.20.1 第 2 条的硬约束）；③ **一次点击＝一个 deadline**（多语句脚本也算一次，"在转圈"的是这一页；拆成逐条反而让"总共等了多久"没有答案），且「执行计划」那颗按钮共用同一份簿记——只挂一边就是"点了计划、页签永远转圈"的老路；④ **档位是启动那一刻的快照**，六档 `不超时／30 秒／60 秒／2 分钟／5 分钟／15 分钟`、默认 60 秒，0＝恢复本批之前"一直等"的行为，所以改档位只影响下一次点击。**生产代码六处**：`config/appsettings.go` 的 `QueryTimeoutSec *int`（**指针**：显式 0 与没设置过是两回事）＋`EffectiveQueryTimeoutSec()`（nil 与**负数**一起回落默认档——这是唯一那条不让页签永远转圈的保险，而"手改成 -1 就没了这条保险"恰好是本项要修的症状态）＋`WithDefaults` 补 nil＋两个常量、新文件 `sql_query/query_timeout.go`（97 行：`tabRun` 一份簿记、执行协程与看门狗都只读它，**只有 `sec > 0` 才挂 `time.AfterFunc`**）、`view.go:818` 与 `exec_plan.go:235` 两条路径改成同一个 `beginTabRun`（簿记只有一份）、`view.go:405-407` 启动读一次偏好（用户可能从没打开过设置中心）＋`view.go:606-609` 只写内存字段（口径 4 的落点就在这两行之间）、设置侧九处挂点（树节点枚举／归组／标题／面包屑／档位表／从偏好回灌／下发／树里那一行／详情页那一行）、`ui/layout/shell.go:149-152` 一行接线。**闸门净增 18 条**：本包 221→**232**、settings 60→**66**、config 45→**46**、全仓 top-level（PASS+SKIP）780→**798**；三层为纯函数 2／白盒 3／跨帧点击链路 13，**方言是按每条要的形状挑的**——证"放人不等驱动"必须用 MSSQL（驱动不认账），证"迟到的回投被丢掉"必须用 MySQL（黑洞上约 10ms 真会回来），用反了就是把空断言当证据。**本轮最值钱的一条取证**：挡"超时给已结束的页签补刀"的是**两条各自独立的防御**（协程收尾 `run.finish()` 里那句 `Stop()`、`releaseTimedOutRun` 开头按 `Running` 与代际让路），**单摘任何一道端到端那两条都还绿**——于是把"两条一起摘"写成两条闸门的正证、把"每一道单独承重"交给两条白盒（这也是 `TestReleaseSkipsTabThatAlreadyFinished` 与 `TestReleaseSkipsTabOfSupersededRun` 存在的全部理由），而不是假装一条端到端闸门钉得住两道防御；`Stop()` 单摘全绿的因果也写清了：它守的是资源与噪声（一条到点就往没人再消费的队列里塞回调的计时器），行为后果被代际判据**完全**掩盖。**负对照十九处逐条真跑**（每次只改一个点位，跑完 `cp` 还原并 `cmp` 核对字节，十九句红字原样入表）：**另有三条变异实测全绿并如实记下、不补假证据**——把表里那一档默认值写成 `config.DefaultQueryTimeoutSec`（常量改成多少表里就是多少⇒"默认档必须在表里"沦为恒绿废话，所以那一档必须是**字面量**，这条实证进了 `global_settings.go:407-409` 的注释）、只删 `WithDefaults` 补 nil 那一行（`EffectiveQueryTimeoutSec` 自己还兜着，两道兜底各摘一道行为不变）、删掉设置树里那一行（**既有 5 条全绿**⇒当场补 `TestDatabaseGroupLeavesAllHaveTreeRows`，而这处覆盖面空洞**不属于本批**：详情页的分组标题／节点标题／面包屑全来自三个 switch，删掉树里那一行一个字都不会变，熔断行数 §6.10 与监控采集间隔 §6.16 的既有闸门同形）。**两处写法值得单独钉**：`releaseTimedOutRun` **不写** `page.Duration`（屏幕上留着的是上一次的结果，写进去就读成"这条查询 60 秒出结果"这种假话，而那个数字正是会让人决定要不要加超时的依据）；**不新增锁**（到点先 `cancel()`、再把"放回来"经 `enqueueLoadResult` 排进**既有那条 FIFO UI 队列**，两条回调排同一个队列先后唯一，互斥只靠已有的 `Running`／`Epoch` 一对判据——§6.20.3 留下的那两把锁语义在这里第二次承重）。**撞过的一条夹具坑**：`newPage` 把新页签插到 `v.pages` 的**队首**并激活下标 0（`view.go:2522`），所以"另一页上的正对照"若按下标取末位，拿回来的正是刚被超时放回的那一页——两条闸门读写同一个结构体，红一句"页 0 被迟到的回投改写"而生产代码一个字没错；修法是取新页一律经 `v.currentPage()`，并加一条 `second == first` 的前置守卫把它钉住。**shell 那一行接线为什么不补闸门**：`monitor_interval_test.go` 的先例是"NewShell 里注册时立即下发一次"必须验，因为那两个监控页当时**不自己**读偏好；本项不同——`View` 起手就读偏好（N13 会红），所以在 shell 层再断"NewShell 之后读数正确"是**恒绿**的（回调丢了也有那条读数顶着），钉不到接线；链路改成两条各自可归因的闸门（设置侧"改了会下发"＋执行侧"起手读数"与"快照只影响下一次"），为此一度加过一个导出的 `QueryTimeoutSec()` 读数器，**已撤**——没有可归因的消费者就留死代码。**§8.3 本轮重测**：`gofmt -l internal cmd` 无输出，`go test ./internal/... ./cmd/studio -count=1` **15 个包全绿、0 失败**（`sql_query` 64.9s／`ssh_terminal` 52.0s／`settings` 19.0s），`go vet` windows/amd64 与 windows/386 各**实测 exit=0、输出 0 字节**，`go run ./cmd/themecheck` **116 PASS／0 FAIL**、图张数按"temp 目录里本次新写入的 png 实数"数得 **22**；**本批净增 0 项像素断言／0 张图**，因果与 §6.20.6 同一句：这一族没有新控件，屏幕上多出来的只有状态栏那句话，而它在 `len(v.pages)==0` 的空态里不排版。**版本号仍未动**（`internal/version/version.go` 停在 `1.16.0+ui`；按待拍 ⑤，第二批合并的那一次交付才是 `1.17.0+ui`，改号与构建同一笔）。**本批一次真库都没连过**：黑洞 TCP 端口（只 `Listen` 不 `Accept`）＋真驱动造"真的还在跑"，不猜凭据、不碰任何真实库；实机四条（真实慢查询到点后服务端会话是否还在、要不要跟着 KILL 撞待拍 ⑥、`不超时`档在真库执行段上是否还挂死、改档位是否只影响下一次点击，加一句超时文案被 `MaxLines=1` 掐断后读不读得懂）见 §10.3 同日那条，**都不需要凭据**。**基线侧同源、本批未动**：`db_ops_studio` 仍是全局 `if v.queryRunning`（该仓 `view.go:572`）且整仓 `beginTabRun`／`QueryTimeout` 零命中、回补需另行授权 |
+| 09-27 | **【副本】** 按 §6.20 表第 1 行的**前半**落地**页签保持连接**（第二批②，落地记录见 **§6.20.8**，`1.16.0+ui` 之后未发版）。起点是取证那一条形状：`executeQuery` 每次点「执行」都 `sql.Open` → `Conn` → 出函数 `Close()`，于是 **`#temp` 表／会话级 `SET` 跨点击留不住**（第二下点执行就已经换了一条连接）、每次都重新登录一次、想按服务端会话去查自己那条连接**没有稳定身份可读**。**四条口径**：① **一个页签一条物理连接**，与执行状态一样按页签存（§6.20.3 那次「状态搬家」正是它的前置），切页签／改 SQL／反复执行都不重拨，**换资产、换连接类型、改连接串、换目标库或 Schema、换驱动**才重拨——少判任何一项的症状都是"查询发到一条不是用户以为的那条连接上"，比不重拨更坏；② **没有执行的时候才计时**，空闲满一个档位才回收，正在跑那一条不许被回收手掐断（这是"现场挂着五六个页签、而按院采购的许可可能按会话计数"与"临时表要跨点击活着"之间的折衷，两头都在设置里给得出话）；③ **失败的那一次不留会话**——取消、超时、报错三种收尾都关掉，理由不是省事而是 **ctx 取消之后 `database/sql` 把那条专用连接判死还是留着取决于驱动**，本批一次真库都没连过、验不了，用一次重拨换掉"第二下点执行报 broken pipe"；④ **「不保持」那一档就是本项之前的行为**，留着它是因为持久会话不是纯收益、现场要能一句话关掉。**「事务模式」不在这一批**（`session.go:39-41` 把这句话写进了源码注释）：它要在工具栏那排加三颗动作按钮，而排布只有真机判得（§6.20.7 实机第 ③ 条同一条理由），这一批先把它的前提做出来——会话级回滚安全网＋一条连接＋一个可报名字。**生产代码八处**：新文件 `sql_query/session.go`（467 行：`pageSession` 身份五项、`sessionFor`、`borrow`／`giveBack`、`armIdleLocked`、`dropSession`、`sessionIdentity`、三份方言 SQL、`withSessionConn`）、`view.go` 八处挂点（页签长出 `sess` 字段、启动读偏好、`SetSessionIdleSec` **只写内存字段**、`Shutdown` 收全部、**点下去那一刻**取会话并把指针当**协程参数**传进去、`executeQuery` 改走 `withSessionConn`、`closePage` 摘会话）、`exec_plan.go` 两条路径（**「执行计划」与「执行」共用同一条会话**，只接一边就是"点了计划、临时表没了"）、`sql_toolbar.go:85-92`（那一格尾部加**服务端给的**编号，且只在读得到时出现）、`config/appsettings.go`（`SessionIdleSec *int` 指针＋`EffectiveSessionIdleSec()` nil 与负数一起回落＋两个常量）、`settings/global_settings.go` 十一处挂点（六档表 `不保持／1 分钟／5 分钟／10 分钟／30 分钟／1 小时`，**10 分钟那一档写的是字面量 600**）、`settings/view.go` 的 `SetSessionIdleChanged`（注册时立即下发当前值）、`ui/layout/shell.go:153` 一行接线。**闸门净增 35 条**：本包 PASS 232→**261**、settings 66→**71**、config 46→**47**、全仓 top-level（PASS+SKIP）798→**833**；三层为纯函数 6／白盒与资源 12／跨帧点击链路与线程纪律 17。**本轮最值钱的一条**是自己写下的一道"看起来在测、其实什么都没测"的闸门：`TestIdleReaperSkipsBusyRun` 原本的形状是"挂短档位 → 让一次执行堵在黑洞上 → 等到点"，**两处变异全绿**，根因读代码才看见——**计时器只在 `giveBack` 里挂**，一次从没成功过的执行根本不挂表，于是 `if s.busy` 那一段永远走不到；把夹具改成两段（第一段先成功收尾，第二段才是堵着的长跑）后 `reaper-ignore-busy` 立刻真红，同一次变异还顺手证伪了自己写的代码：`busy` 分支里那句**重排队不承重**（执行结束时 `giveBack` 一定会重新挂表或关掉连接），所以**那一行删掉**而不是留一条恒绿闸门。**变异二十五处逐条真跑**（每次只改一个点位，跑完写回原文）：**24 处红、红输出原样抄进 §6.20.8 那张表**；**唯一一处全绿是 N5**——摘掉 `matches` 里 `s.driver == driver` 五条子用例一条都不红，因为**驱动名本来就在 DSN 摘要里**，那一判被摘要**完全覆盖**；那一行**留着**（五项里最便宜的一次比较），但注释不许再把它写成独立判据，**这条绿不是没测、是覆盖了两次**，与 §6.20.7 那三条绿同一口径记账。N16（`TryLock` 改回 `Lock`）的红形状也值得单记：它不是"值不对"而是**这条闸门跑不完**（`panic: test timed out`），所以这类"UI 线程不许等那把拨号锁"的断言必须自带时间墙（`select` 加 `time.After` 先 `t.Fatal`），红字才落在人话上而不是 Go 运行时的堆栈上。**两处写法值得单独钉**：**UI 线程一律不许排队等 `mu`**——那把锁里在做 `sql.Open`，而 §6.20.3 量过 MSSQL／PG 对黑洞端口的预登录拨号 **5 秒不响应 ctx**，工具栏每帧要读编号、关页签与 `Shutdown` 要碰这条会话，它们若去抢锁，症状就不是"这一页还在连"而是**整个窗口钉住**，所以界面上要读的那几样（编号副本、`closing`、`closed`、`idleSec`）全走原子、`dropSession` 用 `TryLock` 拿不到就只落标记由收尾时按它放掉；**回滚安全网只在「保持」那一档发、且排在用户那句之后**（断的是**整段发出序列**而不是计数——计数看不出发反了），四家里**只有 MSSQL 要包 `IF @@TRANCOUNT > 0` 判据**，无活动事务时裸 `ROLLBACK TRANSACTION` 报 **3903**、会把一次**已经成功**的执行拖成收尾失败。**DSN 不留原文**：`sessionDSNHash` 取 `sha256(driver ‖ 0x00 ‖ dsn)`，日志键只到摘要前 8 位——这一族本来就会把连接串存进字段、拼进日志，而它带口令。**问编号那一句挑的是只读本会话的那一族写法**（`@@SPID`／`CONNECTION_ID()`／`pg_backend_pid()`／`SYS_CONTEXT`），**刻意不查** `sp_who`／`v$session`／`pg_stat_activity`，因为那几样要额外权限且未必读得到自己；读不到时那一格**整段不画**，而不是把一次正常执行说成失败。**一条实现教训**：`TestClickPlanTakesSessionAtClickTime` 第一版断"取计划失败之后会话应当被丢掉"、实测红，但那**不是产品缺陷**——一次**拨不通**的会话既不挂计时器也不持资源，留着只为下一次点击省一次 `sql.Open` 的构造；第一版把口径 3（说的是**已经拨通之后**的失败）错读成了"拨号失败也要撤认领"。**shell 那一行接线不补闸门**：与 §6.20.7 同一条理由且这里更硬，`View` 起手自己读偏好（N22 会红），在 shell 层再断一次是**恒绿**的、钉不到接线。**§8.3 本轮重测**：`gofmt -l internal cmd` 无输出，`go test ./internal/... ./cmd/studio -count=1` **15 个包全绿、0 失败**（826 PASS ＋ 7 SKIP；`sql_query` 68.5s／`ssh_terminal` 51.4s／`settings` 19.1s），`go vet` windows/amd64 与 windows/386 各**实测 exit=0、输出 0 字节**，`go run ./cmd/themecheck` **116 PASS／0 FAIL**、图 22 张（temp 目录里本次新写入的 png 实数）；**本批净增 0 项像素断言／0 张图**——新增的只有工具栏那一格编号与设置树里那一行，前者在空态里不排版、后者结构上碰不到（§6.20.7 的 N19 已量过）。**版本号仍未动**（`internal/version/version.go` 停在 `1.16.0+ui`；第二批合并那一次交付才是 `1.17.0+ui`，改号与构建同一笔）。**本批一次真库都没连过**：自录假驱动（记拨号次数、发出序列、活的连接数）＋黑洞 TCP 端口（只 `Listen` 不 `Accept`），不猜凭据、不碰任何真实库；实机六项＋一眼验见 §10.3 同日那条，其中**「这一条是这条路线在医疗现场最可能被推翻的前提」**是第 ① 项——中间隔着 PgBouncer／TCP 网关时会话保持并不等于同一条后端连接。**基线侧同源、本批未动**：`db_ops_studio` 的 `sql_query` 里 `pageSession`／`SessionIdle` 零命中（本轮实 grep），回补需另行授权 |
+| 09-27 | **【副本】** 按 §6.20 表第 1 行的**后半**落地**事务模式**（第二批③，落地记录见 **§6.20.9**，`1.16.0+ui` 之后未发版；**至此 #1 整项完成**）。动手前先做了一件取证的事：读 `database/sql` 1.20 本体，把代码里**凭印象写下的五处 SDK 说法**逐条对源码——**全错**，包括那句被抄了三四个地方的 `sql: Conn has pending transaction`（**整个 stdlib grep 零命中，这句话根本不存在**），以及"事务开着时 `Conn.ExecContext` 会直接报错"（本机实测**不报错**：`Conn.BeginTx` 把 `closemu` 的读锁一路持有到事务结束，语句照发、照跑在**同一条物理连接**上）。真症状恰好相反、而且更坏：`Conn.Close()` 在带未完成事务的连接上 CAS `done` 之后**阻塞在自己那把 `closemu` 的写锁上**、只能由事务收尾解开 ⇒ 一次被驱动判死的语句（网络半途断、`deadline exceeded` 那一族）走 `Conn` 会**永久堵在 `defer releaseConn()` 上、超时看门狗救不了它**（实测 3 秒仍不返回、驱动零字节），协程泄漏、页签永远停在「执行中」；走 `*sql.Tx` 则立刻 `driver: bad connection`（`Tx` 有**独立**的 `closemu`，实测同一条链路 30 毫秒返回）。**五条口径**：① **事务开在页签上**（§6.20.3 起运行态就在页签上，同一形状）且**一层不嵌套**，`Tx` 与它所属会话同生共死，页签上那个 `TxOpen` 是会话 `txActive()` 的**抄件不是第二处记账**；② **`BEGIN` 由驱动本体发**：`Conn.BeginTx(nil)` 之后**不再补任何自拼 SQL**，因为四家实测**完全不同形**（MSSQL 走 TDS `BeginXact`、**屏幕上根本没有那句文本**；PG `BEGIN READ WRITE`；MySQL `START TRANSACTION`；**go-ora 一个字节都不发**，只翻 `autoCommit`，Commit/Rollback 走操作码 `0xE`/`0xF`），自拼一句等于替四家各挑一种错法；且 `nil` `TxOptions` 恰好绕开 go-ora 直接拒绝只读事务与非默认隔离级那一档；③ **事务开着时用户的语句发在 `Tx` 上**，走 §6.20.8 已有的 `borrow`／`giveBack` 接缝（`sessionExecer`：`tx != nil` 交 `Tx` 否则交 `Conn`），三个执行器只换参数类型、**语句收尾那套一字未动**，所以那一句仍在用户以为的那条物理连接上、临时表与会话级 `SET` 都不丢；④ **未提交期间收尾不撤会话、不发回滚安全网、空闲回收让路**（`giveBack` 在 `txOpen` 时直接返回、`armIdleLocked` 不挂表、`reap` 判 `txActive` 跳过）——**「不撤」与「不挂表」是同一件事的两半**：撤了 `keep=false` 会走 `closeLocked`，**服务端随断连回滚、事后无从追查**；`beginTx` 也**不挂新计时器**（原来那条 `idle` 是上一次 `giveBack` 挂的，`beginTx` 只把它 `Stop` 掉不留，"到点不许掐掉未提交"这件事整个族里只有 `reap` 那一句判据真正挡得住）；⑤ **`begin`／`commit`／`rollback` 不可取消、目标变更时拒绝执行而不是换连接**：`Commit`/`Rollback` 没有 `Context` 形式（`Tx` 那 20 个方法／公开 12 个里没有一个读或换 `ctx`），「提交」在网络上卡住时给不出「停止」，所以**只在三颗按钮自己的在途窗口里禁用**（禁用控件仍登记命中区，置灰证明不了任何事），换资产那条路是**整段拒绝而不是改文案**（重拨等于回滚）。**生产代码六处**：新文件 `tx_mode.go`（227 行：六句文案常量、`syncTxState`、`txTarget`、`beginTxMode`、`commitTxMode`/`rollbackTxMode`、`finishTx`、`txEndingText`、`txEndFailureText`）、`session.go` 加 `tx`/`txOpen` 两字段与 `beginTx`/`endTx`/`txActive`/`txStateOf`/`txGuardRefusal` 五个函数并把 `borrow`／`giveBack`／`armIdleLocked`／`reap`／`closeLocked` **五处**改成认事务、`view.go` 页签两个原子字段＋三颗按钮建与接线＋点「执行」/取计划**之前**的换目标守卫、`sql_toolbar.go` 一到两颗按钮与状态段（「未提交」**排在会话编号之前**）、`exec_plan.go` 同一条守卫、`script_exec.go` 三个执行器改收 `sessionExecer`。**闸门净增 19 条**（21 条 PASS 含 2 个子用例）：`sql_query` 261→**280**、全仓 top-level（PASS+SKIP）833→**852**、settings 71→71、config 47→47（**这一批一个新设置项都没加**，事务模式吃的是 §6.20.8 那档「页签保持连接」）；三层为纯函数 3／白盒与资源 11／跨帧点击链路 5，**成功路径全部走白盒**（发在 `Tx` 上还是 `Conn` 上从结果集一个字都看不出来、MSSQL 的 `BEGIN` 没有文本可比、而"未提交那一批还在不在"只在**下一次点击**才显形）。**11 处变异逐条改源真跑：10 处红**、红输出原样抄进 §6.20.9 那张表；**一处实测全绿并如实记下**：M10 撤掉 `beginTx` 里那句 `idle.Stop()` 后 21 条 PASS 一条都不红，根因是**这一族唯一挡得住回收的防御只有 `reap` 里那句 `txActive` 判据**（计时器撤不撤都被它拦住），而那句自己已有 M3 的红字护栏 ⇒ **M10 的绿是"同一条不变量被钉了两次"，不是没测到**；代价要写明白：**「撤掉 beginTx 里那句 idle.Stop」这件事本身没有闸门**，于是 `reap` 抬头与 `TestReaperSkipsTxSession` 抬头两处写着"两道各自独立的防御"的注释**全部改写成实话**，§6.20.7 立的那条「两条防御各配一道闸门」在这一处**照办不了**、已明写为什么。另有两条覆盖面边界同样进表：M4a（收尾整段不发回滚）与 M4b（先关连接再回滚）**红的是同一句断言**——那条闸门只证"连接被放掉了"，**分不清是没发还是发晚了**；M5（守卫整段删）与 M6（守卫挪到换会话**之后**）红的也是**同样三句**，「执行」那一条子用例分不出这两种坏法。**一条实现期真缺陷**：「开始事务」那颗原来复用 `executeQuery` 的 `txGuardRefusal("执行查询")`，界面上会答**"这一页有未提交的事务，先点「提交」或「回滚」再执行查询"**，而用户正要点的就是"开始事务"——`txGuardRefusal` 改收一个 `opener` 参数。**shell 那一行接线不补闸门**（与 §6.20.7／§6.20.8 同一条理由：`View` 起手自己读偏好，在 shell 层再断一次是恒绿的）。**§8.3 本轮重测**：`gofmt -l internal cmd` 无输出，`go vet` windows/amd64 与 windows/386 各**实测 exit 0、输出 0 字节**，`go test ./internal/modules/sql_query/` 单跑 **ok 68.991s**，全仓 **852**（845 PASS ＋ 7 SKIP，15 个包全绿），`go run ./cmd/themecheck` **116 PASS／0 FAIL**、图 22 张；**本批净增 0 项像素断言／0 张图**（工具栏那三颗在 `len(v.pages)==0` 的空态里不排版，**而这三颗的排布恰恰是本项唯一没有闸门的部分**）。**版本号仍未动**（`internal/version/version.go` 停在 `1.16.0+ui`；第二批合并那一次交付才是 `1.17.0+ui`，改号与构建同一笔）。**本批一次真库都没连过**：自录假驱动（记拨号次数、发出序列、活的连接数）＋黑洞 TCP 端口（只 `Listen` 不 `Accept`）＋本机 stdlib／驱动源码逐行取证，不猜凭据、不碰任何真实库；实机七项见 §10.3 同日那条，其中**第 ④ 项是个要现场拍了才能改的开口**（MSSQL 在事务里改 `SET SHOWPLAN_TEXT` 到底答不答应，离线结构上碰不到，本批的守卫只挡"目标换了"、没挡"事务开着"）。**基线侧同源、本批未动**：`db_ops_studio` 的 `sql_query` 里 `beginTxMode`／`tx_mode.go`／`sessionExecer`／`txGuardRefusal`／`TxOpen` 五个词零命中（本轮实 grep），回补需另行授权 |
 
 ---
 

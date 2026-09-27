@@ -109,6 +109,25 @@ func TestExecutionStatusTextReportsRowsAffected(t *testing.T) {
 	}
 }
 
+func TestExecutionStatusTextUsesDisplayedResultSet(t *testing.T) {
+	results := []ResultSet{
+		{
+			Columns: []ResultColumn{{Name: "first"}},
+			Rows:    [][]string{{"1"}},
+		},
+		{
+			Columns: []ResultColumn{{Name: "second"}, {Name: "extra"}},
+			Rows:    [][]string{{"2", "x"}, {"3", "y"}},
+		},
+	}
+	got := executionStatusTextForResults(results,
+		executionSummary{Statements: 1, ResultSets: 2}, 12*time.Millisecond)
+	want := "查询成功: 2 个结果集，1 条语句，当前显示 1 行，1 列，耗时 12 ms"
+	if got != want {
+		t.Fatalf("多结果集状态 = %q, want %q", got, want)
+	}
+}
+
 // TestDialectLabelFollowsConnectionNotText 锁住「方言由连接决定」。
 //
 // 旧实现 dialectLabel(sqlText) 只看文本里有没有 "PL/SQL"，其余一律 "T-SQL"，
@@ -232,14 +251,14 @@ func TestExportTargetPathAvoidsOverwrite(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Unix(1770000000, 0)
 
-	first := exportTargetPath(dir, "CSV", now)
+	first := exportTargetPath(dir, "CSV", "", now)
 	if !strings.HasSuffix(first, "query_1770000000.csv") {
 		t.Fatalf("首个导出路径 = %q", first)
 	}
 	if err := os.WriteFile(first, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	second := exportTargetPath(dir, "CSV", now)
+	second := exportTargetPath(dir, "CSV", "", now)
 	if second == first {
 		t.Fatalf("同名时仍返回原路径 %q，会覆盖已有文件", second)
 	}
@@ -247,7 +266,7 @@ func TestExportTargetPathAvoidsOverwrite(t *testing.T) {
 		t.Fatalf("重名时的路径 = %q，期望追加编号", second)
 	}
 	// 扩展名大小写归一：格式选择器给的是大写，落盘一律小写。
-	if got := exportTargetPath(dir, "XLSX", now); !strings.HasSuffix(got, ".xlsx") {
+	if got := exportTargetPath(dir, "XLSX", "", now); !strings.HasSuffix(got, ".xlsx") {
 		t.Fatalf("扩展名未归一: %q", got)
 	}
 }
@@ -484,10 +503,17 @@ func TestExportClickLeavesVisiblePath(t *testing.T) {
 	}
 }
 
-// waitForExportStatus 在真实排版下点一次导出，等反馈落地并回报页脚给出的路径。
+// waitForExportStatus 等一次「无前缀」的导出反馈落地（单份结果的口径）。
+func waitForExportStatus(t *testing.T, h *resultPanelHarness, pt f32.Point) string {
+	return waitForExportText(t, h, pt, "已导出: ")
+}
+
+// waitForExportText 在真实排版下点一次导出，等反馈落地并回报页脚给出的路径。
+// prefix 是成功文案的整段前缀：多结果集那一批把反馈改成了「已导出（结果集 2/2）: 」，
+// 前缀写死成一条就等于只测得中单份结果那种。
 // 导出是后台协程，完成时点不确定，所以按截止时间内反复落帧（drainExportResults
 // 只在 View.Layout 里跑，不落帧就永远读不到结果）。
-func waitForExportStatus(t *testing.T, h *resultPanelHarness, pt f32.Point) string {
+func waitForExportText(t *testing.T, h *resultPanelHarness, pt f32.Point, prefix string) string {
 	t.Helper()
 	before := h.page.Status
 	h.clickAt(pt)
@@ -495,11 +521,12 @@ func waitForExportStatus(t *testing.T, h *resultPanelHarness, pt f32.Point) stri
 	for time.Now().Before(deadline) {
 		h.frame()
 		status := h.page.Status
-		if !h.v.exportRunning && strings.HasPrefix(status, "已导出: ") && status != before {
-			return strings.TrimPrefix(status, "已导出: ")
+		if !h.v.exportRunning && strings.HasPrefix(status, prefix) && status != before {
+			return strings.TrimPrefix(status, prefix)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("点击导出后没有等到导出反馈：exportRunning=%v status=%q", h.v.exportRunning, h.page.Status)
+	t.Fatalf("点击导出后没有等到导出反馈：exportRunning=%v status=%q want 前缀 %q",
+		h.v.exportRunning, h.page.Status, prefix)
 	return ""
 }

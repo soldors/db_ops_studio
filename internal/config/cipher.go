@@ -48,7 +48,13 @@ func LoadOrCreateMasterKey() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	// 主密钥更要原子落盘：这一份写坏了，app_config.enc 里所有凭据就永久解不开了。
+	// 同机第二个实例也不能建这一份——它建出来的密钥和第一个实例那份必然不同，
+	// 后写的那一份会把对方已经存下的全部凭据变成孤儿。
+	if err := guardSharedWrite(keyFileName); err != nil {
+		return nil, err
+	}
+	if err := writeAtomicFile(keyPath, key); err != nil {
 		return nil, err
 	}
 	return key, nil

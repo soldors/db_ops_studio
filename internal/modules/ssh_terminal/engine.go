@@ -41,6 +41,10 @@ const (
 	dialTimeout     = 8 * time.Second
 	keepalivePeriod = 30 * time.Second
 	readBufSize     = 32 * 1024
+	// stopWaitGrace 是 Stop 在 run.cancel() 之后还能等多久才认它已经退了。cancel 只
+	// 保证「下一步别开始」，救不了卡在远端读上的那个 goroutine；没有这一档，一个死
+	// 连接就能把退出预算整个吃光。
+	stopWaitGrace = 2 * time.Second
 )
 
 // EngineConfig 来自设置中心 SSH Profile。
@@ -329,7 +333,11 @@ func (e *Engine) Resize(cols, rows int) error {
 }
 
 // Stop 用户主动断开。幂等。
-func (e *Engine) Stop() {
+//
+// ctx 是调用方的退出预算：run.cancel() 只保证「下一步别开始」，救不了正卡在远端读上的
+// 那个 goroutine，所以等待要同时挂上 ctx 与 stopWaitGrace，谁先到算谁。之前只有那一条
+// 2 秒定时器，几十页串行停机时最坏能攒出 2 秒 × 页数，把整条关闭链的预算吃光。
+func (e *Engine) Stop(ctx context.Context) {
 	e.mu.Lock()
 	run := e.active
 	wasStarted := e.started
@@ -341,10 +349,13 @@ func (e *Engine) Stop() {
 	e.mu.Unlock()
 	if run != nil {
 		run.cancel()
+		grace := time.NewTimer(stopWaitGrace)
+		defer grace.Stop()
 		// 等待 run 结束避免资源竞争泄漏。
 		select {
 		case <-run.done:
-		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
+		case <-grace.C:
 		}
 		if wasStarted {
 			e.notifyState(StateIdle, "已断开 "+e.cfg.DisplayTarget())

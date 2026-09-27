@@ -158,7 +158,7 @@ func execProcLiteral(profileType config.ProfileType, param *execProcParam) (stri
 			if procDateOnly.MatchString(value) {
 				return "DATE '" + value + "'", nil
 			}
-			return "TO_DATE('" + value[:19] + "', 'YYYY-MM-DD HH24:MI:SS')", nil
+			return oracleTimeStampLiteral(value), nil
 		}
 		return "'" + escapeSQLString(value) + "'", nil
 	default:
@@ -168,6 +168,21 @@ func execProcLiteral(profileType config.ProfileType, param *execProcParam) (stri
 		}
 		return literal, nil
 	}
+}
+
+// oracleTimeStampLiteral 把界面接受的日期时间规范成 TO_DATE 认得的 19 字符形态。
+// procTimeStamp 放行的是「秒可省、日期与时间之间可以写 T」，所以 2024-01-31 13:45
+// 这种 16 字符的合法输入，按老的 value[:19] 切法直接越界 panic；带 T 的写法又会撞上
+// 'YYYY-MM-DD HH24:MI:SS' 掩码里的空格位。两种都得在这里收口，而不是指望调用方先校验长度。
+func oracleTimeStampLiteral(value string) string {
+	value = strings.Replace(value, "T", " ", 1)
+	if len(value) == 16 {
+		value += ":00"
+	}
+	if dot := strings.IndexByte(value, '.'); dot > 0 {
+		value = value[:dot]
+	}
+	return "TO_DATE('" + value + "', 'YYYY-MM-DD HH24:MI:SS')"
 }
 
 func procParamDisplayName(param *execProcParam) string {
@@ -555,7 +570,7 @@ func readOracleProcedureParameters(ctx context.Context, conn *sql.Conn, node *Sc
 	// 绑定一律一个 :N 用一次，占位符复用会错位到不存在的第三个实参。
 	rows, err := conn.QueryContext(ctx, `SELECT ARGUMENT_NAME, DATA_TYPE, CHAR_LENGTH, IN_OUT
 FROM (
-	SELECT ARGUMENT_NAME, DATA_TYPE, CHAR_LENGTH, IN_OUT, SEQUENCE#,
+	SELECT ARGUMENT_NAME, DATA_TYPE, CHAR_LENGTH, IN_OUT, SEQUENCE#, OVERLOAD,
 		MIN(NVL(OVERLOAD, '1')) OVER () AS FIRST_OVERLOAD
 	FROM ALL_ARGUMENTS
 	WHERE OWNER = :1 AND OBJECT_NAME = :2 AND PACKAGE_NAME IS NULL AND POSITION > 0

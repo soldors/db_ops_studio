@@ -54,6 +54,11 @@ func (m *ActionMenu) Open() bool { return m.open }
 // Toggle 是宿主按钮 OnClick 的入口。
 func (m *ActionMenu) Toggle() { m.open = !m.open }
 
+// show 无条件展开，供「由命中区而不是按钮点开」的宿主用（DataGrid 的表头右键菜单：
+// 右键是「指哪一列」的手势，重复右键应当换列而不是把已开的菜单收掉）。
+// 不导出——包外两位宿主都是按钮点开的形状，Toggle 才是它们要的那个动作。
+func (m *ActionMenu) show() { m.open = true }
+
 // Close 收起弹层。宿主打开别的浮层时要把这一份关掉，否则两个弹层叠在一起。
 func (m *ActionMenu) Close() { m.open = false }
 
@@ -64,6 +69,17 @@ func (m *ActionMenu) Close() { m.open = false }
 // Button 在自身布局里就消费点击，所以「点导出」这一帧的 Toggle 发生在收起区
 // 登记之前，不会被自己刚建立的收起区当成一次外部点击而当场关掉。
 func (m *ActionMenu) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	return m.layoutAt(gtx, th, nil)
+}
+
+// layoutAt 是两处落点的共同实现。anchor 非 nil 时卡片左上角落在父级坐标系的那一点
+// 上（单位 px），而不是「右端对齐、往下 ActionMenuOffsetY」——DataGrid 的表头右键菜单
+// 要跟着被右键那一列走。刻意不导出：两位在别的包里的宿主用的都是无锚点那一档，
+// 加参数就等于改它们的调用点，而这一档行为要求逐字节不变。
+//
+// 锚点只往左夹、不往右夹：菜单贴在靠右的列上时不能垂出网格，那部分看不着也滚不到，
+// 与 layoutFilterOverlay 对面板做的事同形。
+func (m *ActionMenu) layoutAt(gtx gio.Context, th *theme.Theme, anchor *image.Point) gio.Dimensions {
 	m.ensureRows(len(m.Items))
 	if m.open {
 		m.processDismiss(gtx)
@@ -104,11 +120,17 @@ func (m *ActionMenu) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	var deferred op.CallOp
 	func() {
 		m := op.Record(gtx.Ops)
-		x := gtx.Constraints.Max.X - width
+		x, y := gtx.Constraints.Max.X-width, gtx.Dp(ActionMenuOffsetY)
+		if anchor != nil {
+			x, y = anchor.X, anchor.Y
+			if max := gtx.Constraints.Max.X - width; x > max {
+				x = max
+			}
+		}
 		if x < 0 {
 			x = 0
 		}
-		trans := op.Offset(image.Pt(x, gtx.Dp(ActionMenuOffsetY))).Push(gtx.Ops)
+		trans := op.Offset(image.Pt(x, y)).Push(gtx.Ops)
 		call.Add(gtx.Ops)
 		trans.Pop()
 		deferred = m.Stop()

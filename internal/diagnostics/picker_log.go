@@ -3,39 +3,21 @@ package diagnostics
 import (
 	"log"
 	"os"
-	"path/filepath"
 	"sync"
 )
 
 var pickerLogMu sync.Mutex
 
-func pickerLogPaths() []string {
-	tempPath := filepath.Join(os.TempDir(), "DBOpsStudio2026", "picker.log")
-	paths := []string{tempPath}
-	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
-		preferred := filepath.Join(dir, "DBOpsStudio2026", "picker.log")
-		paths = append([]string{preferred}, paths...)
-	}
-	return paths
-}
-
-// PickerLogPath returns the writable diagnostic log used by the local folder
-// picker. It probes the preferred roaming config directory first and falls
-// back to the temp directory when the preferred directory is unavailable.
+// PickerLogPath 返回本地目录选择器的可写诊断日志路径。首选目录不可写时跳到
+// 系统临时目录兜底，两条候选都由 LogPathCandidates 给出——它同样跟随「日志存放位置」
+// 设置项，所以父子进程只要读到同一份偏好就会写进同一个文件。
 func PickerLogPath() string {
-	paths := pickerLogPaths()
-	for _, path := range paths {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			continue
-		}
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			continue
-		}
-		_ = file.Close()
+	file, path, err := OpenLogAppend("picker.log")
+	if err != nil {
 		return path
 	}
-	return paths[len(paths)-1]
+	_ = file.Close()
+	return path
 }
 
 // Pickerf records the complete local-picker lifecycle. The file is opened and
@@ -45,19 +27,8 @@ func Pickerf(format string, args ...any) {
 	pickerLogMu.Lock()
 	defer pickerLogMu.Unlock()
 
-	var file *os.File
-	for _, path := range pickerLogPaths() {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			continue
-		}
-		candidate, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			continue
-		}
-		file = candidate
-		break
-	}
-	if file == nil {
+	file, _, err := OpenLogAppend("picker.log")
+	if err != nil {
 		return
 	}
 	defer file.Close()

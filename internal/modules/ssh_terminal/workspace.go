@@ -2,8 +2,10 @@ package ssh_terminal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
+	"sync"
 
 	gio "gioui.org/layout"
 	"gioui.org/unit"
@@ -334,13 +336,34 @@ func (w *Workspace) MemoryReport() string {
 		len(w.tabs), connected, lines, diagnostics.HumanBytes(cellBytes))
 }
 
-// Shutdown 关掉所有会话。退出时逐个停机，漏一个就会留下半开的 SSH 连接。
+// Shutdown 关掉所有会话：各页签**并行**停机，漏一个就会留下半开的 SSH 连接。
+//
+// 串行（原来那个 for）是退出预算被吃光的主因：单页 Engine.Stop 最多等 stopWaitGrace
+// 2 秒，开三页就可能把整条清理链的预算用尽。并行之后总耗时等于最慢的那一页，
+// 而每页的 View/engine 本来就互不相干——这正是当初「一页一个完整 View」的回报。
 func (w *Workspace) Shutdown(ctx context.Context) error {
-	var firstErr error
+	stops := make([]func(context.Context) error, 0, len(w.tabs))
 	for _, t := range w.tabs {
-		if err := t.view.Shutdown(ctx); err != nil && firstErr == nil {
-			firstErr = err
-		}
+		stops = append(stops, t.view.Shutdown)
 	}
-	return firstErr
+	return shutdownTabsConcurrently(ctx, stops)
+}
+
+// shutdownTabsConcurrently 并发跑完所有 stops 并把错误一起返回。
+// 单独成函数是为了让「并行而不是串行」可断言：闸门按总耗时判，改回 for 循环就会红。
+// 一页一份错误、按下标归位，所以汇总顺序与页签顺序一致，不看得到调度。
+func shutdownTabsConcurrently(ctx context.Context, stops []func(context.Context) error) error {
+	errs := make([]error, len(stops))
+	var wg sync.WaitGroup
+	for i, stop := range stops {
+		// Go 1.20 的循环变量是同一个地址，goroutine 必须各拿一份快照。
+		i, stop := i, stop
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = stop(ctx)
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }

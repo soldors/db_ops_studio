@@ -28,10 +28,7 @@ func Oraclef(format string, args ...any) {
 
 func initOracleLogger() {
 	oracleLogger.Do(func() {
-		path := filepath.Join(os.TempDir(), "DBOpsStudio2026", "oracle-profiler.log")
-		if dir, err := os.UserConfigDir(); err == nil && dir != "" {
-			path = filepath.Join(dir, "DBOpsStudio2026", "oracle-profiler.log")
-		}
+		path := logPath("oracle-profiler.log")
 		oracleLogger.path = path
 		_ = os.MkdirAll(filepath.Dir(path), 0o700)
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -43,4 +40,12 @@ func initOracleLogger() {
 		oracleLogger.logger = log.New(file, "", log.LstdFlags|log.Lmicroseconds)
 		oracleLogger.logger.Printf("--- oracle profiler session %s ---", time.Now().Format(time.RFC3339Nano))
 	})
+}
+
+// CloseOracleLogger releases the Oracle diagnostics log handle. It is intended
+// for tests or an orderly application shutdown.
+func CloseOracleLogger() {
+	if oracleLogger.file != nil {
+		_ = oracleLogger.file.Close()
+	}
 }

@@ -2,8 +2,10 @@ package sql_query
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/csv"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html"
@@ -90,6 +92,11 @@ type QueryPage struct {
 	// 26165 行 × 169 列的结果集，文本才 15.1MB，而「每格 16 字节」的切片头多存一份
 	// 经探针实测要多花 78MB——整份 ResultSet.Rows 从头到尾只被 len() 用过。
 	Result ResultSet
+	// ResultSets stores metadata for every result set returned by the last
+	// execution. Cell text is owned by each view's Grid to avoid duplicating
+	// large result payloads.
+	ResultSets      []queryResultView
+	ActiveResultSet int
 	// ResultRows 是最近一次结果集的行数，原先由 len(Result.Rows) 现算，现在在这里记账。
 	ResultRows int
 	// ResultBytes 是结果集全部单元格文本的字节数，由 applyResult 顺带累加，供取证采样 O(1) 读取。
@@ -106,6 +113,42 @@ type QueryPage struct {
 	EditorVScroll widget.Scrollbar
 	EditorHScroll widget.Scrollbar
 	Completion    completionState
+	// 执行状态按页签存（§6.20 第 2 项的「状态搬家」）。这四个字段以前长在 View 上
+	// （queryRunning / queryCancel / queryPage / queryEpoch），于是第二个页签点「执行」
+	// 会被开头的守卫静默吞掉，而工具栏那颗按钮永远看着可点。放在页签上之后，
+	// 并排两个页签各跑各的查询才是可能的，而 #1 的会话连接也必然按页签存——搬家是它的前置。
+	// 只在 UI 线程读写（后台 goroutine 的结果一律经 enqueueLoadResult 回投），
+	// 与搬家之前同一套线程纪律，没有新增锁。
+	Running bool
+	Cancel  context.CancelFunc
+	// Epoch 是本页签的执行代际：结果回投时对一次，对不上就丢。关页签会把它 +1，
+	// 于是「已经发出去的查询」回来时不会写进一个已被摘掉的页签。
+	Epoch uint64
+	// sess 是这一页独占的那条物理连接（§6.20 第 1 项的会话模式）。指针只由 UI 线程
+	// 赋值（sessionFor / dropPageSession），连接资源本身由 pageSession 自己的锁护着，
+	// 所以上面那三份状态"只在 UI 线程读写"那条纪律没有在这里开口子。
+	sess *pageSession
+	// TxOpen 是"这一页挂着未提交的事务"的可见副本（§6.20 第 1 项的「事务模式」那一半）。
+	// 真值在 sess 的锁里（s.tx），这里只留一份给排版读的拷贝，理由与上面那四份执行状态一样：
+	// 排版不许去抢那条会话的锁（拨号会长时间持锁）。写入只有两处，且都在 UI 线程：
+	// 事务动作的回投（syncTxState）与页签刚建好时的零值。
+	//
+	// 它是**抄**来的而不是**记**来的：事务结束有四条路（提交、回滚、会话被关、
+	// 那次执行把连接带崩），逐条去改这个字段必然漏一条，漏掉的那一条画出来的就是
+	// 一格指着已结束事务的「未提交」——见 tx_mode.go 的 syncTxState。
+	TxOpen bool
+	// TxBusy 是"开始／提交／回滚那一次点击还在路上"。与 TxOpen 分开是两个状态而不是一份：
+	// 合并成一份枚举后，「提交失败」那一路要把 TxOpen 清掉就得先记住"我原来在忙"，
+	// 于是又长出第三个字段。分开之后回投只写这两个 bool，读侧（按钮与那一格）各取所需。
+	// 它存在的唯一理由是挡住重复点击——三次点「提交」会派出三条回滚/提交协程去抢同一条 Tx。
+	TxBusy bool
+}
+
+type queryResultView struct {
+	Result ResultSet
+	Grid   *components.DataGrid
+	Rows   int
+	Bytes  int64
 }
 
 // resultActivated 决定这一页要不要给出结果框。新建页只留整块编辑器空间，
@@ -124,6 +167,22 @@ type View struct {
 	Execute     *components.IconButton
 	CancelQuery *components.IconButton
 	Format      *components.IconButton
+	// Plan 是「查看执行计划」（§6.20 第 5 项第一批④）。它**不置灰**：禁用态的
+	// IconButton 照样登记命中区（icon_button.go:41-52），点下去什么都不发生也不留
+	// 一句话——那正是 §6.20 第 2 项刚修掉的「静默丢弃」形状。让它一直可点、把不支持
+	// 的一方写成状态栏里一句看得懂的话，Oracle 用户才知道这一档是有意没做。
+	Plan *components.IconButton
+	// TxStart／TxCommit／TxRollback 是「事务模式」那三颗（§6.20 第 1 项剩下的那一半）。
+	// 三颗里**同屏只出现一到两颗**：没开事务时只有「事务」，开着时换成「提交」「回滚」，
+	// 所以工具栏那一排最宽只多一颗按钮的宽度，不是三颗（见 sqlToolbarContent 的 txPlanOf）。
+	//
+	// 用带字的 Button 而不是这一排清一色的 IconButton：图标库里没有"开启事务"这个形状
+	// （lucide_data.go 那 45 个里最接近的是 save/pause），为了两颗按钮去手搓一段
+	// 24×24 贝塞尔是把设计赌在未验证的视觉上；而"提交"与"保存"画成一个对勾、
+	// "回滚"与"刷新"画成一个环形箭头，在这种一键改数据的工具里是比宽度更贵的代价。
+	TxStart    *components.Button
+	TxCommit   *components.Button
+	TxRollback *components.Button
 
 	hlText   string
 	hlTokens []hlToken
@@ -153,6 +212,9 @@ type View struct {
 	closeOK           *components.Button
 
 	ResultTab    *components.Chip
+	ResultPrev   *components.IconButton
+	ResultNext   *components.IconButton
+	ResultSetSel *components.SelectBox
 	MessageTab   *components.Chip
 	ExportResult *components.Button
 	ExportFormat *components.SelectBox
@@ -199,6 +261,7 @@ type View struct {
 	execProcFinished    bool
 	execProcElapsed     time.Duration
 	execProcCancel      context.CancelFunc
+	execProcLoadEpoch   uint64
 	execProcAdd         *components.Button
 	execProcRead        *components.Button
 	execProcRun         *components.Button
@@ -208,25 +271,55 @@ type View struct {
 	execProcCopy        *components.IconButton
 	execProcHeaderClose *components.IconButton
 
-	tab                     *QueryTab
-	schemaRoot              *SchemaNode
-	schemaRefresh           *components.IconButton
-	schemaCollapse          *components.IconButton
-	schemaSearch            components.TextField
-	schemaSearchLast        string
-	schemaSearchLoading     bool
-	treeClicks              map[string]*widget.Clickable
-	schemaRightClicks       map[string]*schemaRightClickTarget
-	schemaRowH              map[string]int // path → 最近一次渲染的行高（像素），菜单纵向定位用实测值
-	profileSig              string         // 资产列表指纹（名字+显示串），变化才重建对象浏览器
-	instanceReal            []string       // 与 Instance.Options 平行的真实资产名（菜单项带引擎类型后缀）
-	refreshing              bool
-	reexpand                map[string]struct{} // 原地刷新要恢复的展开路径，见 schema_refresh.go
-	queryRunning            bool
-	exportRunning           bool
-	queryRowLimit           int
-	pendingEditorFocus      bool // 新建/切换页签后把键盘焦点交给该页编辑器，本帧消费
-	queryCancel             context.CancelFunc
+	// ---- 快捷输入模板（§6.19）----
+	// Snippets 是工具栏那颗入口；snippets 这份内存副本是**用户级**的，跨页签共享，
+	// 每页的 completionState 只抄切片头（见 §6.19.4「作用域」）。
+	Snippets *components.IconButton
+
+	snippets       []SQLSnippet
+	snippetsLoaded bool
+	snippetsErr    string
+	// snippetEditing 是编辑区正在改哪条模板的原缩写，"" 表示新增一条。
+	// 记缩写而不是下标：删掉前面一条会让下标全体前移。
+	snippetEditing string
+	snippetOpen    bool
+	snippetError   string
+	snippetModal   components.ModalDialog
+	snippetList    widget.List
+	snippetRows    []*snippetRow
+	snippetKey     components.TextField
+	snippetTitle   components.TextField
+	snippetBody    widget.Editor
+	snippetDialect *components.SelectBox
+	snippetClose   *components.IconButton
+	snippetCancel  *components.Button
+	snippetOK      *components.Button
+
+	tab                 *QueryTab
+	schemaRoot          *SchemaNode
+	schemaRefresh       *components.IconButton
+	schemaCollapse      *components.IconButton
+	schemaSearch        components.TextField
+	schemaSearchLast    string
+	schemaSearchLoading bool
+	treeClicks          map[string]*widget.Clickable
+	schemaRightClicks   map[string]*schemaRightClickTarget
+	schemaRowH          map[string]int // path → 最近一次渲染的行高（像素），菜单纵向定位用实测值
+	profileSig          string         // 资产列表指纹（名字+显示串），变化才重建对象浏览器
+	instanceReal        []string       // 与 Instance.Options 平行的真实资产名（菜单项带引擎类型后缀）
+	refreshing          bool
+	reexpand            map[string]struct{} // 原地刷新要恢复的展开路径，见 schema_refresh.go
+	exportRunning       bool
+	queryRowLimit       int
+	// 快照口径与熔断行数相同：读的是内存副本，改设置只影响下一次点击。
+	queryTimeoutSec int
+	// sessionIdleSec 是页签那条独占连接空闲多久之后回收（秒），0＝不保持。
+	// 同一条快照口径：会话本身按页签活得比一次点击久，但**档位**是在点执行那一刻
+	// 随会话一起取的（sessionFor），所以改这一档不影响已经在跑的那一次，下一次点执行才按新档位挂表。
+	sessionIdleSec     int
+	pendingEditorFocus bool // 新建/切换页签后把键盘焦点交给该页编辑器，本帧消费
+	// 执行状态（Running / Cancel / Epoch）已按页签存，见 QueryPage 的那三个字段：
+	// 以前这四样在 View 上，第二个页签点「执行」会被静默丢弃（§6.20 第 2 项）。
 	selectedTreePath        string
 	schemaLastClickPath     string
 	schemaLastClickPosition image.Point
@@ -249,6 +342,7 @@ type View struct {
 	schemaListViewportW     int
 	schemaListViewportH     int
 	loading                 map[string]bool
+	loadingEpoch            map[string]uint64
 	loadResults             chan func()
 	exportResults           chan exportCompletion
 	completionCatalogs      map[string]*completionCatalog
@@ -260,6 +354,7 @@ type View struct {
 
 	schemaDBMu             sync.Mutex
 	schemaDBs              map[string]*sql.DB
+	schemaLoadEpoch        uint64
 	schemaRows             []schemaRow
 	schemaRowsCacheRoot    *SchemaNode
 	schemaRowsCacheQuery   string
@@ -288,7 +383,6 @@ type View struct {
 	splitterActive         bool
 	splitterHover          bool
 	splitterTag            int
-	dismissTag             int
 	completionDismissTag   int
 	tabOverflowDismissTag  int
 	tabOverflowOpen        bool
@@ -308,7 +402,9 @@ type View struct {
 type exportCompletion struct {
 	page *QueryPage
 	path string
-	err  error
+	// label 是「结果集 N/M」，只有一份结果时为空；成功文案由 exportDoneText 决定要不要带。
+	label string
+	err   error
 }
 
 // NewView 创建带原型示例数据的模块视图。
@@ -324,8 +420,19 @@ func NewView() *View {
 		Execute:     components.NewIconButton(icons.IconPlay, "执行 (F5)"),
 		CancelQuery: components.NewIconButton(icons.IconStop, "停止"),
 		Format:      components.NewIconButton(icons.IconSparkles, "美化 SQL"),
+		Plan:        components.NewIconButton(icons.IconNetwork, "查看执行计划（不执行语句）"),
+		Snippets:    components.NewIconButton(icons.IconZap, "快捷输入模板"),
+
+		// 「事务模式」那三颗：文字按钮、无图标，理由见 View 结构里那段注释。
+		// 三颗都建出来，排版时按页签状态只画一到两颗（见 txPlanOf）。
+		TxStart:    components.NewButton("事务", "", components.ButtonText),
+		TxCommit:   components.NewButton("提交", "", components.ButtonText),
+		TxRollback: components.NewButton("回滚", "", components.ButtonText),
 
 		ResultTab:    components.NewChip("结果集 1 (1,024 行)", ""),
+		ResultPrev:   components.NewIconButton(icons.IconChevronLeft, "上一个结果集 (Alt+←)"),
+		ResultNext:   components.NewIconButton(icons.IconChevronRight, "下一个结果集 (Alt+→)"),
+		ResultSetSel: components.NewSelectBox(nil, ""),
 		MessageTab:   components.NewChip("执行消息", ""),
 		ExportResult: components.NewButton("导出", icons.IconExport, components.ButtonTonal),
 		ExportFormat: components.NewSelectBox([]string{"CSV", "XLS", "XLSX"}, ""),
@@ -334,9 +441,13 @@ func NewView() *View {
 		resultCollapse: components.NewIconButton(icons.IconChevronDown, "收起结果框"),
 	}
 	v.ctx, v.cancel = context.WithCancel(context.Background())
-	// 用户可能从没打开过设置中心，熔断行数也要在首次执行前就位。
+	// 用户可能从没打开过设置中心，熔断行数、超时档与空闲回收档也要在首次执行前就位。
 	v.queryRowLimit = config.LoadAppSettings().WithDefaults().EffectiveQueryRowLimit()
+	v.queryTimeoutSec = config.LoadAppSettings().WithDefaults().EffectiveQueryTimeoutSec()
+	v.sessionIdleSec = config.LoadAppSettings().WithDefaults().EffectiveSessionIdleSec()
 	v.Instance.Highlight = true
+	v.ResultPrev.Ghost = true
+	v.ResultNext.Ghost = true
 	v.QueryTab.Selected = true
 	v.ResultTab.Selected = true
 
@@ -352,22 +463,48 @@ func NewView() *View {
 	v.schemaCollapse.Ghost = true
 	v.schemaRefresh.OnClick = v.startRefresh
 	v.schemaCollapse.OnClick = v.toggleSchemaPanel
-	// Environment selectors share one compact toolbar. Opening one closes its
-	// sibling (and the export selector) so menus never overlap or remain stale.
+	// Environment selectors share one compact toolbar: at most one menu is open
+	// at a time. 承重的机制是 SelectBox 自己的整窗透传收起区（select_box.go
+	// layoutDismissArea）——点开别一格时那一下按下先被正在展开那格的收起区接住，它就被
+	// 关掉了；这条已由「展开结果集下拉时导出格式下拉收起」的闸门钉住（同一次变异里把
+	// 下面四格钩子全删，整套闸门仍绿，见 §6.20.5）。所以这里的 OnOpen 是第二道兜底，
+	// 留着是因为 Instance/Schema 两格的候选由资产同步而来，空 APPDATA 的夹具里开不了
+	// 下拉、组件那条路径给它们证不了岗——不是靠它才互斥的，别照抄到别的模块去。
+	// 结果集导航下拉也归这一族，四格一起做，不是只给新格子单开一条。
 	v.Instance.OnOpen = func() {
 		v.Schema.Close()
 		v.ExportFormat.Close()
+		v.ResultSetSel.Close()
 	}
 	v.Schema.OnOpen = func() {
 		v.Instance.Close()
+		v.ExportFormat.Close()
+		v.ResultSetSel.Close()
+	}
+	v.ExportFormat.OnOpen = func() {
+		v.Instance.Close()
+		v.Schema.Close()
+		v.ResultSetSel.Close()
+	}
+	v.ResultSetSel.OnOpen = func() {
+		v.Instance.Close()
+		v.Schema.Close()
 		v.ExportFormat.Close()
 	}
 	v.Execute.OnClick = v.runQuery
 	v.CancelQuery.OnClick = v.cancelQuery
 	v.Format.OnClick = v.formatSQL
+	v.Plan.OnClick = v.runPlan
+	// 三颗事务按钮一律不置灰：禁用态照样登记命中区，灰掉就是又一次「点了没反应」。
+	// 守卫全在点击处理里（beginTxMode／finishTx 各自 v.currentPage() 再判），
+	// 所以没有页签、这一页在跑、档位选了「不保持」三种都各有一句状态栏的话。
+	v.TxStart.OnClick = v.beginTxMode
+	v.TxCommit.OnClick = v.commitTxMode
+	v.TxRollback.OnClick = v.rollbackTxMode
 	v.Execute.Ghost = true
 	v.CancelQuery.Ghost = true
 	v.Format.Ghost = true
+	v.Plan.Ghost = true
 	// Give the SQL editor the larger initial area; the result pane remains
 	// available below and can still be resized with the divider.
 	v.splitterValue = 0.70
@@ -413,6 +550,13 @@ func NewView() *View {
 			page.ShowMessage = false
 		}
 	}
+	v.ResultPrev.OnClick = func() { v.stepResultSet(-1) }
+	v.ResultNext.OnClick = func() { v.stepResultSet(1) }
+	v.ResultSetSel.OnChange = func(index int) {
+		if page := v.currentPage(); page != nil {
+			v.showResultSet(page, index)
+		}
+	}
 	v.MessageTab.OnClick = func() {
 		if page := v.currentPage(); page != nil {
 			page.ShowMessage = true
@@ -447,11 +591,28 @@ func NewView() *View {
 	v.execProcHeaderClose.OnClick = v.closeExecProcedure
 	v.execProcList.Axis = gio.Vertical
 
+	// 快捷输入模板（§6.19）：入口那颗按钮与配置弹窗的控件在这里造好，
+	// 内容等第一次打开弹窗时再由 ensureSQLSnippets 填。
+	v.Snippets.OnClick = v.toggleSnippetDialog
+	v.Snippets.Ghost = true
+	v.snippetKey = components.TextField{Placeholder: "缩写，如 sf / 住院", Width: unit.Dp(120)}
+	v.snippetTitle = components.TextField{Placeholder: "说明（可选）", Width: unit.Dp(190)}
+	v.snippetDialect = components.NewSelectBox(snippetDialectLabels(), "")
+	v.snippetClose = components.NewIconButton(icons.IconX, "关闭 (Esc)")
+	v.snippetClose.Ghost = true
+	v.snippetCancel = components.NewButton("取消", icons.IconX, components.ButtonTonal)
+	v.snippetOK = components.NewButton("确认", icons.IconCheck, components.ButtonFilled)
+	v.snippetClose.OnClick = v.closeSnippetDialog
+	v.snippetCancel.OnClick = v.closeSnippetDialog
+	v.snippetOK.OnClick = v.saveSnippetFromForm
+	v.snippetList.Axis = gio.Vertical
+
 	v.schemaRoot = NewSchemaTree()
 	v.treeClicks = make(map[string]*widget.Clickable)
 	v.schemaRightClicks = make(map[string]*schemaRightClickTarget)
 	v.schemaRowH = make(map[string]int)
 	v.loading = make(map[string]bool)
+	v.loadingEpoch = make(map[string]uint64)
 	v.loadResults = make(chan func(), 16)
 	v.exportResults = make(chan exportCompletion, 4)
 	v.completionCatalogs = make(map[string]*completionCatalog)
@@ -485,6 +646,28 @@ func (v *View) SetQueryRowLimit(limit int) {
 	v.queryRowLimit = limit
 }
 
+// SetQueryTimeoutSec 应用执行超时档位（秒），0 表示不超时。已经在跑的执行不受影响，
+// 下一次点击才按新档位挂看门狗——与上面那条熔断行数是同一条口径。
+// 这里不夹负数：下发方是 settings 的 `EffectiveQueryTimeoutSec()`，它对 nil 与负值
+// 统一回落到默认档（理由写在那个数法里），到这里再夹一次是第二份真值。
+func (v *View) SetQueryTimeoutSec(sec int) {
+	v.queryTimeoutSec = sec
+}
+
+// SetSessionIdleSec 应用「页签保持连接」的空闲回收档位（秒），0 表示不保持（每次执行
+// 结束就断开）。已经在跑的那一次不受影响，下一次点执行才按新档位挂表——与熔断行数、
+// 超时档同一条快照口径。
+//
+// 改档时**不**去动已经活着的会话：把它们当场断开会把用户正在用的那条连接（以及上面的
+// 临时表）没收掉，而改这一档的动机恰恰是"以后别留这么久"。已建的会话在下一次点执行时
+// 按新档位重挂回收计时器（见 sessionFor 的复用分支），于是最长再活一个旧档位的时间就回收。
+// 改成「不保持」是这一条的例外：那之后 sessionFor 不再认领旧会话（下一次点执行走旧路），
+// 旧的这一条就按它自己手上那一档活到点——不是漏关，是"不立刻没收用户正在用的连接"。
+// 这里不夹负数：下发方是 settings 的 `EffectiveSessionIdleSec()`，负值已由它回落到默认档。
+func (v *View) SetSessionIdleSec(sec int) {
+	v.sessionIdleSec = sec
+}
+
 func (v *View) enqueueLoadResult(fn func()) {
 	select {
 	case v.loadResults <- fn:
@@ -509,12 +692,24 @@ func (v *View) Shutdown(ctx context.Context) error {
 	if v.cancel != nil {
 		v.cancel()
 	}
-	if v.queryCancel != nil {
-		v.queryCancel()
+	// 每个页签自己那条执行都要停：搬家之后可以同时有两条在跑，而 Shutdown 只认
+	// 一份共享槽的话，第二条会带着连接活到进程结束为止。Epoch 也要推进，否则
+	// 回投的回调会去写一个正在关闭的页签。
+	for _, p := range v.pages {
+		if p.Cancel != nil {
+			p.Cancel()
+		}
+		p.Cancel = nil
+		p.Running = false
+		p.Epoch++
 	}
 	if v.execProcCancel != nil {
 		v.execProcCancel()
 	}
+	// 页签的独占连接在这里收干净：空闲计时器是挂在时间上的，Shutdown 之后它照样会响，
+	// 而那时没人再消费那条队列；不关的话"退出时关闭所有连接"（§6.15）这一档就漏了
+	// 查询页——热池之外的第二条真实会话。
+	v.dropAllSessions()
 	v.schemaDBMu.Lock()
 	for key, db := range v.schemaDBs {
 		if db != nil {
@@ -647,12 +842,20 @@ func (v *View) toggleResultPanel() {
 	}
 }
 
+// runningTabGuardText 是「这一页还在跑，第二下按下去了也不会动」的那句话。
+// 执行与取计划共用这一句常量而不是各写一份字面量：两颗按钮的守卫是同一个口径，
+// 抄两份的代价是过几轮改出一深一浅两套说法，而那时「点了没反应」又会重新变成读不懂。
+const runningTabGuardText = "这个页签的查询还在执行中，可切到别的页签并行执行，或点「停止」取消"
+
 func (v *View) runQuery() {
-	if v.queryRunning {
-		return
-	}
 	page := v.currentPage()
 	if page == nil {
+		return
+	}
+	// 守卫从「整个 View 只允许一份执行」改成「同一个页签不允许两份」，并且**不再静默返回**：
+	// 以前第二页签点执行既跑不了也没有一句话，这就是 §6.20 第 2 项记的那个 bug 的形状。
+	if page.Running {
+		v.setStatus(runningTabGuardText)
 		return
 	}
 	p := v.profileForPage(page)
@@ -676,43 +879,83 @@ func (v *View) runQuery() {
 		v.setStatus("连接信息错误: " + err.Error())
 		return
 	}
-	ctx, cancel := context.WithCancel(v.lifecycleContext())
-	v.queryCancel = cancel
-	v.queryRunning = true
-	page.Status = "查询执行中..."
+	// 这一句必须排在 sessionFor **之前**：sessionFor 在身份不匹配时会把旧会话关掉再重拨，
+	// 自动提交那一路丢掉的只是一条空转的连接，事务这一路丢掉的是用户改了还没提交的那一批
+	// ——服务端随断连回滚，界面上一个字都不会说。宁可拒绝这一次点击，让它把话说清（口径 5）。
+	if v.sessionIdentityConflict(page, driver, dsn, &queryProfile, scope) {
+		v.setStatus(txGuardRefusal("执行查询"))
+		return
+	}
+	run := v.beginTabRun(page, "查询执行中...")
 	start := time.Now()
-	// 读取发生在后台 goroutine，上限在这里取一次快照，避免与设置回调竞态。
+	// 读取发生在后台 goroutine，上限与超时档都在这里取一次快照，避免与设置回调竞态。
 	rowLimit := v.queryRowLimit
+	// 会话也在这里（UI 线程）按页签取好再把指针带进协程：page.sess 只许这一处写，
+	// 而档位快照、目标变更时关旧留新都跟着这一次点击定，与上面那两档同一条纪律。
+	sess := v.sessionFor(page, driver, dsn, &queryProfile, scope)
 
-	go func(page *QueryPage, profile *config.ConnectionProfile, scope string) {
-		rs, summary, err := v.executeQuery(ctx, driver, dsn, sqlText, profile, scope, rowLimit)
+	go func(page *QueryPage, profile *config.ConnectionProfile, scope string, epoch uint64, sess *pageSession) {
+		// 谁创建谁释放：WithCancel 的子 ctx 会挂进 lifecycleContext 的 children 表，
+		// 只有「停止」按钮、超时看门狗和 Shutdown 会调这个 cancel，正常跑完的那些就永远
+		// 解不掉，每执行一条 SQL 净漏一个节点。finish() 顺手撤掉那条看门狗。
+		defer run.finish()
+		execution, summary, err := v.executeQuery(run.ctx, sess, driver, dsn, sqlText, profile, scope, rowLimit)
 		duration := time.Since(start)
 		v.enqueueLoadResult(func() {
-			v.queryRunning = false
+			// 代际按页签对：关页签会把它 +1，所以回来的结果不会写进一个已被摘掉的页签。
+			if epoch != page.Epoch {
+				return
+			}
+			page.Running = false
+			// 查询已经结束，cancel 再被「取消」按钮调一次没有意义，字段留在这里
+			// 只会被下一轮之前的 cancelQuery 命中。
+			page.Cancel = nil
 			page.Duration = duration
+			// 事务那一格在这里重抄一次，而不是"事务模式没参与执行"：会话可能被这一次
+			// 执行连带关掉（giveBack 的 keep=false 那一路），TxOpen 还留着 true 的话，
+			// 工具栏画出的就是一格指向已结束会话的「未提交」。见 syncTxState。
+			v.syncTxState(page)
 			if err != nil {
 				v.setStatus("查询失败: " + err.Error())
 				page.Status = v.status
 				return
 			}
-			v.applyResult(page, rs)
+			v.applyResults(page, execution.Results)
 			// 文案（含影响行数）由 executionStatusText 一处产出，见它的注释。
-			v.setStatus(executionStatusText(rs, summary, duration))
-			if rs.Truncated {
+			v.setStatus(executionStatusTextForResults(execution.Results, summary, duration))
+			if executionHasTruncated(execution.Results) {
 				// 截断必须写在脸上：排序和导出都只覆盖已读到的行，
 				// 不说明就等于让用户把前 N 行当成全量结果。
 				v.setStatus(fmt.Sprintf("%s（已达行数上限 %d，后续行未读取；可在设置中心调整「默认行数上限」）", v.status, rowLimit))
 			}
 			page.Status = v.status
 		})
-	}(page, &queryProfile, scope)
+	}(page, &queryProfile, scope, run.epoch, sess)
 }
 
+// cancelQuery 停的是**当前页签**那条执行。以前这里读的是一个共享槽 `v.queryCancel`，
+// 所以「切到别的页签点停止」会停掉上一个页签还在跑的查询，而本页签那条动不了。
 func (v *View) cancelQuery() {
-	if v.queryCancel != nil {
-		v.queryCancel()
+	page := v.currentPage()
+	if page == nil || page.Cancel == nil {
+		return
 	}
+	page.Cancel()
 }
+
+// runningPageCount 数一遍正在执行的页签：状态栏那句「执行中」与逐帧续绘的判据都要它，
+// 而它们要的都不是「有没有唯一一份」——搬家之后同时跑两条是允许的。
+func (v *View) runningPageCount() int {
+	n := 0
+	for _, p := range v.pages {
+		if p.Running {
+			n++
+		}
+	}
+	return n
+}
+
+func (v *View) anyQueryRunning() bool { return v.runningPageCount() > 0 }
 
 // execTarget 是一个页签的查询目标摊开后的两格。
 type execTarget struct {
@@ -757,16 +1000,24 @@ func resolveExecTarget(p *config.ConnectionProfile, page *QueryPage) execTarget 
 	return target
 }
 
-func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p *config.ConnectionProfile, scope string, rowLimit int) (ResultSet, executionSummary, error) {
+// withScopedConn 按页签的目标开一条**专用**连接、把作用域切好，再把连接交出去。
+//
+// 执行与取计划两条路径共用这一份，不是省事：作用域切错的形状是"计划说走索引、
+// 执行走的却是另一个库里那张同名表"，两边各抄一份 USE / search_path 迟早会飘。
+//
+// 交出去的那个 `use` 的参数类型是 sessionExecer 而不是 *sql.Conn：与 withSessionConn
+// 同一个签名，调用方那一个闭包两条路都能走。这里交出的**恒是连接**（这一条路上没有事务），
+// 事务是会话那一侧的事（见 pageSession.beginTx）。
+func withScopedConn(ctx context.Context, driver, dsn string, p *config.ConnectionProfile, scope string, use func(exec sessionExecer) error) error {
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
-		return ResultSet{}, executionSummary{}, err
+		return err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return ResultSet{}, executionSummary{}, err
+		return err
 	}
 	defer conn.Close()
 
@@ -777,45 +1028,91 @@ func (v *View) executeQuery(ctx context.Context, driver, dsn, sqlText string, p 
 	// 口径统一在 sessionContextSQL 里。
 	if stmt := sessionContextSQL(p, scope); stmt != "" {
 		if _, err := conn.ExecContext(ctx, stmt); err != nil {
-			return ResultSet{}, executionSummary{}, err
+			return err
 		}
 	}
+	return use(conn)
+}
 
-	statements := splitSQLStatements(sqlText)
-	if len(statements) == 0 {
-		return ResultSet{}, executionSummary{}, fmt.Errorf("未找到可执行的 SQL 语句")
-	}
+// executeQuery 跑一次脚本。sess 是"哪一条页签会话在跑"——会话按页签存（§6.20 第 1 项），
+// 由 UI 线程在点下去那一刻取好带进来（见 sessionFor）；传 nil 就是"这一次不该留会话"，
+// 退回每次执行开一条、用完就丢的旧路（「不保持」档、没有页签归属的入口、测试夹具）。
+func (v *View) executeQuery(ctx context.Context, sess *pageSession, driver, dsn, sqlText string, p *config.ConnectionProfile, scope string, rowLimit int) (executionResult, executionSummary, error) {
 	var (
-		lastResult ResultSet
-		summary    executionSummary
+		execution executionResult
+		summary   executionSummary
 	)
-	for _, stmt := range statements {
-		rs, hasResult, affected, err := executeSQLStatement(ctx, conn, stmt, rowLimit)
-		if err != nil {
-			return ResultSet{}, summary, err
+	err := withSessionConn(ctx, sess, driver, dsn, p, scope, func(conn sessionExecer) error {
+		statements := splitSQLStatementsForProfile(sqlText, p.Type)
+		if len(statements) == 0 {
+			return fmt.Errorf("未找到可执行的 SQL 语句")
 		}
-		summary.Statements++
-		if !isQueryStatement(stmt) {
-			// 写语句的影响行数在这里收口；分派谓词与 executeSQLStatement 用的是同一个，
-			// 不另设布尔量，避免两处口径漂移。
-			summary.DML++
-			summary.RowsAffected += affected
+		dialect := sqlDialectForProfile(p.Type)
+		for i, stmt := range statements {
+			kind := statementKindOfDialect(stmt, dialect)
+			results, affected, err := executeSQLStatementResultsDialect(ctx, conn, stmt, rowLimit, dialect)
+			if err != nil {
+				return err
+			}
+			summary.Statements++
+			if kind == sqlStatementDML {
+				summary.DML++
+				summary.RowsAffected += affected
+			}
+			if len(results) > 0 {
+				// 来源记账（§6.20 第 13 项）：记的是**语句序号**，见 attachStatementOrigin。
+				attachStatementOrigin(results, i+1, stmt)
+				execution.Results = append(execution.Results, results...)
+				summary.ResultSets += len(results)
+			}
 		}
-		if hasResult {
-			lastResult = rs
+		return nil
+	})
+	if err != nil {
+		return executionResult{}, summary, err
+	}
+	if len(execution.Results) > 0 {
+		execution.ResultSet = execution.Results[len(execution.Results)-1]
+	}
+	return execution, summary, nil
+}
+
+func executionHasTruncated(results []ResultSet) bool {
+	for _, result := range results {
+		if result.Truncated {
+			return true
 		}
 	}
-	return lastResult, summary, nil
+	return false
 }
 
 // executionStatusText 是一次执行的状态栏文案。抽成纯函数是为了让闸门能直接断
 // 「影响行数有没有被报出来」——这段文案原先就地拼在 runQuery 的闭包里，而
 // RowsAffected 在更上游就被丢掉了，所以错了也没人看得见。
+//
+// 保留这个单结果包装器是为了让旧调用方继续按「给一个结果集」使用；真实执行路径
+// 走 executionStatusTextForResults，避免 executionResult.ResultSet 兼容字段保存的
+// 「最后一个结果集」与界面默认显示的「第一个结果集」对不上。
 func executionStatusText(rs ResultSet, s executionSummary, d time.Duration) string {
+	return executionStatusTextForResults([]ResultSet{rs}, s, d)
+}
+
+func executionStatusTextForResults(results []ResultSet, s executionSummary, d time.Duration) string {
 	elapsed := d.Milliseconds()
+	rs := ResultSet{}
+	if len(results) > 0 {
+		// applyResults 默认显示第一个结果集，状态栏也以它为「当前显示」。
+		rs = results[0]
+	}
+	resultSets := s.ResultSets
+	if resultSets < len(results) {
+		resultSets = len(results)
+	}
 	rows, cols := len(rs.Rows), len(rs.Columns)
 	if cols == 0 {
 		switch {
+		case resultSets > 1:
+			return fmt.Sprintf("查询成功: %d 个结果集，当前结果集无行数据，耗时 %d ms", resultSets, elapsed)
 		case s.DML > 0 && s.Statements > 1:
 			return fmt.Sprintf("执行成功: %d 条语句，影响 %d 行，耗时 %d ms", s.Statements, s.RowsAffected, elapsed)
 		case s.DML > 0:
@@ -828,8 +1125,16 @@ func executionStatusText(rs ResultSet, s executionSummary, d time.Duration) stri
 	}
 	if s.DML > 0 {
 		// 混合脚本（先写后查）：结果集与影响行数都是真话，两个都要报。
+		if resultSets > 1 {
+			return fmt.Sprintf("查询成功: %d 个结果集，%d 条语句，当前显示 %d 行，%d 列（其中 %d 条写语句影响 %d 行），耗时 %d ms",
+				resultSets, s.Statements, rows, cols, s.DML, s.RowsAffected, elapsed)
+		}
 		return fmt.Sprintf("查询成功: %d 条语句，%d 行，%d 列（其中 %d 条写语句影响 %d 行），耗时 %d ms",
 			s.Statements, rows, cols, s.DML, s.RowsAffected, elapsed)
+	}
+	if resultSets > 1 {
+		return fmt.Sprintf("查询成功: %d 个结果集，%d 条语句，当前显示 %d 行，%d 列，耗时 %d ms",
+			resultSets, s.Statements, rows, cols, elapsed)
 	}
 	if s.Statements > 1 {
 		return fmt.Sprintf("查询成功: %d 条语句，%d 行，%d 列，耗时 %d ms", s.Statements, rows, cols, elapsed)
@@ -894,39 +1199,123 @@ func isOracleNonSchemaTarget(dbName string, p *config.ConnectionProfile) bool {
 }
 
 func (v *View) applyResult(page *QueryPage, rs ResultSet) {
-	rs = normalizeResultSet(rs)
-	cols := make([]components.Column, 0, len(rs.Columns)+1)
-	cols = append(cols, components.Column{Title: "#", Width: unit.Dp(40), Mono: true, Sortable: true})
-	for _, c := range rs.Columns {
-		// 不设 Width/Flex 即自适应列：按结果内容测量宽度，超过上限显示省略号，
-		// 表头边界拖动后转为固定宽度。
-		// 「#」那一列刻意不开筛选：它装的是显示行号，不是数据。
-		cols = append(cols, components.Column{Title: c.Name, Sortable: true, Filterable: true})
+	if len(rs.Columns) == 0 && len(rs.Rows) == 0 && !rs.Truncated {
+		v.applyResults(page, nil)
+		return
 	}
-	rows := make([]components.Row, 0, len(rs.Rows))
-	var textBytes int64
-	for i, line := range rs.Rows {
-		for _, cell := range line {
-			textBytes += int64(len(cell))
+	v.applyResults(page, []ResultSet{rs})
+}
+
+func (v *View) applyResults(page *QueryPage, results []ResultSet) {
+	if page == nil {
+		return
+	}
+	views := make([]queryResultView, 0, len(results))
+	for _, raw := range results {
+		rs := normalizeResultSet(raw)
+		cols := make([]components.Column, 0, len(rs.Columns)+1)
+		cols = append(cols, components.Column{Title: "#", Width: unit.Dp(40), Mono: true, Sortable: true})
+		for _, c := range rs.Columns {
+			// 不设 Width/Flex 即自适应列：按结果内容测量宽度，超过上限显示省略号，
+			// 表头边界拖动后转为固定宽度。
+			// 「#」那一列刻意不开筛选：它装的是显示行号，不是数据。
+			cols = append(cols, components.Column{Title: c.Name, Sortable: true, Filterable: true})
 		}
-		cells := append([]string{strconv.Itoa(i + 1)}, line...)
-		rows = append(rows, components.Row{Cells: cells})
+		rows := make([]components.Row, 0, len(rs.Rows))
+		var textBytes int64
+		for i, line := range rs.Rows {
+			for _, cell := range line {
+				textBytes += int64(len(cell))
+			}
+			cells := append([]string{strconv.Itoa(i + 1)}, line...)
+			rows = append(rows, components.Row{Cells: cells})
+		}
+		grid := components.NewDataGrid(cols, rows)
+		grid.OnCellCopy = func(string) {
+			v.setStatus("已复制字段结果")
+			page.Status = v.status
+		}
+		grid.OnColumnCopy = func(name string) {
+			v.setStatus("已复制列名 " + name)
+			page.Status = v.status
+		}
+		// 换结果是另一份数据：沿用旧排序会把新表按一个语义无关的列排好，
+		// 而列数可能变少，越界的排序列与旧列名下的筛选条件尤其不能留。
+		grid.SetSort(-1, true)
+		grid.ClearFilters()
+		// QueryPage.Result 只保留列元数据，行文本由 Grid 唯一持有。
+		// 来源语句的两项也留在这里：序号是一个 int，摘要是 statementPreview 夹过的
+		// 48 rune 上限串，与行数同量级的一点点，不构成第二份数据副本。
+		metadata := ResultSet{
+			Columns: rs.Columns, Truncated: rs.Truncated,
+			Statement: rs.Statement, StatementText: rs.StatementText,
+		}
+		views = append(views, queryResultView{
+			Result: metadata, Grid: grid, Rows: len(rs.Rows), Bytes: textBytes,
+		})
 	}
-	// Truncated 必须留在页上：「结果集 1」页签的文案每帧由 layoutResultBand 重算，
-	// 只在这里写一次带后缀的标签会被下一帧的无后缀版本冲掉。曾经就是这样——
-	// 「·已截断」从来没在屏幕上出现过，而 §6.3.2 以为已经做对了。
-	page.Result = ResultSet{Columns: rs.Columns, Truncated: rs.Truncated}
-	page.ResultRows = len(rs.Rows)
-	page.ResultBytes = textBytes
-	page.Grid.Columns = cols
-	page.Grid.Rows = rows
-	// 换结果是另一份数据：沿用旧排序会把新表按一个语义无关的列排好，
-	// 而列数可能变少，越界的排序列与旧列名下的筛选条件尤其不能留——后者会把
-	// 新结果的第一行直接藏掉，看起来就像「查询没返回数据」。
-	page.Grid.SetSort(-1, true)
-	page.Grid.ClearFilters()
+	page.ResultSets = views
+	page.ActiveResultSet = 0
 	page.ShowMessage = false
-	v.ResultTab.Label = resultTabLabel(page)
+	if len(views) == 0 {
+		if page.Grid == nil {
+			page.Grid = components.NewDataGrid(nil, nil)
+		}
+		page.Grid.Columns = nil
+		page.Grid.Rows = nil
+		page.Grid.SetSort(-1, true)
+		page.Grid.ClearFilters()
+		page.Result = ResultSet{}
+		page.ResultRows = 0
+		page.ResultBytes = 0
+	} else {
+		v.setActiveResultSet(page, 0)
+	}
+	if v.ResultTab != nil {
+		v.ResultTab.Label = resultTabLabel(page)
+	}
+}
+
+func (v *View) setActiveResultSet(page *QueryPage, index int) {
+	if page == nil || index < 0 || index >= len(page.ResultSets) {
+		return
+	}
+	view := &page.ResultSets[index]
+	page.ActiveResultSet = index
+	page.Result = view.Result
+	page.ResultRows = view.Rows
+	page.ResultBytes = view.Bytes
+	page.Grid = view.Grid
+	page.ShowMessage = false
+	if v.ResultTab != nil {
+		v.ResultTab.Label = resultTabLabel(page)
+	}
+}
+
+// showResultSet 是三条切换路径（上一个 / 下一个 / 下拉选行）唯一的落点：
+// 换活动结果集、把「切到了第几个、几行、来自第几条语句」写进状态栏。
+// 状态栏文案只在用户主动切换时刷新——执行结束时 applyResults 已经写过执行摘要，
+// 把切换文案塞进那条路径会盖掉耗时。
+func (v *View) showResultSet(page *QueryPage, index int) {
+	if page == nil || index < 0 || index >= len(page.ResultSets) {
+		return
+	}
+	before := page.ActiveResultSet
+	v.setActiveResultSet(page, index)
+	if page.ActiveResultSet != before {
+		v.setStatus(resultSetSwitchText(index, page.ResultSets))
+		page.Status = v.status
+	}
+}
+
+// stepResultSet 处理「上一个 / 下一个」。少于两个结果集时直接返回：
+// 只有一份结果时这两个按钮本就禁用，键盘快捷键也不该把状态栏刷成「已显示结果集 1/1」。
+func (v *View) stepResultSet(delta int) {
+	page := v.currentPage()
+	if page == nil || len(page.ResultSets) < 2 {
+		return
+	}
+	v.showResultSet(page, shiftResultSet(page.ActiveResultSet, len(page.ResultSets), delta))
 }
 
 // resultTabLabel 是「结果集 1」页签文案的**唯一**来源。applyResult 写一次、
@@ -935,7 +1324,19 @@ func resultTabLabel(page *QueryPage) string {
 	if page == nil {
 		return "结果集 1"
 	}
-	return fmt.Sprintf("结果集 1 (%d 行%s)", page.ResultRows, truncatedSuffix(page.Result.Truncated))
+	total := len(page.ResultSets)
+	if total < 1 {
+		total = 1
+	}
+	index := page.ActiveResultSet + 1
+	if index < 1 || index > total {
+		index = 1
+	}
+	prefix := fmt.Sprintf("结果集 %d", index)
+	if total > 1 {
+		prefix = fmt.Sprintf("结果集 %d/%d", index, total)
+	}
+	return fmt.Sprintf("%s (%d 行%s)", prefix, page.ResultRows, truncatedSuffix(page.Result.Truncated))
 }
 
 // truncatedSuffix 是结果被行数上限熔断时常驻在页签标题上的标记。
@@ -955,13 +1356,26 @@ func (v *View) MemoryReport() string {
 	var rows, cols int
 	var resultBytes, gridBytes int64
 	for _, p := range v.pages {
-		rows += p.ResultRows
-		if n := len(p.Result.Columns); n > cols {
-			cols = n
+		if len(p.ResultSets) == 0 {
+			rows += p.ResultRows
+			if n := len(p.Result.Columns); n > cols {
+				cols = n
+			}
+			resultBytes += p.ResultBytes
+			if p.Grid != nil {
+				gridBytes += p.Grid.TextBytes()
+			}
+			continue
 		}
-		resultBytes += p.ResultBytes
-		if p.Grid != nil {
-			gridBytes += p.Grid.TextBytes()
+		for _, result := range p.ResultSets {
+			rows += result.Rows
+			if n := len(result.Result.Columns); n > cols {
+				cols = n
+			}
+			resultBytes += result.Bytes
+			if result.Grid != nil {
+				gridBytes += result.Grid.TextBytes()
+			}
 		}
 	}
 	var entities, fields int
@@ -990,7 +1404,7 @@ func (v *View) formatSQL() {
 		return
 	}
 	caretStart, _ := page.Editor.Selection()
-	formatted := textformat.FormatSQL(sqlText)
+	formatted := textformat.FormatSQL(sqlText, sqlDialectOf(v.profileForPage(page)))
 	page.Editor.SetText(formatted)
 	if n := len([]rune(formatted)); caretStart >= 0 && caretStart <= n {
 		page.Editor.SetCaret(caretStart, caretStart)
@@ -1001,8 +1415,18 @@ func (v *View) formatSQL() {
 }
 
 func (v *View) loadSchema() {
+	v.schemaLoadEpoch++
 	v.closeSchemaDBs()
 	v.schemaRoot = v.newConnectionSchemaRoot()
+	v.schemaSearchLast = ""
+	v.schemaSearchLoading = false
+	v.refreshing = false
+	v.reexpand = nil
+	// loadSchema replaces the whole tree (for example after switching assets).
+	// Drop loading markers from the old tree as well; an old callback is allowed
+	// to finish, but must not keep the new tree in a perpetual loading state.
+	v.loading = make(map[string]bool)
+	v.loadingEpoch = make(map[string]uint64)
 	v.invalidateSchemaRows()
 	v.syncDatabaseOptions()
 }
@@ -1031,21 +1455,21 @@ func (v *View) schemaDBFor(profile *config.ConnectionProfile) (*sql.DB, error) {
 	if profile == nil {
 		return nil, fmt.Errorf("missing connection profile")
 	}
-	name := profile.Name
+	driver, dsn, err := v.buildDSN(profile)
+	if err != nil {
+		return nil, err
+	}
+	cacheKey := schemaDBCacheKey(profile, driver, dsn)
 	v.schemaDBMu.Lock()
 	defer v.schemaDBMu.Unlock()
 	if v.schemaDBs == nil {
 		v.schemaDBs = make(map[string]*sql.DB)
 	}
-	if db := v.schemaDBs[name]; db != nil {
-		diagnostics.Schemaf("db.cache_hit connection=%q type=%s", name, profile.Type)
+	if db := v.schemaDBs[cacheKey]; db != nil {
+		diagnostics.Schemaf("db.cache_hit connection=%q type=%s", profile.Name, profile.Type)
 		return db, nil
 	}
 	started := time.Now()
-	driver, dsn, err := v.buildDSN(profile)
-	if err != nil {
-		return nil, err
-	}
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
 		return nil, err
@@ -1055,9 +1479,23 @@ func (v *View) schemaDBFor(profile *config.ConnectionProfile) (*sql.DB, error) {
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(2)
 	db.SetConnMaxLifetime(15 * time.Minute)
-	v.schemaDBs[name] = db
-	diagnostics.Schemaf("db.pool_created connection=%q type=%s elapsed_ms=%d", name, profile.Type, time.Since(started).Milliseconds())
+	v.schemaDBs[cacheKey] = db
+	diagnostics.Schemaf("db.pool_created connection=%q type=%s elapsed_ms=%d", profile.Name, profile.Type, time.Since(started).Milliseconds())
 	return db, nil
+}
+
+// schemaDBCacheKey is derived from the complete DSN rather than only the
+// profile name. Editing host, port, credentials, database, SSL, or Oracle
+// service settings must force a new metadata pool.
+func schemaDBCacheKey(profile *config.ConnectionProfile, driver, dsn string) string {
+	name := ""
+	typ := config.ProfileType("")
+	if profile != nil {
+		name = profile.Name
+		typ = profile.Type
+	}
+	sum := sha256.Sum256([]byte(string(typ) + "\x00" + name + "\x00" + driver + "\x00" + dsn))
+	return name + "\x00" + hex.EncodeToString(sum[:])
 }
 
 // metadataNeedsScopedDial 报告「读这个作用域的目录要不要另开一条连接」。
@@ -1201,15 +1639,32 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 	}
 	started := time.Now()
 	diagnostics.Schemaf("expand.begin path=%q type=%s node=%q connection=%q loaded=%t expanded=%t", path, node.NodeType, node.Name, p.Name, node.Loaded, node.Expanded)
+	if v.loading == nil {
+		v.loading = make(map[string]bool)
+	}
+	if v.loadingEpoch == nil {
+		v.loadingEpoch = make(map[string]uint64)
+	}
 	v.loading[path] = true
 	node.Expanded = true
 	profile := *p
+	root := v.schemaRoot
+	epoch := v.schemaLoadEpoch
+	v.loadingEpoch[path] = epoch
 
 	go func() {
 		workerStarted := time.Now()
 		children, ok := v.loadNodeChildrenData(v.lifecycleContext(), node, &profile)
 		diagnostics.Schemaf("expand.worker.done path=%q type=%s ok=%t children=%d elapsed_ms=%d", path, node.NodeType, ok, len(children), time.Since(workerStarted).Milliseconds())
 		v.enqueueLoadResult(func() {
+			if epoch != v.schemaLoadEpoch || root != v.schemaRoot {
+				// A newer tree/request may already own the same path. Only
+				// clear the marker if it is still ours.
+				v.clearSchemaLoading(path, epoch)
+				// A refresh/loadSchema replaced the tree while this request was
+				// in flight. Never mutate the new tree's loading/reexpand state.
+				return
+			}
 			if ok {
 				assignSchemaConnection(children, node.Connection)
 				node.Children = children
@@ -1237,7 +1692,7 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 				// Loading does not add visible children on failure. The row itself
 				// reads the node state and will be repainted by the queued result.
 			}
-			delete(v.loading, path)
+			v.clearSchemaLoading(path, epoch)
 			diagnostics.Schemaf("expand.ui.done path=%q type=%s ok=%t children=%d total_ms=%d", path, node.NodeType, ok, len(node.Children), time.Since(started).Milliseconds())
 			// 原地刷新是逐层恢复的：这一层挂上之后，才轮到「刷新前展开过的」下一层。
 			v.resumeSchemaReexpand()
@@ -1245,9 +1700,23 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 	}()
 }
 
+func (v *View) clearSchemaLoading(path string, epoch uint64) {
+	if v.loadingEpoch[path] != epoch {
+		return
+	}
+	delete(v.loading, path)
+	delete(v.loadingEpoch, path)
+}
+
 type schemaSearchUpdate struct {
 	node     *SchemaNode
 	children []*SchemaNode
+	profile  config.ConnectionProfile
+}
+
+type schemaSearchTarget struct {
+	node    *SchemaNode
+	profile config.ConnectionProfile
 }
 
 // maybeStartGlobalSchemaSearch eagerly indexes unloaded branches in the
@@ -1266,38 +1735,66 @@ func (v *View) maybeStartGlobalSchemaSearch() {
 	v.schemaSearchLast = query
 	v.schemaSearchLoading = true
 	root := v.schemaRoot
-	profile := v.selectedProfile()
-	if root == nil || profile == nil {
+	if root == nil {
 		v.schemaSearchLoading = false
 		return
 	}
-	profileCopy := *profile
-	go func(query string, root *SchemaNode, profile *config.ConnectionProfile) {
+	// 先在 UI 线程把「当前已物化的树」里待加载的分支快照出来，再交给后台取数。
+	// 后台协程绝不能再解引用活树上的 Children/Loaded：展开结果会在 UI 线程改写
+	// 它们（见 expandNode 尾部的 runOnUI），两条协程并发读写同一批字段能撕裂出
+	// 长度与指针不匹配的切片头，遍历时就变成乱读甚至 panic。快照把「读活树」这一
+	// 步留在 UI 线程、与写入天然串行；返回的 target 节点之后只被读身份字段
+	// （NodeType/Database/Schema/Name 建好即不变），取回的新节点又是本协程私有的，
+	// 于是整段递归都只碰私有数据。
+	nodes := collectSchemaSearchTargets(root)
+	targets := make([]schemaSearchTarget, 0, len(nodes))
+	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
+		profile := v.profileByName(node.Connection)
+		if profile == nil && node.Connection == "" {
+			// 兼容旧缓存树中没有 Connection 字段的节点；新树的每个
+			// 分支都带有明确归属，不会走这个退路。
+			profile = v.selectedProfile()
+		}
+		if profile == nil {
+			continue
+		}
+		targets = append(targets, schemaSearchTarget{node: node, profile: *profile})
+	}
+	if len(targets) == 0 {
+		v.schemaSearchLoading = false
+		return
+	}
+	go func(query string, targets []schemaSearchTarget) {
 		updates := make([]schemaSearchUpdate, 0, 64)
-		var walk func(*SchemaNode)
-		walk = func(node *SchemaNode) {
+		var fetch func(*SchemaNode, *config.ConnectionProfile)
+		fetch = func(node *SchemaNode, profile *config.ConnectionProfile) {
 			if node == nil {
 				return
 			}
-			if node.NodeType != "connection" && !node.Loaded &&
-				(node.NodeType == "database" || node.NodeType == "schema" ||
-					node.NodeType == "tables" || node.NodeType == "views" ||
-					node.NodeType == "functions" || node.NodeType == "procedures") {
+			if schemaSearchLoadable(node.NodeType) && !node.Loaded {
 				children, ok := v.loadNodeChildrenData(v.lifecycleContext(), node, profile)
 				if !ok {
 					return
 				}
-				updates = append(updates, schemaSearchUpdate{node: node, children: children})
+				assignSchemaConnection(children, profile.Name)
+				updates = append(updates, schemaSearchUpdate{
+					node: node, children: children, profile: *profile,
+				})
 				for _, child := range children {
-					walk(child)
+					fetch(child, profile)
 				}
 				return
 			}
 			for _, child := range node.Children {
-				walk(child)
+				fetch(child, profile)
 			}
 		}
-		walk(root)
+		for i := range targets {
+			fetch(targets[i].node, &targets[i].profile)
+		}
 		v.enqueueLoadResult(func() {
 			if v.schemaRoot == root && v.schemaSearchLast == query {
 				for _, update := range updates {
@@ -1308,7 +1805,7 @@ func (v *View) maybeStartGlobalSchemaSearch() {
 					update.node.Loaded = true
 					update.node.Expanded = true
 					update.node.Count = len(update.children)
-					v.registerCompletionEntities(profile, update.node, update.children)
+					v.registerCompletionEntities(&update.profile, update.node, update.children)
 				}
 				v.invalidateSchemaRows()
 			}
@@ -1316,7 +1813,38 @@ func (v *View) maybeStartGlobalSchemaSearch() {
 				v.schemaSearchLoading = false
 			}
 		})
-	}(query, root, &profileCopy)
+	}(query, targets)
+}
+
+// schemaSearchLoadable 报告某个节点类型是否「能靠 loadNodeChildrenData 往下展开一层」。
+func schemaSearchLoadable(nodeType string) bool {
+	switch nodeType {
+	case "connection", "database", "schema", "tables", "views", "functions", "procedures":
+		return true
+	}
+	return false
+}
+
+// collectSchemaSearchTargets 在 UI 线程遍历当前已物化的对象树，收集所有「可加载但
+// 尚未加载」的分支节点。跑在 UI 线程上意味着它与展开结果的写入天然互斥；命中的节点
+// 不再向下走（它本就还没物化出子节点），其子树由后台 fetch 现取现递归。
+func collectSchemaSearchTargets(root *SchemaNode) []*SchemaNode {
+	var out []*SchemaNode
+	var walk func(*SchemaNode)
+	walk = func(node *SchemaNode) {
+		if node == nil {
+			return
+		}
+		if schemaSearchLoadable(node.NodeType) && !node.Loaded {
+			out = append(out, node)
+			return
+		}
+		for _, child := range node.Children {
+			walk(child)
+		}
+	}
+	walk(root)
+	return out
 }
 
 // completionCatalogKey 决定「哪两个作用域共用同一份补全缓存」。参数与 QueryPage 的
@@ -1341,6 +1869,9 @@ func (v *View) completionCatalog(profile *config.ConnectionProfile, database, sc
 	catalog := v.completionCatalogs[key]
 	if catalog == nil {
 		catalog = newCompletionCatalog()
+		// 目录按 (资产, 库, Schema) 建，键里已经含了引擎，所以方言在这一步一次定掉；
+		// 不在补全状态上定，是因为同一页签可以换资产，换了就换一份目录。
+		catalog.dialect = sqlDialectOf(profile)
 		v.completionCatalogs[key] = catalog
 	}
 	return catalog
@@ -1431,9 +1962,13 @@ func (v *View) loadCompletionColumns(parent context.Context, profile *config.Con
 	var rows *sql.Rows
 	switch profile.Type {
 	case config.ProfileMSSQL:
-		conn, err := db.Conn(ctx)
-		if err != nil {
-			return nil, err
+		// connErr 不能叫 err：case 子句是新作用域，用 := 复用 err 会遮蔽外层那个，
+		// 下面 1463 行的判空就永远读到 nil，rows 为 nil 时 defer rows.Close() 直接
+		// 空指针解引用（*sql.Rows.Close 要拿 closemu），而且这条跑在补全协程里，
+		// 崩的是整个进程。
+		conn, connErr := db.Conn(ctx)
+		if connErr != nil {
+			return nil, connErr
 		}
 		defer conn.Close()
 		if database != "" {
@@ -2041,9 +2576,14 @@ func (v *View) currentPage() *QueryPage {
 	return v.pages[v.activePage]
 }
 
+// pageIDSeq 给页签 ID 兜一个单调剂数：只用时间戳的话，同一 tick 里连点两次「+」
+// 会造出两个同 ID 的页签，而 switchPage/closePage/pageChips 全都按 ID 找——
+// 第一个匹配者赢，于是第二页既关不掉、也切不到，页签胶囊还会互相顶掉。
+var pageIDSeq atomic.Uint64
+
 func (v *View) newPage(title, sqlText string) *QueryPage {
 	page := &QueryPage{
-		ID:         fmt.Sprintf("page_%d", time.Now().UnixNano()),
+		ID:         fmt.Sprintf("page_%d_%d", time.Now().UnixNano(), pageIDSeq.Add(1)),
 		Title:      title,
 		Connection: v.currentProfileName(),
 		Database:   v.Schema.Current(),
@@ -2146,10 +2686,20 @@ func (v *View) OpenBlankQuery() {
 }
 
 // StatusText 底部状态栏实时状态：执行态 + 绑定数据源 + 页签数。
+// 执行态按**当前页签**给（搬家前是全窗口一份），多个页签同时在跑时把数量也报出来——
+// 否则「这一页在跑吗」这个问题只有切过去才知道答案。
 func (v *View) StatusText() string {
 	state := "就绪"
-	if v.queryRunning {
-		state = "执行中…"
+	switch running := v.runningPageCount(); {
+	case running > 1:
+		state = fmt.Sprintf("执行中…（%d 个页签）", running)
+	case running == 1:
+		if page := v.currentPage(); page != nil && page.Running {
+			state = "执行中…"
+		} else {
+			// 在跑的不是眼前这一页：切过去才看得见，所以这里先说清楚。
+			state = "另一页签执行中…"
+		}
 	}
 	conn := v.currentProfileName()
 	ds := "未绑定数据源"
@@ -2242,6 +2792,24 @@ func (v *View) confirmClosePage() {
 func (v *View) closePage(id string) {
 	for i, p := range v.pages {
 		if p.ID == id {
+			if p.Running {
+				// Closing the editor must terminate the database request. The
+				// epoch invalidates the eventual callback before the page is
+				// removed, so it cannot write into a detached page or clear a
+				// later query's cancellation function.
+				p.Epoch++
+				if p.Cancel != nil {
+					p.Cancel()
+				}
+				p.Cancel = nil
+				p.Running = false
+			}
+			// 页签的独占连接跟着页签走：断开它，服务端就回滚那条会话里没提交的东西
+			// （与「不保持」那一档同一条语义）。用户已经把这页关了，这里没法再问
+			// "要不要保留"，而留着一条没人认领的会话到空闲档到点才是更坏的选择。
+			// 那一次执行还在收尾路上时 dropSession 不硬抢这条连接（见它的 busy 分支）：
+			// 它只落一个「该关了」的标记，等 giveBack 自己把连接放掉。
+			v.dropPageSession(p)
 			v.pages = append(v.pages[:i], v.pages[i+1:]...)
 			if v.activePage >= len(v.pages) {
 				v.activePage = len(v.pages) - 1
@@ -2274,13 +2842,17 @@ func (v *View) exportResult() {
 	}
 	dir := filepath.Join(home, "Downloads")
 	_ = os.MkdirAll(dir, 0o700)
-	path := exportTargetPath(dir, format, time.Now())
+	// 导出口径不变：**导出＝屏幕上这一份**（待拍 ③「不让位」）。这里补的只是命名，
+	// 让一次执行产出多份结果时说得出落盘的是当前这一份，而不是碰巧的第一份。
+	total, ordinal := len(page.ResultSets), page.ActiveResultSet+1
+	path := exportTargetPath(dir, format, exportSetSuffix(total, ordinal), time.Now())
 	exportPage := snapshotExportPage(page)
 	targetPage := page
+	label := exportSetLabel(total, ordinal)
 	v.exportRunning = true
 	v.setStatus("正在导出...")
 	page.Status = v.status
-	go func(page, target *QueryPage, format, path string) {
+	go func(page, target *QueryPage, format, path, label string) {
 		var err error
 		switch format {
 		case "CSV":
@@ -2293,13 +2865,13 @@ func (v *View) exportResult() {
 			err = exportResultCSV(path, page)
 		}
 		select {
-		case v.exportResults <- exportCompletion{page: target, path: path, err: err}:
+		case v.exportResults <- exportCompletion{page: target, path: path, label: label, err: err}:
 			if v.invalidate != nil {
 				v.invalidate()
 			}
 		case <-v.lifecycleContext().Done():
 		}
-	}(exportPage, targetPage, format, path)
+	}(exportPage, targetPage, format, path, label)
 }
 
 func (v *View) drainExportResults() {
@@ -2310,7 +2882,7 @@ func (v *View) drainExportResults() {
 			if result.err != nil {
 				v.setStatus("导出失败: " + result.err.Error())
 			} else {
-				v.setStatus("已导出: " + result.path)
+				v.setStatus(exportDoneText(result.label, result.path))
 			}
 			if result.page != nil {
 				result.page.Status = v.status
@@ -2357,7 +2929,6 @@ func exportResultCSV(path string, page *QueryPage) error {
 	}
 	defer f.Close()
 	w := csv.NewWriter(f)
-	defer w.Flush()
 	if len(page.Grid.Columns) > 0 {
 		header := make([]string, len(page.Grid.Columns))
 		for i, c := range page.Grid.Columns {
@@ -2372,6 +2943,10 @@ func exportResultCSV(path string, page *QueryPage) error {
 			return err
 		}
 	}
+	// Flush 不能 defer：defer 在 return w.Error() 把值取走之后才跑，最后一整块
+	// 缓冲（磁盘满、共享盘掉线）的写错误永远进不了返回值，界面照样报「已导出」，
+	// 操作员拿到的是缺尾甚至空的文件。
+	w.Flush()
 	return w.Error()
 }
 
@@ -2401,12 +2976,15 @@ func exportResultXLS(path string, page *QueryPage) error {
 	return os.WriteFile(path, []byte(b.String()), 0o600)
 }
 
-// exportTargetPath 在 dir 下按 `query_<unix>.<ext>` 起名，**重名时追加编号**。
+// exportTargetPath 在 dir 下按 `query_<unix>[后缀].<ext>` 起名，**重名时追加编号**。
 // 与 SFTP 下载同一条规矩：不覆盖已有文件。文件名只到秒，同一秒里连续导出两次
 // 会撞名，而「再导一次」的语义偏偏就是「拿新数据」，静默盖掉前一份最不该发生。
-func exportTargetPath(dir, format string, now time.Time) string {
+//
+// suffix 由 exportSetSuffix 给出（`_set2`）：一次执行产出多份结果时，两份文件不能
+// 都叫同一个名字。为空时文件名与改动前逐字节相同。
+func exportTargetPath(dir, format, suffix string, now time.Time) string {
 	ext := strings.ToLower(format)
-	base := fmt.Sprintf("query_%d", now.Unix())
+	base := fmt.Sprintf("query_%d%s", now.Unix(), suffix)
 	candidate := filepath.Join(dir, base+"."+ext)
 	for i := 1; i < 1000; i++ {
 		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
@@ -2589,30 +3167,14 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	editorTextSize = theme.CurrentEditorTextSize()
 	editorLinePitch = theme.CurrentEditorLineHeight()
 	tabOverflowWasOpen := v.tabOverflowOpen
-	// A SelectBox is rendered in a local overlay, so it cannot observe a
-	// pointer press outside its own bounds. The page-level pass-through target
-	// closes the export menu whenever another control receives a press.
-	if v.ExportFormat.Open() || v.Instance.Open() || v.Schema.Open() {
-		// Keep PassOp scoped to the dismiss listener. Applying it to the whole
-		// page also makes ordinary buttons pass-through, so a menu click can
-		// reach the table row underneath and close itself before running.
-		pass := pointer.PassOp{}.Push(gtx.Ops)
-		event.Op(gtx.Ops, &v.dismissTag)
-		pass.Pop()
-		for {
-			e, ok := gtx.Event(pointer.Filter{Target: &v.dismissTag, Kinds: pointer.Press})
-			if !ok {
-				break
-			}
-			if _, ok := e.(pointer.Event); ok {
-				v.ExportFormat.Close()
-				v.Instance.Close()
-				v.Schema.Close()
-			}
-		}
-	}
+	// 这里**不再**铺页级收起区：SelectBox 已经各自带整窗透传收起区（layoutDismissArea），
+	// 而页级那一块没有「按下落在主框内不算点外面」那道豁免（组件自己的有，见
+	// select_box.go processDismiss），于是点已展开的下拉时它先把弹层关掉、主框在抬起那一帧
+	// 又判成「未开→开」——点一下关不掉。删掉后本包全量闸门仍绿，收起改由组件那条路径负责。
 	v.processButtons(gtx)
-	if v.execProcOpen {
+	if v.snippetOpen {
+		v.processSnippetKeys(gtx)
+	} else if v.execProcOpen {
 		v.processExecProcKeys(gtx)
 	} else if v.schemaRenameOpen {
 		v.processSchemaRenameKeys(gtx)
@@ -2626,9 +3188,9 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// Keep the environment indicator bound to the active tab even when the
 	// object browser finishes loading metadata asynchronously.
 	v.syncDatabaseOptions()
-	modalVisible := v.confirmClose || v.schemaRenameOpen || v.execProcOpen
+	modalVisible := v.confirmClose || v.schemaRenameOpen || v.execProcOpen || v.snippetOpen
 	// 有异步加载任务时持续刷新，以便加载完成后立即显示结果并隐藏 loading。
-	if v.queryRunning || v.exportRunning || v.schemaDDLRunning || v.schemaSourceRunning || v.schemaRenameBusy || v.execProcReading || v.execProcBusy || len(v.loading) > 0 || v.schemaSearchLoading || v.completionWorkPending() {
+	if v.anyQueryRunning() || v.exportRunning || v.schemaDDLRunning || v.schemaSourceRunning || v.schemaRenameBusy || v.execProcReading || v.execProcBusy || len(v.loading) > 0 || v.schemaSearchLoading || v.completionWorkPending() {
 		gtx.Execute(op.InvalidateCmd{At: time.Now().Add(100 * time.Millisecond)})
 	}
 	dims := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
@@ -2673,6 +3235,13 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		})
 	}
 	v.execProcModal.Visible = false
+	if v.snippetOpen {
+		v.snippetModal.Visible = true
+		return v.snippetModal.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSnippetModal(gtx, th)
+		})
+	}
+	v.snippetModal.Visible = false
 	return dims
 }
 
@@ -2738,6 +3307,37 @@ func (v *View) processEditorShortcuts(gtx gio.Context, page *QueryPage) {
 		ke, ok := e.(key.Event)
 		if ok && ke.State == key.Press {
 			v.runQuery()
+		}
+	}
+	// 多结果集直接导航（§6.20 第 13 项）：Alt+← / Alt+→ 在最后一个与第一个之间环绕。
+	//
+	// 为什么不与 F5 一样挂 Focus: &page.Editor：切换的是**结果**，用户点完表格里的某一格
+	// 之后焦点就在网格上，这时按快捷键最自然；限定成「只有 SQL 编辑器持焦时有效」会让
+	// 这条键位一大半时间没反应，而且不响的时候没有任何提示。
+	//
+	// 为什么是 Alt 而不是 Ctrl：gvcode 编辑器用
+	// `key.Filter{Name: NameLeftArrow, Optional: ModShortcutAlt|ModShift}` 认领了左右键
+	// （third_party/gvcode/editor/event.go:211、213），而 Windows 上 ModShortcut 与
+	// ModShortcutAlt 都等于 ModCtrl（io/key/mod.go）⇒ Ctrl+← 与 Ctrl+Shift+← 已被
+	// 按词移动／按词选择吃掉。按键匹配是「先取走者赢」（io/input/router.go:285 的
+	// gtx.Event 会把命中的事件从队列里删掉），在这里改挂 Ctrl 组合就等于悄悄废掉编辑器
+	// 的按词导航。Ctrl+Alt+← 也不用：那是 Windows 显卡驱动的旋转屏幕热键。
+	for _, step := range []struct {
+		name  key.Name
+		delta int
+	}{
+		{key.NameLeftArrow, -1},
+		{key.NameRightArrow, 1},
+	} {
+		for {
+			e, ok := gtx.Event(key.Filter{Name: step.name, Required: key.ModAlt})
+			if !ok {
+				break
+			}
+			ke, ok := e.(key.Event)
+			if ok && ke.State == key.Press {
+				v.stepResultSet(step.delta)
+			}
 		}
 	}
 	// Shift 切换输入法可能残留半提交的 IME 组合状态，表现为
@@ -2851,6 +3451,9 @@ func (v *View) layoutPageTabs(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		if chip == nil {
 			continue
 		}
+		// 每帧从页签状态现取：执行开始/结束都不重建 chip，把 Busy 写在建 chip 的那一刻
+		// 就成了第二个真值，而它一定会和 page.Running 不同步。
+		chip.Busy = p.Running
 		children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions { return chip.Layout(gtx, th) }))
 		children = append(children, gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout))
 	}
@@ -2944,6 +3547,12 @@ func (v *View) layoutTabOverflow(gtx gio.Context, th *theme.Theme) gio.Dimension
 									// 标题的自然宽度会把右侧的「×」拽回到文字后面。
 									gtx.Constraints.Min.X = gtx.Constraints.Max.X
 									return components.IconText(gtx, th, icons.IconNavQuery, unit.Dp(13), theme.ColorOnSurfaceVariant, page.Title, unit.Sp(11), ink, unit.Dp(6))
+								}),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+									if !page.Running {
+										return gio.Dimensions{}
+									}
+									return components.BusyDot(gtx, theme.ColorPrimary)
 								}),
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 									return v.layoutTabOverflowClose(gtx, idx)
@@ -4817,7 +5426,9 @@ func (v *View) acceptCompletion(page *QueryPage, index int) {
 		start = caret
 	}
 	page.Editor.SetCaret(start, caret)
-	page.Editor.Insert(item.Text)
+	// insertText 而不是 item.Text：模板候选在弹层里读的是缩写，落进文档的必须是整段
+	// 正文（Text 保持缩写是因为高亮行、去重与「替换光标前那个词」全都按它算）。
+	page.Editor.Insert(item.insertText())
 	if item.Kind == completionFunction && strings.HasSuffix(item.Text, "()") {
 		page.Editor.MoveCaret(-1, -1)
 	}
@@ -4843,6 +5454,8 @@ func completionKindText(kind completionKind) string {
 		return "表"
 	case completionColumnKind:
 		return "字段"
+	case completionSnippet:
+		return snippetDetailPrefix
 	default:
 		return ""
 	}
@@ -4855,6 +5468,10 @@ func (v *View) refreshCompletion(page *QueryPage) {
 	text := page.Editor.Text()
 	caret, _ := page.Editor.Selection()
 	textChanged := text != page.Completion.lastText
+	// 模板候选每帧从用户级副本取：副本本身只在读/写时换，这里只是抄一个切片头。
+	// 方言按**本页签**的连接算，所以同一个模板在 MSSQL 页签出现、在 Oracle 页签不出现。
+	page.Completion.snippets = v.snippetItems()
+	page.Completion.snippetDialect = snippetDialectOf(v.profileForPage(page))
 	if page.Completion.refresh(text, caret, v.currentCompletionCatalog(page)) && textChanged {
 		v.scheduleAliasParse(page, text)
 	}
@@ -5230,7 +5847,7 @@ func resultFooterText(page *QueryPage) (left, right string) {
 		return "", ""
 	}
 	summary := fmt.Sprintf("共 %d 行 | 耗时: %dms", page.ResultRows, page.Duration.Milliseconds())
-	if page.Grid.FilterActive() {
+	if page.Grid != nil && page.Grid.FilterActive() {
 		// 列筛选只影响视图，所以总数照旧报 M、另报命中 N：只报 N 会让人
 		// 以为结果集变小了，而导出拿到的仍然是 M 行。
 		summary = fmt.Sprintf("共 %d 行 · 命中 %d | 耗时: %dms", page.ResultRows, page.Grid.VisibleRows(), page.Duration.Milliseconds())
@@ -5253,6 +5870,9 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	}
 	page := v.currentPage()
+	if page == nil || page.Grid == nil {
+		return gio.Dimensions{Size: gtx.Constraints.Max}
+	}
 	return components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutResultBand(gtx, th) }),
@@ -5305,40 +5925,109 @@ func (v *View) layoutResult(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	})
 }
 
-// layoutResultBand 是结果框的头部条带：页签、导出与收起/展开按钮。
+// layoutResultBand 是结果框的头部条带：页签、结果集导航、导出与收起/展开按钮。
 // 展开态由 layoutResult 排在表格上方，收起态由 layoutEditorAndResult 单独取用，
 // 所以收起时这条带子仍然在窗口底部，展开按钮始终点得到。
 // 行数标签也在这里刷新——收起态不走 layoutResult，放那边就会停在旧行数。
 func (v *View) layoutResultBand(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	page := v.currentPage()
+	// 导航控件的可交互状态每帧从当前页派生：结果集是执行完才冒出来的，
+	// 记账在点击处就会在「执行 → 换页签 → 换回来」之后留下一份过期副本。
+	showSetSel := page != nil && len(page.ResultSets) >= 2
 	// 文案走唯一来源：这里每帧重写，绝不能自己拼一个不带截断标记的版本。
-	v.ResultTab.Label = resultTabLabel(page)
+	if v.ResultTab != nil {
+		v.ResultTab.Label = resultTabLabel(page)
+	}
 	// 两个页签的选中态由 page.ShowMessage **派生**，不靠点击处各自记账：
 	// 原先 applyResult 只写一次（ResultTab=true / MessageTab=false），点「执行消息」
 	// 只翻 ShowMessage 不动这两个标志位，于是那个页签的选中态从来没亮过。
 	if page != nil {
-		v.ResultTab.Selected = !page.ShowMessage
-		v.MessageTab.Selected = page.ShowMessage
+		if v.ResultTab != nil {
+			v.ResultTab.Selected = !page.ShowMessage
+		}
+		if v.MessageTab != nil {
+			v.MessageTab.Selected = page.ShowMessage
+		}
+		if v.ResultPrev != nil {
+			v.ResultPrev.Disabled = len(page.ResultSets) < 2
+		}
+		if v.ResultNext != nil {
+			v.ResultNext.Disabled = len(page.ResultSets) < 2
+		}
+		if v.ResultSetSel != nil {
+			// 候选每帧重灌：下拉里那一行要报行数、「已截断」和来源语句，这些只有
+			// 执行完才知道。ActiveResultSet 由 applyResults 与 setActiveResultSet
+			// 保证在范围内，越界时 SelectBox 自己回落到第一行。
+			v.ResultSetSel.Options = resultSetOptions(page.ResultSets)
+			v.ResultSetSel.Selected = page.ActiveResultSet
+			v.ResultSetSel.Width = unit.Dp(200)
+		}
 	}
 	return components.Band(gtx, theme.PaneTabHeight, theme.ColorSurfaceContainer, func(gtx gio.Context) gio.Dimensions {
 		return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle, Spacing: gio.SpaceBetween}.Layout(gtx,
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ResultTab.Layout(gtx, th) }),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						if v.ResultTab == nil {
+							return gio.Dimensions{}
+						}
+						return v.ResultTab.Layout(gtx, th)
+					}),
+					gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						if v.ResultPrev == nil {
+							return gio.Dimensions{}
+						}
+						return v.ResultPrev.Layout(gtx, th)
+					}),
+					gio.Rigid(gio.Spacer{Width: unit.Dp(2)}.Layout),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						// 少于两个结果集时不画下拉：只有一行候选、且那一行说的就是
+						// 正在看的结果——这是一颗结构上动不了的死控件（§6.6.4 同形）。
+						if v.ResultSetSel == nil || !showSetSel {
+							return gio.Dimensions{}
+						}
+						return v.ResultSetSel.Layout(gtx, th)
+					}),
+					gio.Rigid(gio.Spacer{Width: unit.Dp(2)}.Layout),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						if v.ResultNext == nil {
+							return gio.Dimensions{}
+						}
+						return v.ResultNext.Layout(gtx, th)
+					}),
 					gio.Rigid(gio.Spacer{Width: unit.Dp(8)}.Layout),
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.MessageTab.Layout(gtx, th) }),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						if v.MessageTab == nil {
+							return gio.Dimensions{}
+						}
+						return v.MessageTab.Layout(gtx, th)
+					}),
 				)
 			}),
 			gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 				return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
 					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						if v.ExportFormat == nil {
+							return gio.Dimensions{}
+						}
 						v.ExportFormat.Width = unit.Dp(64)
 						return v.ExportFormat.Layout(gtx, th)
 					}),
 					gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.ExportResult.Layout(gtx, th) }),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						if v.ExportResult == nil {
+							return gio.Dimensions{}
+						}
+						return v.ExportResult.Layout(gtx, th)
+					}),
 					gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
-					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.resultCollapse.Layout(gtx, th) }),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						if v.resultCollapse == nil {
+							return gio.Dimensions{}
+						}
+						return v.resultCollapse.Layout(gtx, th)
+					}),
 				)
 			}),
 		)

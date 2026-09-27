@@ -109,6 +109,13 @@ func (p *vtParser) pushParam() {
 		}
 	}
 	p.paramN++
+	if p.paramN > maxCSIParams {
+		// 参数个数没有上限，计数器却必须夹住：params 是 [16]int，而 paramN 一旦涨到
+		// 17，下一个数字字节就读 params[16]、终结字节就切 params[:17]，越界 panic 直接
+		// 带走进程。字节流来自远端（且 HostKeyCallback 不校验主机键），17 段以上的
+		// CSI 是任何人都能发出来的。超出部分按上面那条既有语义丢掉。
+		p.paramN = maxCSIParams
+	}
 	p.curHasDigit = false
 }
 

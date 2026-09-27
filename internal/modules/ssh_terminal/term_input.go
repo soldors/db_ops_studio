@@ -60,10 +60,7 @@ func (v *View) handleInput(gtx gio.Context) {
 			case act.paste:
 				gtx.Execute(clipboard.ReadCmd{Tag: &v.pasteTag})
 			case act.localPage != 0:
-				v.scrollOffset = clampInt(
-					v.scrollOffset-act.localPage*v.termRows,
-					0, v.maxScrollOffset(),
-				)
+				v.scrollBy(-act.localPage * v.termRows)
 			case len(act.bytes) > 0:
 				if connected {
 					v.sendRaw(act.bytes)
@@ -321,10 +318,7 @@ func (v *View) handlePointer(gtx gio.Context) {
 		case pointer.Scroll:
 			// 仅主屏支持本地回滚滚动；备用屏交给远端程序处理。
 			if !v.gridInAlt() {
-				v.scrollOffset = clampInt(
-					v.scrollOffset+int(e.Scroll.Y)*3,
-					0, v.maxScrollOffset(),
-				)
+				v.scrollBy(int(e.Scroll.Y) * 3)
 			}
 		}
 	}
@@ -334,6 +328,15 @@ func (v *View) gridInAlt() bool {
 	v.outputMu.Lock()
 	defer v.outputMu.Unlock()
 	return v.grid.InAltScreen()
+}
+
+// scrollBy 把滚动偏移推进 delta 行，并夹进当前可回滚范围。整段都要在 outputMu
+// 里做：夹取读的是 grid.rows 与 scrollback 的长度，而引擎协程正拿着这把锁往里
+// append、甚至从头部重切那段切片。
+func (v *View) scrollBy(delta int) {
+	v.outputMu.Lock()
+	defer v.outputMu.Unlock()
+	v.scrollOffset = clampInt(v.scrollOffset+delta, 0, v.maxScrollOffset())
 }
 
 func (v *View) cellAt(pos f32.Point) image_Point {

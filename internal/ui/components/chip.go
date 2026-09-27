@@ -1,9 +1,13 @@
 package components
 
 import (
+	"image"
 	"image/color"
 
 	gio "gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -21,8 +25,11 @@ type Chip struct {
 	Selected   bool
 	Dashed     bool
 	Closeable  bool
-	OnClick    func()
-	OnClose    func()
+	// Busy 在标签右侧画一颗品牌色圆点：页签级执行状态（§6.20 第一批①）之后，
+	// 状态栏那句「执行中…（N 个页签）」说不出是**哪几个**在跑，只能由页签自己指。
+	Busy    bool
+	OnClick func()
+	OnClose func()
 }
 
 func NewChip(label, icon string) *Chip {
@@ -79,6 +86,12 @@ func (c *Chip) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 							return IconText(gtx, th, c.Icon, unit.Dp(13), fg, c.Label, theme.FontSmall, fg, unit.Dp(6))
 						}),
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							if !c.Busy {
+								return gio.Dimensions{}
+							}
+							return BusyDot(gtx, theme.ColorPrimary)
+						}),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 							if !c.Closeable {
 								return gio.Dimensions{}
 							}
@@ -98,6 +111,18 @@ func (c *Chip) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		}
 		return RoundedBordered(gtx, bg, border, gtx.Dp(theme.RadiusSm), content)
 	})
+}
+
+// BusyDot 画一颗 6dp 实心圆点，左侧带 6dp 间隔，并原样回报这两段宽度。
+// 必须回报尺寸：调用方都是 gio.Flex，它按子项回报的尺寸累加摆放，
+// 零回报的点会叠在后面的「×」上而不是把它推开。高度只回报圆点本身，
+// 交给外层 Flex 的 Middle 对齐做垂直居中。
+// 页签条上的 Chip 与「显示所有标签」浮层的行都用它，两处对「谁在跑」的说法要一致。
+func BusyDot(gtx gio.Context, col color.NRGBA) gio.Dimensions {
+	dot, gap := gtx.Dp(6), gtx.Dp(6)
+	defer op.Offset(image.Pt(gap, 0)).Push(gtx.Ops).Pop()
+	paint.FillShape(gtx.Ops, col, clip.Ellipse(image.Rectangle{Max: image.Pt(dot, dot)}).Op(gtx.Ops))
+	return gio.Dimensions{Size: image.Pt(dot+gap, dot)}
 }
 
 // Clicked 与 CloseClicked 暴露两块命中区，供测试扫描真实坐标（与 Button.Clicked 同一约定）：

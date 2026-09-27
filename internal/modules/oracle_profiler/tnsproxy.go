@@ -7,6 +7,7 @@ import (
 	"net"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -200,6 +201,27 @@ type proxyConn struct {
 	redirect  string // 服务端 REDIRECT 包给出的新地址
 	closeOnce sync.Once
 	parser    tnsParser
+	// parserMu 保护 parser：客户端→服务端与服务端→客户端两个泵各跑一条协程，
+	// 却共用同一个 tnsParser。response() 读并清空 pendingSQL/pendingAt，
+	// feed()→extractSQL 写它们，detectRedirect() 又写 target——不加锁就是并发
+	// 读写同一批 string 字段，能撕裂出长度与指针不匹配的字符串头，最终画进事件
+	// 或崩溃。转发不依赖解析结果，所以锁只罩住解析那几行，字节写入留在锁外。
+	parserMu sync.Mutex
+}
+
+// withParser 在 parserMu 下跑一次旁路解析。面对的是生产 Oracle 客户端的任意
+// 字节，feed/detectRedirect 里任何一个越界 panic 都不能掀掉整个桌面程序，
+// 因此照 engine.go 轮询器的样子兜住并记栈：解析崩了也只是这一包没提取出 SQL，
+// 调用方照样把字节搬给对方。
+func (pc *proxyConn) withParser(op func()) {
+	pc.parserMu.Lock()
+	defer pc.parserMu.Unlock()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			diagnostics.Oraclef("tnsproxy.parser_panic id=%d value=%v stack=%s", pc.id, recovered, debug.Stack())
+		}
+	}()
+	op()
 }
 
 func (pc *proxyConn) closeBoth() {
@@ -270,9 +292,11 @@ func (pc *proxyConn) pumpClientToServer(server net.Conn) {
 		n, err := pc.client.Read(buf)
 		if n > 0 {
 			data := buf[:n]
-			pc.parser.response(time.Now())
-			pc.proxy.bytesFwd.Add(int64(n))
-			pc.parser.feed(data)
+			pc.withParser(func() {
+				pc.parser.response(time.Now())
+				pc.proxy.bytesFwd.Add(int64(n))
+				pc.parser.feed(data)
+			})
 			if _, werr := server.Write(data); werr != nil {
 				pc.closeBoth()
 				return
@@ -292,10 +316,14 @@ func (pc *proxyConn) pumpServerToClient(server net.Conn) {
 		n, err := server.Read(buf)
 		if n > 0 {
 			data := buf[:n]
-			pc.parser.response(time.Now())
-			if addr := pc.parser.detectRedirect(data); addr != "" {
+			var redirect string
+			pc.withParser(func() {
+				pc.parser.response(time.Now())
+				redirect = pc.parser.detectRedirect(data)
+			})
+			if redirect != "" {
 				pc.mu.Lock()
-				pc.redirect = addr
+				pc.redirect = redirect
 				pc.mu.Unlock()
 				pc.closeBoth()
 				return

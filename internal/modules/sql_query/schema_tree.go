@@ -36,7 +36,14 @@ type SchemaNode struct {
 	Payload string
 	// NodeType: database / schema / tables / views。
 	NodeType string
-	Children []*SchemaNode
+	// ObjectID and RoutineSignature identify overloaded PostgreSQL routines.
+	// Name remains the display label and RoutineName keeps the server-side
+	// identifier when a label includes a signature.
+	ObjectID         uint64
+	RoutineName      string
+	RoutineSignature string
+	RoutineKind      string
+	Children         []*SchemaNode
 }
 
 // NewSchemaTree 创建空的对象浏览器根节点。

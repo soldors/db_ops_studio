@@ -98,7 +98,8 @@ func (e *SFTPEngine) Download(ctx context.Context, remote, local string) error {
 	return e.DownloadWithProgress(ctx, remote, local, nil)
 }
 
-// DownloadWithProgress 带进度回调的下载；ctx 取消即中止。
+// DownloadWithProgress 带进度回调的下载；ctx 取消即中止。中止时同样会删掉本地
+// 那份被截断的目标，理由见 UploadWithProgress。
 func (e *SFTPEngine) DownloadWithProgress(ctx context.Context, remote, local string, onProgress ProgressFunc) error {
 	if e == nil || e.client == nil {
 		return os.ErrInvalid
@@ -123,10 +124,19 @@ func (e *SFTPEngine) DownloadWithProgress(ctx context.Context, remote, local str
 	if err != nil {
 		return err
 	}
-	defer dst.Close()
 
 	pw := &progressWriter{w: dst, total: info.Size(), fn: onProgress}
-	return copyAware(ctx, pw, src)
+	if err := copyAware(ctx, pw, src); err != nil {
+		abandonTransfer(dst, os.Remove, local)
+		return err
+	}
+	// Close 也可能失败（缓冲没刷出去、磁盘满），吞掉它就等于把一份没写全的本地
+	// 文件说成下载完成。
+	if err := dst.Close(); err != nil {
+		abandonTransfer(dst, os.Remove, local)
+		return fmt.Errorf("写入本地文件 %q 失败: %w", local, err)
+	}
+	return nil
 }
 
 // DownloadTree 将远端文件或目录下载到本地路径。
@@ -267,6 +277,10 @@ func (e *SFTPEngine) Upload(ctx context.Context, local, remote string) error {
 }
 
 // UploadWithProgress 带进度回调的上传；ctx 取消即中止。
+// 中止或出错时会删掉已经建出来的远端目标：Create 一落地就把目标截断成 0 字节，
+// 只返回错误的话，路径上会留一个名字正确、内容残缺的文件。下游按名字取用时不会
+// 察觉——这条链路在医院里是推文件用的，静默的半个文件比失败更糟。
+// 删掉不是回滚：树上传走「合并覆盖」语义，原内容在 Create 那一步就已经没了。
 func (e *SFTPEngine) UploadWithProgress(ctx context.Context, local, remote string, onProgress ProgressFunc) error {
 	if e == nil || e.client == nil {
 		return os.ErrInvalid
@@ -288,10 +302,28 @@ func (e *SFTPEngine) UploadWithProgress(ctx context.Context, local, remote strin
 	if err != nil {
 		return err
 	}
-	defer dst.Close()
 
 	pr := &progressReader{r: src, total: info.Size(), fn: onProgress}
-	return copyAware(ctx, dst, pr)
+	if err := copyAware(ctx, dst, pr); err != nil {
+		abandonTransfer(dst, e.client.Remove, remote)
+		return err
+	}
+	// Close 才真正把 SSH_FXP_close 发出去；链路在收尾时断掉的话，不读它的错误就
+	// 等于把一份服务端没接住的远端文件报成上传成功。
+	if err := dst.Close(); err != nil {
+		abandonTransfer(dst, e.client.Remove, remote)
+		return fmt.Errorf("关闭远端文件 %q 失败: %w", remote, err)
+	}
+	return nil
+}
+
+// abandonTransfer 收拾一次没写完的传输：先关句柄再删掉目标。顺序不能反——本地
+// 下载在 Windows 上句柄未关时删除会返回 sharing violation，远端句柄未关时服务端
+// 也可能拒删，残骸照样留在原地。删除本身的失败刻意不回报：调用方已经在收一个
+// 更有意义的传输错误，这里再包一层只会把「为什么失败」冲掉。
+func abandonTransfer(handle io.Closer, remove func(string) error, name string) {
+	_ = handle.Close()
+	_ = remove(name)
 }
 
 // CreateFile 创建一个空的远端文件；如果目标已存在则返回错误，不覆盖原文件。

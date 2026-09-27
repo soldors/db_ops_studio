@@ -565,6 +565,11 @@ const (
 	filterRowLineX  = 600
 	filterRow0LineY = int(theme.HeaderRowHeight) + int(theme.RowHeight) - 1
 	filterRow1LineY = int(theme.HeaderRowHeight) + 2*int(theme.RowHeight) - 1
+	// 表头右键菜单（§6.18）里「筛选本列」那一行的中心：菜单贴在列 1 左沿 x=40、
+	// 宽 ActionMenuWidth 且无行间距，第 idx 行中心 = 表头高 + Pad4 + idx*行高 + 行高/2。
+	// 右键现在开的是菜单，面板要再点一次才出现，所以这一屏的链路多一跳。
+	filterMenuX    = 40 + int(components.ActionMenuWidth)/2
+	filterMenuRowY = int(theme.HeaderRowHeight+theme.Pad4) + 1*int(theme.DropdownRowHeight) + int(theme.DropdownRowHeight)/2
 )
 
 func filterCols() []components.Column {
@@ -576,10 +581,10 @@ func filterCols() []components.Column {
 	}
 }
 
-// renderFilterGrid 用进程内 input.Router 真的右键一次、真的逐字打三个字，再回读像素。
+// renderFilterGrid 用进程内 input.Router 真的右键一次、真的点一次菜单行、真的逐字打三个字，再回读像素。
 //
-// 这里不走任何测试后门：filterPanel 是 components 包的私有状态，外部唯一能碰到的
-// 就是事件通道。于是这一屏顺带证明了「右键弹面板」在真渲染里也走得通，
+// 这里不走任何测试后门：filterPanel 与 headerMenu 都是 components 包的私有状态，外部唯一能碰到的
+// 就是事件通道。于是这一屏顺带证明了「右键 → 动作菜单 → 筛选面板」这条两跳链路在真渲染里也走得通，
 // 而不只是在单元测试的合成 gtx 里。filtered=false 是同一夹具的静止态，
 // 两处对照才能证明主色短带只属于生效列，而不是整条表头本来就是主色。
 func renderFilterGrid(w *headless.Window, th *theme.Theme, filtered bool) *image.RGBA {
@@ -610,6 +615,9 @@ func renderFilterGrid(w *headless.Window, th *theme.Theme, filtered bool) *image
 	click := func(kind pointer.Kind, buttons pointer.Buttons) event.Event {
 		return pointer.Event{Kind: kind, Source: pointer.Mouse, PointerID: 1, Buttons: buttons, Position: f32.Pt(filterHeaderX, float32(int(theme.HeaderRowHeight)/2))}
 	}
+	at := func(kind pointer.Kind, buttons pointer.Buttons, x, y int) event.Event {
+		return pointer.Event{Kind: kind, Source: pointer.Mouse, PointerID: 1, Buttons: buttons, Position: f32.Pt(float32(x), float32(y))}
+	}
 
 	img := frame()
 	for i := 0; i < 2; i++ {
@@ -621,6 +629,11 @@ func renderFilterGrid(w *headless.Window, th *theme.Theme, filtered bool) *image
 	frame(click(pointer.Move, 0))
 	frame(click(pointer.Press, pointer.ButtonSecondary))
 	frame(click(pointer.Release, 0))
+	// 右键那一下现在落在动作菜单上：把指针挪到第二行「筛选本列」，走完一次
+	// 按下-抬起，面板才出现。少这一跳，下面三条 filter-* 断言读到的是空表底。
+	frame(at(pointer.Move, 0, filterMenuX, filterMenuRowY))
+	frame(at(pointer.Press, pointer.ButtonPrimary, filterMenuX, filterMenuRowY))
+	frame(at(pointer.Release, 0, filterMenuX, filterMenuRowY))
 	// 面板的 key.FocusCmd 要等一帧才被路由器处理，之后才轮到逐字打字。
 	for i := 0; i < 3; i++ {
 		frame()
@@ -765,6 +778,42 @@ func tabStripTiers(w *headless.Window, th *theme.Theme) *image.RGBA {
 	})
 }
 
+// busyDotStrip 竖排两颗一模一样的页签胶囊：上面那颗 Busy=true，下面那颗静止。
+// 标签文字、可关闭、选中态全部对齐，两行唯一的差别就是那颗执行中圆点——
+// 于是「静止那行同一坐标必须是纯底」成了现成的负对照，不用另起一帧。
+//
+// SQL 查询页签与 SSH 会话页签共用 components.Chip，这张同时是两处的现场。
+func busyDotStrip(w *headless.Window, th *theme.Theme) *image.RGBA {
+	chips := []*components.Chip{
+		components.NewChip("web-01", ""),
+		components.NewChip("web-01", ""),
+	}
+	chips[0].Busy = true
+	for _, c := range chips {
+		c.Closeable = true
+	}
+	var r input.Router
+	var ops op.Ops
+	gtx := app.NewContext(&ops, app.FrameEvent{Size: image.Pt(screenW, screenH), Metric: unit.Metric{}})
+	gtx.Source = r.Source()
+	gtx.Constraints = gio.Exact(image.Pt(screenW, screenH))
+	components.Background(gtx, theme.ColorSurfaceContainerLow, func(gtx gio.Context) gio.Dimensions {
+		return gio.Inset{Left: unit.Dp(tabBoxX), Top: unit.Dp(tabBoxY)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			children := make([]gio.FlexChild, 0, len(chips)*2)
+			for _, c := range chips {
+				chip := c
+				children = append(children,
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions { return chip.Layout(gtx, th) }),
+					gio.Rigid(gio.Spacer{Height: unit.Dp(tabGap)}.Layout),
+				)
+			}
+			return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children...)
+		})
+	})
+	r.Frame(&ops)
+	return grab(w, &ops)
+}
+
 // rightmostAt 在一行上从右往左找第一个接近 wantHex 的像素，返回其横坐标；找不到返回 -1。
 func rightmostAt(img *image.RGBA, y, fromX int, wantHex string) int {
 	var want struct{ R, G, B uint8 }
@@ -776,6 +825,23 @@ func rightmostAt(img *image.RGBA, y, fromX int, wantHex string) int {
 		}
 	}
 	return -1
+}
+
+// hexSpan 在一行上统计接近 wantHex 的像素，返回最左、最右与总数；没有则 first/last 为 -1。
+// 页签胶囊把内容画满整条约束宽度（回报的却是自然宽度），所以「第几颗的第几像素」
+// 这类坐标不可靠，能可靠的是「这一行上有几个品牌色像素、在不在那里」。
+func hexSpan(img *image.RGBA, y int, wantHex string) (first, last, n int) {
+	first, last = -1, -1
+	for x := 0; x < img.Bounds().Dx(); x++ {
+		if matchesHex(img, x, y, wantHex) {
+			if first < 0 {
+				first = x
+			}
+			last = x
+			n++
+		}
+	}
+	return first, last, n
 }
 
 // leftmostAt 从 fromX 向右找第一个接近 wantHex 的像素，返回其横坐标；找不到返回 -1。
@@ -1339,6 +1405,68 @@ func main() {
 		theme.SetAccent(config.AccentGreen)
 		shot := tabStripTiers(w, th)
 		checkDistinct(tabBlue[tc.mode], shot, tc.name+":sel-accent", tabSampleX, tabRowY(0), tabRowY(0))
+	}
+	theme.SetAccent(config.AccentBlue)
+
+	// ---- 页签上的执行中圆点（§6.20 第一批①：状态栏说不出「哪几页」在跑）----
+	// 圆点是实心品牌色，算得出期望十六进制；两张胶囊同框，静止那张就是现成的负对照。
+	// 断言形状是「这一行上有几个品牌色像素」而不是「第几像素是什么颜色」：
+	// Chip 把内容画满整条约束宽度（回报的却是自然宽度），写死的横坐标会随排版漂走。
+	// 光读 page.Running 证明不了屏幕上真有个点，所以这一档只能在像素上钉。
+	busyBlue := map[theme.Mode]*image.RGBA{}
+	busyCx := map[theme.Mode]int{}
+	for _, tc := range []struct {
+		name string
+		mode theme.Mode
+	}{
+		{"busy-dark", theme.ModeDark},
+		{"busy-light", theme.ModeLight},
+	} {
+		theme.SetMode(tc.mode)
+		theme.SetAccent(config.AccentBlue)
+		shot := busyDotStrip(w, th)
+		primary := hx(theme.ColorPrimary)
+		yBusy, yIdle := tabRowY(0), tabRowY(1)
+		first, last, n := hexSpan(shot, yBusy, primary)
+		// 6dp 圆点的实心芯：两端各被抗锯齿吃掉约 1px，实测 4 个。
+		if n < 4 || n > 8 {
+			failures++
+			fmt.Printf("[FAIL] %-10s 执行中那一行扫不到 6dp 圆点: 像素数=%d 区间=[%d,%d] want≈6 want=%s\n",
+				tc.name+":dot", n, first, last, primary)
+			continue
+		}
+		fmt.Printf("[PASS] %-10s 圆点跨 x∈[%d,%d] 实心像素=%d want≈6\n", tc.name+":dot", first, last, n)
+		iFirst, iLast, iN := hexSpan(shot, yIdle, primary)
+		if iN != 0 {
+			failures++
+			fmt.Printf("[FAIL] %-10s 静止那颗上也扫到 %d 个品牌色像素，区间=[%d,%d]：圆点串到没在跑的页签上了\n",
+				tc.name+":idle", iN, iFirst, iLast)
+		} else {
+			fmt.Printf("[PASS] %-10s 静止那一行品牌色像素=0\n", tc.name+":idle")
+		}
+		cx := (first + last) / 2
+		// 换强调色必须真的换色：圆点取的是 theme.ColorPrimary，不是硬编码的 #3B82F6。
+		// 与上一档比的是同一个像素位置，排版差异不会混进来。
+		busyBlue[tc.mode] = shot
+		busyCx[tc.mode] = cx
+		if tc.mode == theme.ModeDark {
+			save(outDir, "tab-busy-dot.png", shot)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		mode theme.Mode
+	}{
+		{"busy-dark", theme.ModeDark},
+		{"busy-light", theme.ModeLight},
+	} {
+		if busyBlue[tc.mode] == nil {
+			continue // 上一档就没扫到圆点，这里不比
+		}
+		theme.SetMode(tc.mode)
+		theme.SetAccent(config.AccentGreen)
+		shot := busyDotStrip(w, th)
+		checkDistinct(busyBlue[tc.mode], shot, tc.name+":dot-accent", busyCx[tc.mode], tabRowY(0), tabRowY(0))
 	}
 	theme.SetAccent(config.AccentBlue)
 

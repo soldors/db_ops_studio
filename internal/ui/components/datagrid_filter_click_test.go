@@ -77,14 +77,18 @@ const (
 	filterPanelX1 = 240
 )
 
-// openFilterPanelAt 右键打开某列面板，并等到输入框真的持有键盘焦点。
+// openFilterPanelAt 走完整的两步路径打开某列面板：右键表头弹菜单 → 点第二行
+// 「筛选本列」→ 等输入框真的持有键盘焦点。
+//
+// §6.18 之前这条是右键一步到位，改成两步是因为右键现在弹的是动作菜单。
 // 焦点没落下来就直接打字，测到的是「编辑器没焦点」而不是「组件没接住字」，
 // 所以这里把它做成所有打字类闸门的前置条件。
 func openFilterPanelAt(t *testing.T, h *routerHarness, grid *DataGrid, layout func(gio.Context), col int) *DataGrid {
 	t.Helper()
-	h.rightClick(f32.Point{X: headerX(col), Y: headerY}, layout)
+	openHeaderMenuAt(t, h, grid, layout, col)
+	h.click(f32.Point{X: headerMenuX(col), Y: headerMenuRowY(1)}, layout)
 	if !grid.filterPanel.open {
-		t.Fatalf("右键列 %d 表头没弹出面板", col)
+		t.Fatalf("右键后经菜单点「筛选本列」没弹出面板（列 %d）", col)
 	}
 	if !h.waitFocus(&grid.filterPanel.editor, layout) {
 		t.Fatalf("面板输入框没拿到键盘焦点（列 %d）", col)
@@ -92,28 +96,25 @@ func openFilterPanelAt(t *testing.T, h *routerHarness, grid *DataGrid, layout fu
 	return grid
 }
 
-// TestFilterHeaderRightClickOpensPanel 是本闸门最值钱的一条：右键那一下同时落在
-// 「本列表头」与「面板外」两块命中区上（收起区在本帧末尾登记，同一帧的
-// router.Frame 就会把这次按下投给它）。先收后开的顺序要是反了，面板会在弹出后的
-// 下一帧被自己关掉——所以必须再空转几帧才读结论。
-func TestFilterHeaderRightClickOpensPanel(t *testing.T) {
+// TestFilterHeaderRightClickOpensPanelViaMenu 是这条路径的两步版（原名
+// …RightClickOpensPanel，§6.18 把右键改成先弹菜单，断言随之改成经菜单落定而不是删掉）。
+// 守的还是同一件事：面板会不会在弹出后的下一帧被自己那次的按下关掉——现在这段风险
+// 落在「菜单活过四帧」＋「从菜单进的面板活过四帧」两段上。
+func TestFilterHeaderRightClickOpensPanelViaMenu(t *testing.T) {
 	h, grid, layout := filterClickFixture(t)
 
-	h.rightClick(f32.Point{X: headerX(1), Y: headerY}, layout)
-	if !grid.filterPanel.open {
-		t.Fatal("右键表头没弹出筛选面板")
-	}
-	if got := grid.filterPanel.col; got != 1 {
-		t.Fatalf("面板服务列 = %d, want 1", got)
-	}
+	openFilterPanelAt(t, h, grid, layout, 1)
 	for i := 0; i < 4; i++ {
 		h.frame(layout)
 		if !grid.filterPanel.open {
-			t.Fatalf("面板在弹出后第 %d 帧被自己关掉：弹出那次的按下同时命中了收起区", i+1)
+			t.Fatalf("面板在弹出后第 %d 帧被自己关掉：链路上某一环的收起区抢吃到了弹出那次按下", i+1)
 		}
 	}
+	if grid.headerMenu.Open() {
+		t.Fatal("进面板之后菜单还压在上面")
+	}
 
-	// 负对照：右键既不该翻排序也不该调列宽（gio 的两个手势都只认 ButtonPrimary）。
+	// 负对照：两步走完之后，右键链路仍然不该翻排序、也不该调列宽。
 	if got := grid.SortColumn(); got != -1 {
 		t.Fatalf("右键把排序带到了列 %d", got)
 	}
@@ -122,15 +123,20 @@ func TestFilterHeaderRightClickOpensPanel(t *testing.T) {
 	}
 }
 
-// TestFilterHeaderRightClickSwitchesColumn 面板跟着最新一次右键走：
-// 在另一列上右键既不该「收了就弹不出来」，也不该留在原来那一列。
-func TestFilterHeaderRightClickSwitchesColumn(t *testing.T) {
+// TestFilterHeaderMenuSwitchesPanelColumn 面板跟着最新一次落定的动作走（原名
+// TestFilterHeaderRightClickSwitchesColumn：换列现在要经菜单点一次「筛选本列」）。
+// 在另一列上开菜单不该把面板留在原来那一列，也不该两块浮层同时开着。
+func TestFilterHeaderMenuSwitchesPanelColumn(t *testing.T) {
 	h, grid, layout := filterClickFixture(t)
 	openFilterPanelAt(t, h, grid, layout, 1)
 
-	h.rightClick(f32.Point{X: headerX(2), Y: headerY}, layout)
+	openHeaderMenuAt(t, h, grid, layout, 2)
+	if grid.filterPanel.open {
+		t.Fatal("换列右键后面板与菜单同时开着")
+	}
+	h.click(f32.Point{X: headerMenuX(2), Y: headerMenuRowY(1)}, layout)
 	if !grid.filterPanel.open {
-		t.Fatal("换列右键后面板没了：收起与重开的顺序反了")
+		t.Fatal("经菜单换列时面板没弹出：收起与重开的顺序反了")
 	}
 	if got := grid.filterPanel.col; got != 2 {
 		t.Fatalf("面板服务列 = %d, want 2", got)
@@ -141,12 +147,15 @@ func TestFilterHeaderRightClickSwitchesColumn(t *testing.T) {
 	}
 }
 
-// TestFilterLeftClickDoesNotOpenPanel 左键只做排序，不弹面板。
+// TestFilterLeftClickDoesNotOpenPanel 左键只做排序，不弹面板也不弹菜单。
 func TestFilterLeftClickDoesNotOpenPanel(t *testing.T) {
 	h, grid, layout := filterClickFixture(t)
 	h.click(f32.Point{X: headerX(1), Y: headerY}, layout)
 	if grid.filterPanel.open {
 		t.Fatal("左键弹出了筛选面板")
+	}
+	if grid.headerMenu.Open() {
+		t.Fatal("左键弹出了表头菜单（右键专属的浮层漏给了主键）")
 	}
 	if got := grid.SortColumn(); got != 1 {
 		t.Fatalf("左键没排序：SortColumn = %d, want 1", got)
@@ -225,9 +234,10 @@ func TestFilterPanelSurvivesClicksInsideIt(t *testing.T) {
 	}
 }
 
-// TestFilterClickOutsideDismissesKeepingCondition 「收起这块浮层」与「撤掉条件」
-// 是两件事：点面板外只收起浮层，筛掉的行仍然筛着。
-func TestFilterClickOutsideDismissesKeepingCondition(t *testing.T) {
+// TestFilterClickOutsideDismissesKeepingConditionViaMenu 「收起这块浮层」与「撤掉条件」
+// 是两件事：点面板外只收起浮层，筛掉的行仍然筛着。（原名去掉 ViaMenu：进入面板的方式
+// 在 §6.18 从右键一步变成右键＋菜单两步，这条断言本身没变。）
+func TestFilterClickOutsideDismissesKeepingConditionViaMenu(t *testing.T) {
 	h, grid, layout := filterClickFixture(t)
 	openFilterPanelAt(t, h, grid, layout, 1)
 	h.typeText(&grid.filterPanel.editor, "wal", layout)
@@ -249,8 +259,8 @@ func TestFilterClickOutsideDismissesKeepingCondition(t *testing.T) {
 		t.Fatalf("收起后 VisibleRows = %d, want 1", got)
 	}
 
-	// 再右键同一列：条件原文回填，用户接着改而不是重打一遍。
-	h.rightClick(f32.Point{X: headerX(1), Y: headerY}, layout)
+	// 再走一遍右键 → 菜单 → 「筛选本列」：条件原文回填，用户接着改而不是重打一遍。
+	openFilterPanelAt(t, h, grid, layout, 1)
 	if got := grid.filterPanel.editor.Text(); got != "wal" {
 		t.Fatalf("重开面板输入框回填 %q, want wal", got)
 	}

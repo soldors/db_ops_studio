@@ -2,6 +2,7 @@ package layout
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -88,10 +89,19 @@ type Shell struct {
 	// OnWindowAction 由 main 注入 app.Window.Perform 动作。
 	OnWindowAction func(kind string)
 	invalidate     func()
+	// sharedConfigWritable 由宿主注入「本进程现在能不能写共享配置」。做成函数而不是
+	// 一个 bool，是因为同机另一个实例随时可能退出，而 config 层每次被问起都会重新试探
+	// 一次：状态栏那句提示因此跟着自愈，不会在唯一实例上一直挂着一条过期警告。
+	// 为 nil（themecheck、单测、其他宿主）时整条提示不出现。
+	sharedConfigWritable func() bool
 
 	maximized          bool
 	confirmExit        bool
 	confirmExitEnabled func() bool
+	// closeConnsEnabled 是设置项「退出时关闭所有连接」的读数，注入方式与
+	// confirmExitEnabled 同一条：由 settings.View 供当前 UI 值。退出路径上不去
+	// 重读偏好文件——LoadAppSettings 每次调用都读盘，而且会读到与界面不一致的旧值。
+	closeConnsEnabled func() bool
 
 	// deco 提供标题栏拖动 (ActionMove) 支持。
 	deco widget.Decorations
@@ -139,6 +149,8 @@ func NewShell() *Shell {
 	settingsView.SetSSHDownloadPathChanged(sshView.SetDownloadPath)
 	settingsView.SetSSHTerminalSettingsChanged(sshView.SetSSHTerminalSettings)
 	settingsView.SetQueryRowLimitChanged(queryView.SetQueryRowLimit)
+	settingsView.SetQueryTimeoutChanged(queryView.SetQueryTimeoutSec)
+	settingsView.SetSessionIdleChanged(queryView.SetSessionIdleSec)
 	s := &Shell{
 		Active:            ModuleHome,
 		queryView:         queryView,
@@ -161,6 +173,11 @@ func NewShell() *Shell {
 		},
 	}
 	s.confirmExitEnabled = settingsView.ConfirmOnExit
+	s.closeConnsEnabled = settingsView.CloseConnectionsOnExit
+	// 一格管两个监控页：这一格含义是「向服务器取数的频率」，让 SQL 跟踪与 Oracle
+	// 会话监控各存一份档位的话，两处迟早对不上（Oracle 那边还曾经根本没有接线）。
+	// 注册点在 s 建好之后：注册时立即下发一次当前档位，走的就是下面这条同一个入口。
+	settingsView.SetMonitorIntervalChanged(s.applyMonitorInterval)
 	s.runtimeCtx, s.runtimeStop = context.WithCancel(context.Background())
 	// 必须在起采样 goroutine 前赋值：它立刻采一次，晚一步既是数据竞争也让首行 up= 失真。
 	s.runtimeStart = time.Now()
@@ -219,6 +236,15 @@ func NewShell() *Shell {
 		}
 	}
 	return s
+}
+
+// applyMonitorInterval 把设置项「监控采集间隔」同时下发给两个监控页。
+// 单独有个方法而不是就地写闭包，是为了让闸门能构造性地证明「两页都收到」：
+// 两个视图的 NewView 自己也会按偏好起档，只看 NewShell 之后的状态分不清
+// 「回调到了」和「构造函数读到了」——而接线断在任意一条腿上，另一条腿都会掩盖它。
+func (s *Shell) applyMonitorInterval(ms int) {
+	s.mssqlView.SetMonitorInterval(ms)
+	s.oracleView.SetMonitorInterval(ms)
 }
 
 // sampleRuntimeMemory 读一次堆指标：状态栏取 HeapAlloc，取证日志把「进程向系统
@@ -347,7 +373,44 @@ func (s *Shell) SetMaximized(maximized bool) {
 	s.maximized = maximized
 }
 
+// SetSharedConfigWritable 注入「本进程能不能写共享配置」的判据，见 runtimeInfoText。
+// 不注入就永远不显示这条提示：cmd/themecheck 与单测里的 Shell 都没走过启动认领，
+// 让它们亮出「另一实例」是凭空造信息。
+func (s *Shell) SetSharedConfigWritable(fn func() bool) {
+	s.sharedConfigWritable = fn
+}
+
+// shutdownStageBudget 是退出时单个模块的关闭预算。
+//
+// 今天最慢的一步是 Oracle 跟踪的 Engine.Close（内部最多等 3 秒）与 SSH 单页 Stop
+// （最多 2 秒），取 4 秒既不会截断任何本来跑得完的清理，又能保证一个卡死在 net.Read
+// 上的模块吃不光总预算——没有这一档，「后面的模块一个都不关」会在慢网上重现。
+const shutdownStageBudget = 4 * time.Second
+
+// shutdownTargets 返回退出时该逐个关闭的模块视图，顺序就是 views 的注册顺序。
+//
+// 这个顺序是有意义的：mssql_profiler 的 StopXEventSession 要在**自己那条还活着的连接**
+// 上执行 ALTER EVENT SESSION … STATE = STOP + DROP EVENT SESSION，而 SQL 查询那一步关掉
+// 的是按资产名缓存的热池。先关池子，那条 DDL 就发不出去了，会话会永远挂在实例上。
+//
+// enabled=false 时一个都不挑：那是设置里「退出时关闭所有连接」被关掉的样子，整个优雅
+// 关闭跳过。注意调用方必须在那之前停掉自己的采样协程——那是本进程的资源，与共享状态
+// 无关，跟着跳过就是白漏一个 goroutine。
+func shutdownTargets(views []ModuleView, enabled bool) []ShutdownView {
+	if !enabled {
+		return nil
+	}
+	var targets []ShutdownView
+	for _, view := range views {
+		if shutdown, ok := view.(ShutdownView); ok {
+			targets = append(targets, shutdown)
+		}
+	}
+	return targets
+}
+
 func (s *Shell) Shutdown(ctx context.Context) error {
+	// 采样协程无条件停，见 shutdownTargets 的 enabled 那段。
 	if s.runtimeStop != nil {
 		s.runtimeStop()
 	}
@@ -356,19 +419,39 @@ func (s *Shell) Shutdown(ctx context.Context) error {
 		s.runtimeWG.Wait()
 		close(done)
 	}()
+	// 没注入判据（cmd/themecheck、单测里的 Shell）时按默认档走：开。
+	targets := shutdownTargets(s.views[:], s.closeConnsEnabled == nil || s.closeConnsEnabled())
 	select {
 	case <-done:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	for _, view := range s.views {
-		if shutdown, ok := view.(ShutdownView); ok {
-			if err := shutdown.Shutdown(ctx); err != nil {
-				return err
-			}
+	// 两个 case 同时就绪时 Go 随机挑一个，所以 <-done 这一支也可能是在预算已经用尽
+	// 之后走到的。这里再判一次：超时之后一个模块都不该开始新的关闭动作。
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var errs []error
+	for _, target := range targets {
+		// 每个模块一份子预算：卡死在 net.Read 上的那一页不该把后面的模块全带走。
+		// 总 ctx 更紧时 WithTimeout 自然取父级的 deadline。
+		stageCtx, cancel := context.WithTimeout(ctx, shutdownStageBudget)
+		err := target.Shutdown(stageCtx)
+		cancel()
+		if err != nil {
+			// 带上类型名：这一句会原样进 startup.log，只有一句 "connection closed"
+			// 没法定位是哪一个模块没关干净。
+			errs = append(errs, fmt.Errorf("%T: %w", target, err))
+		}
+		if ctx.Err() != nil {
+			// 超时救不了正在阻塞的那一步（模块内部的等待归各自的子预算管），
+			// 但能挡住「下一步别开始」。
+			break
 		}
 	}
-	return nil
+	// 收集而不是首个错误就 return：Oracle 的 Close 在远端已经断开时必报错，早退会让
+	// 后面的 SQL 热池、API 与**全部 SSH 会话**一个都不关。
+	return errors.Join(errs...)
 }
 
 func (s *Shell) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -730,15 +813,29 @@ func (s *Shell) activeStatusText() string {
 	return moduleMetas[s.Active].status
 }
 
-// runtimeInfoText 右侧运行信息：应用版本 / 平台 / 实测内存。
+// runtimeInfoText 右侧运行信息：应用版本 / 平台 / 实测内存（/ 共享配置的归属）。
 // 2 秒节流刷新，避免每帧 ReadMemStats 触发 STW。
 func (s *Shell) runtimeInfoText(now time.Time) string {
 	if s.runtimeInfo == "" || now.Sub(s.runtimeAt) >= 2*time.Second {
-		s.runtimeInfo = fmt.Sprintf("版本 %s | %s/%s | 内存 %.1f MB",
+		s.runtimeInfo = fmt.Sprintf("版本 %s | %s/%s | 内存 %.1f MB%s",
 			version.Current,
 			runtime.GOOS, runtime.GOARCH,
-			float64(s.runtimeMem.Load())/(1024*1024))
+			float64(s.runtimeMem.Load())/(1024*1024),
+			sharedConfigNote(s.sharedConfigWritable))
 		s.runtimeAt = now
 	}
 	return s.runtimeInfo
+}
+
+// sharedConfigNote 把「本进程能不能写共享配置」折成状态栏右端那一截文本。
+// 判据未注入、或本进程正是有权写的那一个时返回空串——右侧那条信息带平时只有
+// 版本/平台/内存三项，多出来的这一截就是「这个窗口按保存会存不上」的唯一界面证据。
+//
+// 跟着 2 秒节流走顺带解决了过期问题：另一个实例退出后 config 层会在下一次被问起时
+// 重新试探并接管，这条提示最多再留 2 秒。
+func sharedConfigNote(writable func() bool) string {
+	if writable == nil || writable() {
+		return ""
+	}
+	return " | 配置由另一实例持有"
 }

@@ -651,7 +651,11 @@ func schemaRenameSQL(node *SchemaNode, newName string, p *config.ConnectionProfi
 	case config.ProfileOracle:
 		switch node.Kind {
 		case SchemaTable, SchemaView:
-			return `RENAME "` + escapeOracleIdentifier(oldName) + `" TO "` + escapeOracleIdentifier(newName) + `";`, nil
+			// 末尾不能有分号：这句是 conn.ExecContext 原样发出的（executeSchemaAction），
+			// go-ora 不去分号，带着它 Oracle 直接回 ORA-00911。同一条 ExecContext 路径上
+			// 的 sessionContextSQL 也是刻意不带分号的。MSSQL/MySQL 分支保留分号，那两家
+			// 驱动容忍它。
+			return `RENAME "` + escapeOracleIdentifier(oldName) + `" TO "` + escapeOracleIdentifier(newName) + `"`, nil
 		default:
 			return "", fmt.Errorf("Oracle 存储过程或函数需要通过源码重建后重命名")
 		}
@@ -697,6 +701,13 @@ func schemaObjectParts(node *SchemaNode) (schema, object string) {
 	}
 	schema = strings.TrimSpace(node.Schema)
 	object = strings.TrimSpace(node.Name)
+	// PostgreSQL overloaded routines use Name as the visible label
+	// (for example, refresh_orders(integer)) but actions must target the
+	// server-side identifier only. Keep the signature in the tree label and
+	// use RoutineName for SQL/object lookup.
+	if routineName := strings.TrimSpace(node.RoutineName); routineName != "" {
+		object = routineName
+	}
 	if schema != "" {
 		prefix := schema + "."
 		if len(object) > len(prefix) && strings.EqualFold(object[:len(prefix)], prefix) {
@@ -724,6 +735,9 @@ func schemaNodeDisplayName(node *SchemaNode) string {
 		return ""
 	}
 	if node.Kind == SchemaFolder {
+		return node.Name
+	}
+	if strings.TrimSpace(node.RoutineName) != "" {
 		return node.Name
 	}
 	return schemaObjectLeafName(node)

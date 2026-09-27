@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"io"
 	"log"
 	"os"
-	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"sync/atomic"
@@ -30,8 +28,6 @@ func init() {
 	diagnostics.SetBuildTag(version.Current)
 }
 
-var startupLog *log.Logger
-
 type redrawCoalescer struct {
 	pending atomic.Bool
 	wake    func()
@@ -52,41 +48,41 @@ func (c *redrawCoalescer) Consume() {
 	}
 }
 
-func initStartupLog() {
-	paths := []string{filepath.Join(os.TempDir(), "DBOpsStudio2026", "startup.log")}
-	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
-		paths = append([]string{filepath.Join(dir, "DBOpsStudio2026", "startup.log")}, paths...)
-	}
-	for _, path := range paths {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			continue
-		}
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			continue
-		}
-		startupLog = log.New(f, "", log.LstdFlags|log.Lmicroseconds)
-		startupLog.Printf("--- startup session %s ---", time.Now().Format(time.RFC3339Nano))
-		startupLog.Printf("log.path=%s", path)
-		startupLog.Printf("picker.log.path=%s", diagnostics.PickerLogPath())
-		startupLog.Printf("go=%s os=%s arch=%s args=%q", runtime.Version(), runtime.GOOS, runtime.GOARCH, os.Args)
-		return
-	}
-	startupLog = log.New(io.Discard, "", 0)
+func startupf(format string, args ...any) {
+	diagnostics.Startupf(format, args...)
 }
 
-func startupf(format string, args ...any) {
-	if startupLog != nil {
-		startupLog.Printf(format, args...)
-	}
-}
+// shutdownBudget 是退出时整条清理链的总预算。原来写死 5 秒，而 SSH 每页 Stop 最多
+// 2 秒且逐页串行，开两页就可能把预算吃光——此时 shell.Shutdown 在 ctx.Done() 上直接
+// 返回，剩下的模块一个都不关。SSH 改成并行停机后按「Oracle 3 秒 + SSH 单页 2 秒 +
+// 余量」取 8 秒。这是「窗口已经没了、进程最多再留 8 秒」的上限，不是预期耗时。
+const shutdownBudget = 8 * time.Second
 
 func main() {
+	// 日志目录要在任何一份日志落笔之前定下来：八份诊断日志都在第一份 logger 的
+	// sync.Once 里记住路径，晚一步设置就只能改到剩下的那几份。目录选择器子进程读
+	// 的是同一份偏好，所以父子两边解析到同一个 picker.log。
+	startupSettings := config.LoadAppSettings()
+	diagnostics.SetLogDir(startupSettings.EffectiveLogDir())
+	// API 调试日志那一档在调用点判，所以这里只是把偏好搬进进程内真值；
+	// 设置页改它不需要重启。
+	diagnostics.SetAPIDebugLog(startupSettings.APIDebugLog)
 	if ssh_terminal.IsLocalFolderPickerProcess(os.Args[1:]) {
 		diagnostics.Pickerf("process.begin role=folder_picker exe=%q args=%q", os.Args[0], os.Args[1:])
 		os.Exit(ssh_terminal.RunLocalFolderPickerProcess())
 	}
-	initStartupLog()
+	diagnostics.InitStartupLog()
+	startupf("go=%s os=%s arch=%s args=%q", runtime.Version(), runtime.GOOS, runtime.GOARCH, os.Args)
+	// 先认领共享配置的写入权，再创建窗口：本地目录选择器子进程在上面已经 return 掉了，
+	// 它不写这批文件，也不该来抢这把锁。判据本身不阻塞、不失败——拿不到锁只是把
+	// 本进程的「保存」拦下来（见 internal/config/shared_config.go）。
+	sharedConfigOwner := config.AcquireSharedConfig()
+	startupf("instance.shared_config owner=%v", sharedConfigOwner)
+	if !sharedConfigOwner {
+		// 这一行是「为什么这个窗口存不上」的现场证据：状态栏那一截提示与保存时的
+		// 报错都只说当前状态，日志要能回溯到「第二个实例是哪一刻起来的」。
+		diagnostics.Runtimef("instance.shared_config_denied exe=%q pid=%d", os.Args[0], os.Getpid())
+	}
 	// Create picker.log at startup so a missing file also reveals that the
 	// running executable is older than the diagnostic build.
 	diagnostics.Pickerf("process.begin role=gui exe=%q args=%q", os.Args[0], os.Args[1:])
@@ -137,11 +133,13 @@ func main() {
 func run(w *app.Window) error {
 	startupf("run.begin")
 	shell := applayout.NewShell()
+	shell.SetSharedConfigWritable(config.SharedConfigWritable)
+	defer config.ReleaseSharedConfig()
 	// 只有真实运行的程序才允许把堆画像写进 %APPDATA%：测试与 cmd/themecheck 会造出
 	// 一批 Shell，采样器逐个落盘会变成往用户目录丢文件。
 	shell.EnableHeapProfiles()
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownBudget)
 		defer cancel()
 		if err := shell.Shutdown(ctx); err != nil {
 			startupf("shutdown.error error=%q", err.Error())

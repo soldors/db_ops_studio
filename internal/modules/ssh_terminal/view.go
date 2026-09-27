@@ -467,6 +467,12 @@ func NewView() *View {
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
 
 func (v *View) Shutdown(ctx context.Context) error {
+	// 预算已经用完就不再开始关闭动作。这里跳过的是 sftpClient.Close() 与等 run 退出
+	// 两步——前者会在一条死 TCP 上写请求而整个不再返回，正是预算要避免的那种阻塞。
+	// 放手是安全的：run() 一返回进程就 os.Exit，句柄由系统收。
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	v.engineMu.Lock()
 	e := v.engine
 	v.engine = nil
@@ -479,7 +485,7 @@ func (v *View) Shutdown(ctx context.Context) error {
 		v.sftpClient = nil
 	}
 	if e != nil {
-		e.Stop()
+		e.Stop(ctx)
 	}
 	select {
 	case <-ctx.Done():
@@ -794,7 +800,9 @@ func (v *View) teardownEngine() {
 	v.engine = nil
 	v.engineMu.Unlock()
 	if e != nil {
-		e.Stop()
+		// 用户主动关页签/断开，不在退出预算里：等满 stopWaitGrace 是可接受的，
+		// 半开的会话留在 UI 上比多等两秒更糟。
+		e.Stop(context.Background())
 	}
 	v.selActive = false
 	v.selDragging = false
@@ -876,9 +884,9 @@ func (v *View) drainEngineState() {
 
 // sendRaw 发送原始字节到 PTY 并回到跟随底部模式。
 func (v *View) sendRaw(b []byte) bool {
-	v.outputMu.Lock()
+	v.engineMu.RLock()
 	e := v.engine
-	v.outputMu.Unlock()
+	v.engineMu.RUnlock()
 	if v.phase != phaseConnected || e == nil {
 		return false
 	}
@@ -1257,9 +1265,11 @@ func (v *View) syncGridSize(gtx gio.Context) {
 	v.termCols, v.termRows = cols, rows
 	v.outputMu.Lock()
 	v.grid.Resize(cols, rows)
+	// 夹滚动位置也要在锁内：Rows()/TotalRows() 读的是 grid.rows 与 scrollback 的
+	// 长度，而引擎协程正拿着同一把锁往里 append、甚至从头重切那段切片。
+	v.scrollOffset = clampInt(v.scrollOffset, 0, v.maxScrollOffset())
 	v.outputMu.Unlock()
 	v.selActive = false
-	v.scrollOffset = clampInt(v.scrollOffset, 0, v.maxScrollOffset())
 	v.pendingCols, v.pendingRows = cols, rows
 	v.hasPendingSz = true
 }
@@ -1274,14 +1284,16 @@ func (v *View) maybeFlushResize() {
 	}
 	v.lastResizeAt = now
 	v.hasPendingSz = false
-	v.outputMu.Lock()
+	v.engineMu.RLock()
 	e := v.engine
-	v.outputMu.Unlock()
+	v.engineMu.RUnlock()
 	if e != nil && e.State() == StateConnected {
 		_ = e.Resize(v.pendingCols, v.pendingRows)
 	}
 }
 
+// maxScrollOffset 返回当前可回滚的最大滚动偏移。调用方必须持有 outputMu：
+// 它读的是 grid.rows 与 scrollback 的长度，这两样由引擎协程在同一把锁下改写。
 func (v *View) maxScrollOffset() int {
 	return maxInt(v.grid.TotalRows()-v.grid.Rows(), 0)
 }
@@ -3131,8 +3143,12 @@ func (v *View) layoutStatus(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	case phaseConnecting:
 		left = v.stateDetail
 	case phaseConnected:
+		// 回滚行数在引擎协程里被 append、重切，读它得和写它抢同一把锁。
+		v.outputMu.Lock()
+		scrolled := v.grid.ScrollbackLen()
+		v.outputMu.Unlock()
 		left = fmt.Sprintf("已连接 %s | 终端 %dx%d | 回滚 %d 行",
-			v.engine.Config().DisplayTarget(), v.termCols, v.termRows, v.grid.ScrollbackLen())
+			v.engine.Config().DisplayTarget(), v.termCols, v.termRows, scrolled)
 	default:
 		if v.stateDetail != "" {
 			left = "未连接 | " + v.stateDetail
@@ -3222,22 +3238,26 @@ func truncateMiddle(s string, max int) string {
 }
 
 // humanSize 人性化字节数。
+//
+// 单位表必须铺到 EB：n 是 int64，最大约 8 EB，而指数每 1024 进一档。表只到 TB 时，
+// 一个 ≥1 PiB 的条目（/proc/kcore、稀疏文件，或远端 SFTP 服务返回的无意义 64 位
+// 尺寸）就让 exp 走到 4，直接在绘制路径上越界 panic。
 func humanSize(n int64) string {
 	const unit = 1024
 	if n < unit {
 		return fmt.Sprintf("%d B", n)
 	}
+	suffix := []string{"KB", "MB", "GB", "TB", "PB", "EB"}
 	div, exp := int64(unit), 0
 	for m := n / unit; m >= unit; m /= unit {
 		div *= unit
 		exp++
 	}
 	val := float64(n) / float64(div)
-	suffix := []string{"KB", "MB", "GB", "TB"}[exp]
 	if val >= 100 {
-		return fmt.Sprintf("%.0f %s", val, suffix)
+		return fmt.Sprintf("%.0f %s", val, suffix[exp])
 	}
-	return fmt.Sprintf("%.1f %s", val, suffix)
+	return fmt.Sprintf("%.1f %s", val, suffix[exp])
 }
 
 // localEntryName accepts only a single remote directory entry name so a

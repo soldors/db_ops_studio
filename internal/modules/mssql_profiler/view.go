@@ -124,6 +124,12 @@ type View struct {
 	wrapFresh bool
 	// wrapMeasures 记录实际重新量宽度的次数，回归闸门用它确认同输入不重量。
 	wrapMeasures int
+
+	// monitorIntervalMS 是设置项「监控采集间隔」在本模块的读数，只在 startCapture
+	// 建引擎时读一次。中途改设置不重建已经在跑的会话（§6.16 拍板口径 A）：
+	// ring_buffer 和 MAX_DISPATCH_LATENCY 都是建会话时定下的，热改要么下发一条
+	// ALTER EVENT SESSION 要么让这一格变成假值。
+	monitorIntervalMS int
 }
 
 // StatusText 底部状态栏实时状态（捕获/暂停/停止与绑定资产）。
@@ -189,6 +195,7 @@ func NewView() *View {
 		status:         "就绪 | XEvents 会话未启动",
 		rowsDirty:      true,
 	}
+	v.monitorIntervalMS = config.LoadAppSettings().WithDefaults().EffectiveMonitorIntervalMS()
 	v.LocalOnly.Value = true
 	// Stream tracking starts with automatic follow enabled. Rows are always
 	// kept in chronological order (oldest at the top, newest at the bottom).
@@ -333,6 +340,15 @@ func traceColumns() []components.Column {
 }
 
 func (v *View) SetInvalidate(fn func()) { v.invalidate = fn }
+
+// SetMonitorInterval 记下设置项「监控采集间隔」（毫秒），下一次点「捕获」建引擎时生效。
+// 已经在跑的会话不动它：间隔与配套的 MAX_DISPATCH_LATENCY 都是 CREATE EVENT SESSION
+// 那一刻定死的，热改要么得重建会话（丢掉已经采到的事件），要么这一格就是假的。
+func (v *View) SetMonitorInterval(ms int) { v.monitorIntervalMS = ms }
+
+// MonitorIntervalMS 回报本模块下次建引擎会用哪个间隔，闸门用它核对
+// 「设置里的读数」确实传到了 EngineConfig，而不是只存进了字段。
+func (v *View) MonitorIntervalMS() int { return v.monitorIntervalMS }
 
 func (v *View) Shutdown(ctx context.Context) error {
 	v.stopCaptureContext(ctx)
@@ -1028,6 +1044,22 @@ func (v *View) refreshRows() {
 	}
 }
 
+// newEngine 按当前「监控采集间隔」档位建引擎。抽成方法只为给闸门留一个可点的落点：
+// NewEngine 不连库，所以测试能真的建一次引擎、读回 Interval 到底有没有传进去——
+// 「设置里改了档」与「引擎按新档跑」之间断掉的那一环就是下面这一格。
+func (v *View) newEngine(p config.ConnectionProfile) *Engine {
+	return NewEngine(EngineConfig{
+		Host:     p.Host,
+		Port:     p.Port,
+		User:     p.User,
+		Password: p.Password,
+		Database: p.Database,
+		Instance: p.Service,
+		Options:  p.Options,
+		Interval: time.Duration(v.monitorIntervalMS) * time.Millisecond,
+	})
+}
+
 func (v *View) startCapture() {
 	profiles := config.ProfilesByType(config.ProfileMSSQL)
 	if len(profiles) == 0 || v.Instance.Current() == "" {
@@ -1045,7 +1077,7 @@ func (v *View) startCapture() {
 		v.status = "连接配置缺少主机地址"
 		return
 	}
-	e := NewEngine(EngineConfig{Host: p.Host, Port: p.Port, User: p.User, Password: p.Password, Database: p.Database, Instance: p.Service, Options: p.Options})
+	e := v.newEngine(p)
 	e.SetEventHandler(func(ev TraceEvent) {
 		v.mu.Lock()
 		if len(v.pending) >= maxVisibleEvents {

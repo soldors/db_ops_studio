@@ -50,14 +50,30 @@ const (
 	nodeWordWrap
 	nodeDatabase
 	nodeRowLimit
+	// 与 nodeCloseConnections 同样落在自己所属的组内：clicks 按最后一个节点 id 定长，
+	// 新节点追加到末尾就得连那条长度表达式一起改。
+	nodeMonitorInterval
+	// 与上面两个同组、同因：树里的叶子只出标题与面包屑，详情页按组渲染同一页。
+	nodeQueryTimeout
+	// 「页签保持连接」（§6.20 第 1 项的会话模式）落在同一个数据库组里：它管的是
+	// 查询页那条独占连接活多久，与「执行超时」「默认行数上限」是同一次点击的三个旋钮。
+	nodeSessionIdle
 	nodeGeneral
 	nodeExitConfirm
+	// 插在通用组内、而不是追加到枚举末尾：clicks 按最后一个节点 id 定长，
+	// 放在 nodeSSHTerminalHighlight 之后就得连那条长度表达式一起改。
+	nodeCloseConnections
 	nodeSSH
 	nodeSSHDownloadPath
 	nodeSSHTerminalFont
 	nodeSSHTerminalFontSize
 	nodeSSHTerminalBackground
 	nodeSSHTerminalHighlight
+	// 「存储与日志」整组追加在枚举末尾，所以要一起改下面那条 clicks 的定长表达式。
+	nodeStorage
+	nodeConfigDir
+	nodeLogPath
+	nodeAPIDebugLog
 )
 
 type settingsNodeState struct {
@@ -67,8 +83,9 @@ type settingsNodeState struct {
 	databaseOpen   bool
 	generalOpen    bool
 	sshOpen        bool
+	storageOpen    bool
 	// 按最后一个节点 id 定长：新增设置项时不需要记得手改数组大小。
-	clicks [nodeSSHTerminalHighlight + 1]widget.Clickable
+	clicks [nodeAPIDebugLog + 1]widget.Clickable
 }
 
 type accentChoice struct {
@@ -86,6 +103,7 @@ func (s *settingsNodeState) init() {
 	s.databaseOpen = true
 	s.generalOpen = true
 	s.sshOpen = true
+	s.storageOpen = true
 }
 
 func (s *settingsNodeState) click(id settingsNodeID) *widget.Clickable {
@@ -101,6 +119,8 @@ func (s *settingsNodeState) setSelected(id settingsNodeID) {
 		s.databaseOpen = true
 	case nodeGeneral:
 		s.generalOpen = true
+	case nodeStorage, nodeConfigDir, nodeLogPath, nodeAPIDebugLog:
+		s.storageOpen = true
 	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground, nodeSSHTerminalHighlight:
 		s.sshOpen = true
 	default:
@@ -108,29 +128,16 @@ func (s *settingsNodeState) setSelected(id settingsNodeID) {
 	}
 }
 
-func (s *settingsNodeState) groupOpen(id settingsNodeID) bool {
-	switch id {
-	case nodeEditor:
-		return s.editorOpen
-	case nodeDatabase:
-		return s.databaseOpen
-	case nodeGeneral:
-		return s.generalOpen
-	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground, nodeSSHTerminalHighlight:
-		return s.sshOpen
-	default:
-		return s.appearanceOpen
-	}
-}
-
 func groupOfNode(id settingsNodeID) settingsNodeID {
 	switch id {
 	case nodeEditor, nodeFont, nodeFontSize, nodeAutoIndent, nodeWordWrap:
 		return nodeEditor
-	case nodeDatabase, nodeRowLimit:
+	case nodeDatabase, nodeRowLimit, nodeMonitorInterval, nodeQueryTimeout, nodeSessionIdle:
 		return nodeDatabase
-	case nodeGeneral, nodeExitConfirm:
+	case nodeGeneral, nodeExitConfirm, nodeCloseConnections:
 		return nodeGeneral
+	case nodeStorage, nodeConfigDir, nodeLogPath, nodeAPIDebugLog:
+		return nodeStorage
 	case nodeSSH, nodeSSHDownloadPath, nodeSSHTerminalFont, nodeSSHTerminalFontSize, nodeSSHTerminalBackground, nodeSSHTerminalHighlight:
 		return nodeSSH
 	default:
@@ -146,6 +153,8 @@ func selectedGroupTitle(id settingsNodeID) string {
 		return "数据库与查询"
 	case nodeGeneral:
 		return "通用"
+	case nodeStorage:
+		return "存储与日志"
 	case nodeSSH:
 		return "SSH"
 	default:
@@ -175,10 +184,26 @@ func selectedNodeTitle(id settingsNodeID) string {
 		return "数据库与查询"
 	case nodeRowLimit:
 		return "默认行数上限"
+	case nodeMonitorInterval:
+		return "监控采集间隔"
+	case nodeQueryTimeout:
+		return "执行超时"
+	case nodeSessionIdle:
+		return "页签保持连接"
 	case nodeGeneral:
 		return "通用"
+	case nodeStorage:
+		return "存储与日志"
+	case nodeConfigDir:
+		return "查看配置"
+	case nodeLogPath:
+		return "日志存放位置"
+	case nodeAPIDebugLog:
+		return "API 调试日志"
 	case nodeExitConfirm:
 		return "退出确认"
+	case nodeCloseConnections:
+		return "退出时关闭所有连接"
 	case nodeSSH:
 		return "SSH"
 	case nodeSSHDownloadPath:
@@ -216,8 +241,22 @@ func selectedNodeHint(id settingsNodeID) string {
 		return "多行编辑器自动折行显示长文本。"
 	case nodeRowLimit:
 		return "限制每次查询读回的行数，避免宽表把内存吃满；选「不限」返回全部数据。"
+	case nodeMonitorInterval:
+		return "SQL 跟踪与 Oracle 会话监控向服务器取数的频率。间隔越短，服务端读放大越高。"
+	case nodeQueryTimeout:
+		return "一次执行（含「执行计划」）最多等多少秒。到点后这一页放回可用，但服务端不一定跟着停——驱动不认取消的那段路只能不再等。选「不超时」恢复旧行为。"
+	case nodeSessionIdle:
+		return "每个查询页签独占一条数据库连接，没有执行的间隙里保留多久（默认 10 分钟）。留着才留得住临时表与会话设置，也不用每次重新登录；选「不保持」恢复旧行为——每次执行结束就断开，服务端随之回滚那条会话里没提交的东西。挂着的每条会话都是服务端的一个连接，按会话计许可的实例要留意这一档。"
 	case nodeExitConfirm:
 		return "关闭程序时显示确认弹窗。"
+	case nodeCloseConnections:
+		return "退出时依次停掉 SQL 跟踪（并删除其 XEvents 会话）、Oracle 跟踪、SQL 查询的连接池、API 在飞请求与全部 SSH 会话。关掉后这些清理不再执行：XEvents 会话是服务器对象，会一直留在实例上直到重启或手动删除。"
+	case nodeConfigDir:
+		return "在资源管理器里打开本机配置目录。数据库资产与 SSH 主机凭据存在同目录的 app_config.enc（AES-256-GCM 密文），主密钥是旁边的 app_config.key；这一行只打开目录，不在界面里解密展示任何凭据。"
+	case nodeLogPath:
+		return "全部诊断日志与 heap 画像都写到这里，留空回到默认目录 %APPDATA%\\DBOpsStudio2026。目录在程序启动时读一次，改完要重启程序才全量生效。"
+	case nodeAPIDebugLog:
+		return "把 API 调试器的每次请求按月追加写入 api-debug-YYYYMM.log。请求头与响应头里的凭据一律脱敏成 ********，请求体与响应体各截 16KB 后明文写进日志——接口返回可能含患者数据，只在排障时临时打开，用完记得关掉。改动即时生效，不用重启。"
 	case nodeSSHDownloadPath:
 		return "设置 SFTP 下载文件和目录的本地保存位置，目录不存在时会自动创建。"
 	case nodeSSHTerminalFont:
@@ -309,6 +348,163 @@ func rowLimitValue(index int) int {
 	return queryRowLimitOptions[index].value
 }
 
+// monitorIntervalOption 是设置项「监控采集间隔」下拉的一档，值存毫秒。
+type monitorIntervalOption struct {
+	value int
+	label string
+}
+
+// monitorIntervalOptions 是可选档位。这一格管的是一对值：客户端多久向服务器取一次数，
+// 以及 SQL 跟踪会话的 MAX_DISPATCH_LATENCY（由 dispatchLatencyFor 按同一档位推导，
+// 亚秒档落成 0＝尽快派发）。只降前者不降后者的话，100/200 毫秒档是假的——
+// 服务端仍按整秒派发事件，界面上看不出任何区别。理由与档位表见 doc/DEVELOPMENT.md §6.16.2。
+//
+// 500 这一档故意写成字面量而不是 config.DefaultMonitorIntervalMS：档位表里引用常量会让
+// 「默认档必须在表里」那条闸门变成恒绿废话（常量改到多少，表里就跟着是多少），
+// 而下拉里那一行显示的仍是手写的「500 毫秒」。照 queryRowLimitOptions 的写法。
+var monitorIntervalOptions = []monitorIntervalOption{
+	{100, "100 毫秒"},
+	{200, "200 毫秒"},
+	{500, "500 毫秒"},
+	{1000, "1 秒"},
+	{2000, "2 秒"},
+	{5000, "5 秒"},
+}
+
+func monitorIntervalLabels() []string {
+	labels := make([]string, 0, len(monitorIntervalOptions))
+	for _, o := range monitorIntervalOptions {
+		labels = append(labels, o.label)
+	}
+	return labels
+}
+
+func monitorIntervalIndex(value int) int {
+	for i, o := range monitorIntervalOptions {
+		if o.value == value {
+			return i
+		}
+	}
+	// 偏好可能被手改成列表外的值（或档位表以后增删）：回落到默认档，
+	// 不让下拉指到一行不存在的档位、把旧值原样写回去。
+	for i, o := range monitorIntervalOptions {
+		if o.value == config.DefaultMonitorIntervalMS {
+			return i
+		}
+	}
+	return 0
+}
+
+func monitorIntervalValue(index int) int {
+	if index < 0 || index >= len(monitorIntervalOptions) {
+		return config.DefaultMonitorIntervalMS
+	}
+	return monitorIntervalOptions[index].value
+}
+
+// queryTimeoutOption 是设置项「执行超时」下拉的一档，值存秒。
+type queryTimeoutOption struct {
+	value int
+	label string
+}
+
+// queryTimeoutOptions 是可选档位。两端的特殊档各有含义：0 是「不超时」（老行为，
+// 给真有长报表的人留着），900 是这一格的上界——再长就等于没有。
+//
+// 60 这一档故意写成字面量而不是 config.DefaultQueryTimeoutSec：档位表里引用默认常量
+// 会让「默认档必须在表里」那条闸门变成恒绿废话（常量改成多少表里就是多少）。
+// 照 monitorIntervalOptions 的写法。
+var queryTimeoutOptions = []queryTimeoutOption{
+	{config.QueryTimeoutUnlimited, "不超时"},
+	{30, "30 秒"},
+	{60, "60 秒"},
+	{120, "2 分钟"},
+	{300, "5 分钟"},
+	{900, "15 分钟"},
+}
+
+func queryTimeoutLabels() []string {
+	labels := make([]string, 0, len(queryTimeoutOptions))
+	for _, o := range queryTimeoutOptions {
+		labels = append(labels, o.label)
+	}
+	return labels
+}
+
+func queryTimeoutIndex(value int) int {
+	for i, o := range queryTimeoutOptions {
+		if o.value == value {
+			return i
+		}
+	}
+	// 偏好可能被手改成列表外的值：回落到默认档，下拉与文件不会各说各话。
+	for i, o := range queryTimeoutOptions {
+		if o.value == config.DefaultQueryTimeoutSec {
+			return i
+		}
+	}
+	return 0
+}
+
+func queryTimeoutValue(index int) int {
+	if index < 0 || index >= len(queryTimeoutOptions) {
+		return config.DefaultQueryTimeoutSec
+	}
+	return queryTimeoutOptions[index].value
+}
+
+// sessionIdleOption 是设置项「页签保持连接」下拉的一档，值存秒。
+type sessionIdleOption struct {
+	value int
+	label string
+}
+
+// sessionIdleOptions 是可选档位。0 是「不保持」——那一档下这条连接随执行结束就关，
+// 等价于本项之前的行为，也是按会话计许可的实例要的那个开关；上界给到 1 小时，
+// 再长就等于"挂着不放"，与这一项要控的东西相反。
+//
+// 600 这一档故意写成字面量而不是 config.DefaultSessionIdleSec，与上面
+// queryTimeoutOptions 同一条理由：表里引用默认常量会让「默认档必须在表里」那条闸门
+// 变成恒绿废话。
+var sessionIdleOptions = []sessionIdleOption{
+	{config.SessionIdleOff, "不保持"},
+	{60, "1 分钟"},
+	{300, "5 分钟"},
+	{600, "10 分钟"},
+	{1800, "30 分钟"},
+	{3600, "1 小时"},
+}
+
+func sessionIdleLabels() []string {
+	labels := make([]string, 0, len(sessionIdleOptions))
+	for _, o := range sessionIdleOptions {
+		labels = append(labels, o.label)
+	}
+	return labels
+}
+
+func sessionIdleIndex(value int) int {
+	for i, o := range sessionIdleOptions {
+		if o.value == value {
+			return i
+		}
+	}
+	// 偏好可能被手改成列表外的值：回落到默认档，下拉与文件不会各说各话。
+	for i, o := range sessionIdleOptions {
+		if o.value == config.DefaultSessionIdleSec {
+			return i
+		}
+	}
+	return 0
+}
+
+func sessionIdleValue(index int) int {
+	if index < 0 || index >= len(sessionIdleOptions) {
+		return config.DefaultSessionIdleSec
+	}
+	return sessionIdleOptions[index].value
+}
+
 func fontIndex(value string) int {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case strings.ToLower("JetBrains Mono"):
@@ -394,9 +590,14 @@ func (v *View) applyRuntimeSettings() {
 		v.settings.EditorWordWrap,
 	)
 	v.confirmOnExit.Value = v.settings.ConfirmOnExit
+	v.closeConnections.Value = v.settings.EffectiveCloseConnectionsOnExit()
 	v.editorAutoIndent.Value = v.settings.EffectiveEditorAutoIndent()
 	v.editorWordWrap.Value = v.settings.EditorWordWrap
 	v.sshTerminalHighlight.Value = v.settings.EffectiveSSHTerminalHighlight()
+	// API 调试日志在每一行的写入点判开关（diagnostics.APIDebugLog），不缓存句柄，
+	// 所以这里推一次就等于即时生效——不需要重启，也不需要关掉谁在写的文件。
+	v.apiDebugLog.Value = v.settings.APIDebugLog
+	diagnostics.SetAPIDebugLog(v.settings.APIDebugLog)
 	if !v.uiScale.Dragging() {
 		v.uiScale.Value = sliderValue(v.settings.EffectiveUIScale(), settingsUIScaleMin, settingsUIScaleMax)
 	}
@@ -418,15 +619,43 @@ func (v *View) applyRuntimeSettings() {
 	if v.rowLimitSelect != nil {
 		v.rowLimitSelect.Selected = rowLimitIndex(v.settings.EffectiveQueryRowLimit())
 	}
+	if v.monitorIntervalSelect != nil {
+		v.monitorIntervalSelect.Selected = monitorIntervalIndex(v.settings.EffectiveMonitorIntervalMS())
+	}
+	if v.queryTimeoutSelect != nil {
+		v.queryTimeoutSelect.Selected = queryTimeoutIndex(v.settings.EffectiveQueryTimeoutSec())
+	}
+	if v.sessionIdleSelect != nil {
+		v.sessionIdleSelect.Selected = sessionIdleIndex(v.settings.EffectiveSessionIdleSec())
+	}
 	v.notifySSHTerminalSettings()
 	v.notifyQuerySettings()
+	v.notifyMonitorInterval()
 }
 
-func (v *View) notifyQuerySettings() {
-	if v.queryRowLimitChanged == nil {
+// notifyMonitorInterval 把档位下发给两个监控模块（SQL 跟踪与 Oracle 会话监控）。
+// 走 effective 读数：低于下限的值不该原样变成 ticker 参数。
+func (v *View) notifyMonitorInterval() {
+	if v.monitorIntervalChanged == nil {
 		return
 	}
-	v.queryRowLimitChanged(v.settings.WithDefaults().EffectiveQueryRowLimit())
+	v.monitorIntervalChanged(v.settings.WithDefaults().EffectiveMonitorIntervalMS())
+}
+
+// notifyQuerySettings 把 SQL 查询那三格档位下发给查询模块：熔断行数、执行超时与
+// 页签保持连接。三个回调各自判空而不是共用一个早退——它们由 Shell 分别注册，
+// 只注册其中一个时另外两个不该被拦住。
+func (v *View) notifyQuerySettings() {
+	s := v.settings.WithDefaults()
+	if v.queryRowLimitChanged != nil {
+		v.queryRowLimitChanged(s.EffectiveQueryRowLimit())
+	}
+	if v.queryTimeoutChanged != nil {
+		v.queryTimeoutChanged(s.EffectiveQueryTimeoutSec())
+	}
+	if v.sessionIdleChanged != nil {
+		v.sessionIdleChanged(s.EffectiveSessionIdleSec())
+	}
 }
 
 func (v *View) notifySSHTerminalSettings() {
@@ -545,6 +774,9 @@ func (v *View) layoutSettingsTree(gtx gio.Context, th *theme.Theme) gio.Dimensio
 							}
 							return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeRowLimit) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeMonitorInterval) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeQueryTimeout) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSessionIdle) }),
 							)
 						}),
 						gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
@@ -557,6 +789,7 @@ func (v *View) layoutSettingsTree(gtx gio.Context, th *theme.Theme) gio.Dimensio
 							}
 							return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeExitConfirm) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeCloseConnections) }),
 							)
 						}),
 						gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
@@ -573,6 +806,20 @@ func (v *View) layoutSettingsTree(gtx gio.Context, th *theme.Theme) gio.Dimensio
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalBackground) }),
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHTerminalHighlight) }),
 								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeSSHDownloadPath) }),
+							)
+						}),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return v.layoutTreeGroup(gtx, th, nodeStorage, icons.IconFolder, "存储与日志", v.settingsNav.storageOpen)
+						}),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							if !v.settingsNav.storageOpen {
+								return gio.Dimensions{}
+							}
+							return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeConfigDir) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeLogPath) }),
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutTreeLeaf(gtx, th, nodeAPIDebugLog) }),
 							)
 						}),
 					)
@@ -613,6 +860,11 @@ func (v *View) layoutTreeGroup(gtx gio.Context, th *theme.Theme, id settingsNode
 			v.settingsNav.sshOpen = !v.settingsNav.sshOpen
 			if v.currentSettingsGroup() != nodeSSH {
 				v.selectSettingsNode(nodeSSHTerminalFont)
+			}
+		case nodeStorage:
+			v.settingsNav.storageOpen = !v.settingsNav.storageOpen
+			if v.currentSettingsGroup() != nodeStorage {
+				v.selectSettingsNode(nodeConfigDir)
 			}
 		}
 	}
@@ -748,6 +1000,8 @@ func (v *View) layoutSettingsDetailScroll(gtx gio.Context, th *theme.Theme) gio.
 			return v.layoutGeneralSettings(gtx, th)
 		case nodeSSH:
 			return v.layoutSSHSettings(gtx, th)
+		case nodeStorage:
+			return v.layoutStorageSettings(gtx, th)
 		default:
 			return v.layoutAppearanceSettings(gtx, th)
 		}
@@ -867,7 +1121,8 @@ func (v *View) layoutEditorSettings(gtx gio.Context, th *theme.Theme) gio.Dimens
 	)
 }
 
-// layoutDatabaseSettings 是「数据库与查询」页：目前只有结果集熔断行数。
+// layoutDatabaseSettings 是「数据库与查询」页：结果集熔断行数 + 监控采集间隔 +
+// 执行超时 + 页签保持连接。
 func (v *View) layoutDatabaseSettings(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
@@ -881,7 +1136,88 @@ func (v *View) layoutDatabaseSettings(gtx gio.Context, th *theme.Theme) gio.Dime
 			lbl.Color = theme.ColorOnSurfaceVariant
 			return lbl.Layout(gtx)
 		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSectionHeader(gtx, th, "监控采集间隔 (Monitor Interval)", "SQL 跟踪与 Oracle 会话监控向服务器取数的频率。间隔越短，服务端读放大越高。")
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutMonitorInterval(gtx, th) }),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Caption(th.Theme, "正在捕获的会话按原间隔继续，下一次点「捕获」时按新档位。间隔低于 1 秒时，SQL 跟踪的服务端派发延迟一起降到「尽快派发」。")
+			lbl.Color = theme.ColorOnSurfaceVariant
+			return lbl.Layout(gtx)
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSectionHeader(gtx, th, "执行超时 (Query Timeout)", "一次执行从点「执行」到结果回投最多等多少秒。到期后这一页放回可用，不再干等。")
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutQueryTimeout(gtx, th) }),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Caption(th.Theme, "算的是整次点击而不是每条语句；服务端不一定跟着停（驱动不认取消的那段路只能不再等）。选「不超时」即恢复旧行为。")
+			lbl.Color = theme.ColorOnSurfaceVariant
+			return lbl.Layout(gtx)
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSectionHeader(gtx, th, "页签保持连接 (Tab Session)", "每个查询页签独占一条数据库连接，空闲多久之后回收。正在执行的那一条不会被回收掐断。")
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSessionIdle(gtx, th) }),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Caption(th.Theme, "留着才留得住临时表与会话设置，也不用每次重新登录；选「不保持」恢复旧行为——每次执行结束就断开。挂着的每条会话都是服务端的一个连接，按会话计许可的实例要留意这一档。")
+			lbl.Color = theme.ColorOnSurfaceVariant
+			return lbl.Layout(gtx)
+		}),
 	)
+}
+
+// layoutSessionIdle 是「页签保持连接」那一行：档位由 sessionIdleIndex 从偏好回灌，
+// 所以这里与偏好比对而不是与上一帧的下标比对（layoutQueryTimeout 同形）。
+func (v *View) layoutSessionIdle(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if v.sessionIdleSelect == nil {
+		return gio.Dimensions{}
+	}
+	dims := v.sessionIdleSelect.Layout(gtx, th)
+	if sec := sessionIdleValue(v.sessionIdleSelect.Selected); v.settings.SessionIdleSec == nil || *v.settings.SessionIdleSec != sec {
+		v.settings.SessionIdleSec = config.IntPtr(sec)
+		v.applyRuntimeSettings()
+		v.persistSettings("页签保持连接已更新，偏好已保存", "页签保持连接已修改，但保存偏好失败: ")
+	}
+	return dims
+}
+
+// layoutQueryTimeout 是「执行超时」那一行：档位由 queryTimeoutIndex 从偏好回灌，
+// 所以这里与偏好比对而不是与上一帧的下标比对（layoutQueryRowLimit 同形）。
+func (v *View) layoutQueryTimeout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if v.queryTimeoutSelect == nil {
+		return gio.Dimensions{}
+	}
+	dims := v.queryTimeoutSelect.Layout(gtx, th)
+	if sec := queryTimeoutValue(v.queryTimeoutSelect.Selected); v.settings.QueryTimeoutSec == nil || *v.settings.QueryTimeoutSec != sec {
+		v.settings.QueryTimeoutSec = config.IntPtr(sec)
+		v.applyRuntimeSettings()
+		v.persistSettings("执行超时已更新，偏好已保存", "执行超时已修改，但保存偏好失败: ")
+	}
+	return dims
+}
+
+// layoutMonitorInterval 是「监控采集间隔」那一行：档位由 monitorIntervalIndex 从偏好
+// 回灌，所以这里与偏好比对而不是与上一帧的下标比对（layoutQueryRowLimit 同形）。
+func (v *View) layoutMonitorInterval(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if v.monitorIntervalSelect == nil {
+		return gio.Dimensions{}
+	}
+	dims := v.monitorIntervalSelect.Layout(gtx, th)
+	if ms := monitorIntervalValue(v.monitorIntervalSelect.Selected); v.settings.MonitorIntervalMS == nil || *v.settings.MonitorIntervalMS != ms {
+		v.settings.MonitorIntervalMS = config.IntPtr(ms)
+		v.applyRuntimeSettings()
+		v.persistSettings("监控采集间隔已更新，偏好已保存", "监控采集间隔已修改，但保存偏好失败: ")
+	}
+	return dims
 }
 
 func (v *View) layoutQueryRowLimit(gtx gio.Context, th *theme.Theme) gio.Dimensions {
@@ -906,6 +1242,8 @@ func (v *View) layoutGeneralSettings(gtx gio.Context, th *theme.Theme) gio.Dimen
 		}),
 		gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutConfirmOnExit(gtx, th) }),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutCloseConnections(gtx, th) }),
 	)
 }
 
@@ -1119,7 +1457,7 @@ func (v *View) layoutSSHDownloadPath(gtx gio.Context, th *theme.Theme) gio.Dimen
 		diagnostics.Pickerf("settings.detail.ssh.path.begin constraints=%v path_len=%d", gtx.Constraints, len(v.sshDownloadPath.Editor.Text()))
 	}
 	if v.sshBrowseFolderBtn != nil {
-		v.sshBrowseFolderBtn.Disabled = v.sshFolderPickerOpen
+		v.sshBrowseFolderBtn.Disabled = v.folderPickerBusy()
 	}
 	current := strings.TrimSpace(v.sshDownloadPath.Editor.Text())
 	if current != v.sshDownloadPathLast {
@@ -1363,6 +1701,8 @@ func (v *View) layoutEditorFontSize(gtx gio.Context, th *theme.Theme) gio.Dimens
 	)
 }
 
+// layoutEditorToggle 画一行「勾选框 + 副标题」。onChange 可以为 nil：那种行自己
+// 与偏好比对后落盘（layoutAPIDebugLog 同形），勾一格不该有两条写入路径。
 func (v *View) layoutEditorToggle(gtx gio.Context, th *theme.Theme, state *widget.Bool, label, hint string, onChange func(bool)) gio.Dimensions {
 	if state == nil {
 		return gio.Dimensions{}
@@ -1382,7 +1722,7 @@ func (v *View) layoutEditorToggle(gtx gio.Context, th *theme.Theme, state *widge
 			return gio.Inset{Left: unit.Dp(32), Top: unit.Dp(2)}.Layout(gtx, lbl.Layout)
 		}),
 	)
-	if state.Value != value {
+	if state.Value != value && onChange != nil {
 		onChange(state.Value)
 	}
 	return dims

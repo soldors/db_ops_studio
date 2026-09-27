@@ -61,6 +61,7 @@ func (v *View) openExecProcedure(node *SchemaNode) {
 		v.setStatus("执行存储过程失败: " + err.Error())
 		return
 	}
+	v.execProcLoadEpoch++
 	v.execProcOpen = true
 	v.execProcNode = node
 	v.execProcProfile = profile
@@ -83,6 +84,7 @@ func (v *View) closeExecProcedure() {
 	if v.execProcBusy {
 		return
 	}
+	v.execProcLoadEpoch++
 	v.execProcOpen = false
 	v.execProcNode = nil
 	v.execProcProfile = nil
@@ -128,12 +130,18 @@ func (v *View) startExecProcParamLoad() {
 	v.execProcNote = "正在读取参数定义..."
 	v.execProcError = ""
 	databaseName := v.execProcDatabase
+	v.execProcLoadEpoch++
+	loadEpoch := v.execProcLoadEpoch
 	go func() {
 		started := time.Now()
 		ctx, cancel := context.WithTimeout(v.lifecycleContext(), execProcedureTimeout)
 		defer cancel()
 		metas, err := fetchProcedureParameters(ctx, driver, dsn, profile, databaseName, node)
 		v.enqueueLoadResult(func() {
+			if !v.execProcOpen || v.execProcLoadEpoch != loadEpoch ||
+				v.execProcNode != node || v.execProcProfile != profile {
+				return
+			}
 			v.execProcReading = false
 			v.execProcNote = ""
 			elapsed := time.Since(started)

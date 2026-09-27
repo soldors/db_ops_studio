@@ -317,7 +317,13 @@ func TestPostgresRoutineQueriesUseProkind(t *testing.T) {
 		{"procedures", loadPostgresProcedures, "procedure", SchemaProcedure, `p.prokind = 'p'`},
 	}
 	for _, tc := range cases {
-		drv, db := openMetadataDB(t, []string{"proname"}, []driver.Value{"refresh_orders"})
+		routineKind := "f"
+		if tc.kind == SchemaProcedure {
+			routineKind = "p"
+		}
+		drv, db := openMetadataDB(t,
+			[]string{"oid", "proname", "identity_args", "prokind"},
+			[]driver.Value{int64(42), "refresh_orders", "integer", routineKind})
 		node := &SchemaNode{Name: "函数", NodeType: tc.name, Schema: "app", Payload: "app"}
 		children, err := tc.loader(context.Background(), db, node)
 		if err != nil {
@@ -327,11 +333,14 @@ func TestPostgresRoutineQueriesUseProkind(t *testing.T) {
 		if !strings.Contains(call.query, tc.prokind) {
 			t.Fatalf("%s 查询缺少 %s：\n%s", tc.name, tc.prokind, call.query)
 		}
-		// 重载函数在 pg_proc 里是多行同名；DISTINCT 掉了才会出现一个名字挂两条。
-		if !strings.Contains(call.query, "SELECT DISTINCT p.proname") {
-			t.Fatalf("%s 查询没有去重：\n%s", tc.name, call.query)
+		if strings.Contains(call.query, "SELECT DISTINCT p.proname") ||
+			!strings.Contains(call.query, "p.oid, p.proname") ||
+			!strings.Contains(call.query, "pg_get_function_identity_arguments(p.oid)") {
+			t.Fatalf("%s 查询没有保留重载标识：\n%s", tc.name, call.query)
 		}
-		if len(children) != 1 || children[0].Kind != tc.kind || children[0].NodeType != tc.nodeType {
+		if len(children) != 1 || children[0].Kind != tc.kind || children[0].NodeType != tc.nodeType ||
+			children[0].ObjectID != 42 || children[0].RoutineName != "refresh_orders" ||
+			children[0].RoutineSignature != "integer" || children[0].RoutineKind != routineKind {
 			t.Fatalf("%s 子节点 = %#v", tc.name, children)
 		}
 	}
@@ -485,7 +494,7 @@ func TestExecuteQuerySetsSearchPathBeforeScript(t *testing.T) {
 	}, map[string]int64{
 		`SET search_path TO "sales";`: 0,
 	})
-	if _, _, err := v.executeQuery(context.Background(), drvName, "dsn", "SELECT 1;", profile, "sales", 0); err != nil {
+	if _, _, err := v.executeQuery(context.Background(), nil, drvName, "dsn", "SELECT 1;", profile, "sales", 0); err != nil {
 		t.Fatal(err)
 	}
 	// 顺序就是全部：先切作用域再跑脚本。反过来的话第一条语句落在登录默认 Schema 里。
@@ -500,7 +509,7 @@ func TestExecuteQueryWithoutScopeRunsOnlyScript(t *testing.T) {
 	drvName, drv := registerBatchDriver(map[string][]scriptedResultSet{
 		"SELECT 1": {{columns: []string{"n"}, types: []string{"INT"}, rows: [][]driver.Value{{int64(1)}}}},
 	}, nil)
-	if _, _, err := v.executeQuery(context.Background(), drvName, "dsn", "SELECT 1;", profile, "", 0); err != nil {
+	if _, _, err := v.executeQuery(context.Background(), nil, drvName, "dsn", "SELECT 1;", profile, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(drv.calls(), " | "); got != "Q:SELECT 1" {
@@ -615,6 +624,27 @@ func TestPostgresSourceSQLByKind(t *testing.T) {
 	}
 	if got := postgresSourceSQL(nil); got != "" {
 		t.Fatalf("nil node = %q, want empty", got)
+	}
+}
+
+func TestPostgresRoutineDisplayLabelDoesNotLeakIntoObjectActions(t *testing.T) {
+	node := &SchemaNode{
+		Name:             "refresh_orders(integer)",
+		RoutineName:      "refresh_orders",
+		RoutineSignature: "integer",
+		ObjectID:         42,
+		Kind:             SchemaFunction,
+		Schema:           "sales",
+		Payload:          "sales",
+	}
+	if got := schemaNodeDisplayName(node); got != "refresh_orders(integer)" {
+		t.Fatalf("routine display name = %q, want signature label", got)
+	}
+	if got := schemaObjectLeafName(node); got != "refresh_orders" {
+		t.Fatalf("routine object name = %q, want server identifier", got)
+	}
+	if got := postgresSourceSQL(node); got != "SELECT pg_get_functiondef(42::oid);" {
+		t.Fatalf("routine source query = %q, want oid lookup", got)
 	}
 }
 

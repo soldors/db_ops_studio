@@ -24,8 +24,6 @@ import (
 const (
 	// RingCapacity 是客户端无锁环形队列容量。
 	RingCapacity = 50000
-	// RefreshFPS 是 Gio 视口节流刷新率。
-	RefreshFPS = 30
 )
 
 // TraceEvent 是 profiler 视口中的一条抓取事件。
@@ -170,12 +168,10 @@ func (c XEventSessionConfig) withDefaults() XEventSessionConfig {
 	if c.RingMaxEvents <= 0 {
 		c.RingMaxEvents = RingCapacity
 	}
-	if c.DispatchLatency <= 0 {
-		c.DispatchLatency = 3 * time.Second
-	}
-	if c.DispatchLatency < time.Second {
-		c.DispatchLatency = time.Second
-	}
+	// DispatchLatency 故意不在这里兜默认：它由轮询间隔推导（dispatchLatencyFor），
+	// 而 0 是 SQL Server 的合法值「尽快派发」。原来那两条分支（<=0 给 3 秒、<1 秒夹到 1 秒）
+	// 合起来的效果是：用户把间隔调到 100/200/500 毫秒，服务端照旧憋 3 秒才派事件——
+	// 低档位看着就是假的。那条夹取也不是服务端的约束，只是为了护住 DDL 里的整除格式化。
 	if !c.CaptureSQLText {
 		c.CaptureSQLText = true
 	}
@@ -183,6 +179,19 @@ func (c XEventSessionConfig) withDefaults() XEventSessionConfig {
 		c.CaptureStatements = true
 	}
 	return c
+}
+
+// dispatchLatencyFor 给一个轮询间隔配上该用的 MAX_DISPATCH_LATENCY。
+//
+// 这两个值必须成对下发：事件在服务端**最多可以憋这么久**才落进 ring_buffer，客户端问得
+// 再快，看到的仍是 latency 秒前的世界。SQL Server 只接受整秒，所以亚秒档统一落到 0
+// （尽快派发）而不是 1 秒——留着「<1 秒 ⇒ 1 秒」那条夹取，等于让 100/200/500 毫秒三档
+// 全都白设。
+func dispatchLatencyFor(interval time.Duration) time.Duration {
+	if interval < time.Second {
+		return 0
+	}
+	return interval.Truncate(time.Second)
 }
 
 // EngineConfig 是 SQL Server 连接配置。Options 原样带着资产上登记的连接级参数
@@ -196,6 +205,9 @@ type EngineConfig struct {
 	Database string
 	Instance string
 	Options  map[string]string
+	// Interval 是轮询 ring_buffer 的间隔，来自设置项「监控采集间隔」。0 走默认档。
+	// 与 Oracle 侧的 EngineConfig.Interval 同名同义，两个引擎共用同一份偏好值。
+	Interval time.Duration
 }
 
 // Engine 是 XEvents 采集引擎。
@@ -215,6 +227,11 @@ type Engine struct {
 
 // NewEngine 创建采集引擎与 50,000 条无锁环形队列。
 func NewEngine(cfg EngineConfig) *Engine {
+	// 与 Oracle 侧的构造函数同形：间隔缺省时回配置里的默认档，而不是就地写一个字面量。
+	// 非要有个值是因为 ticker 拿到 0 会 panic。
+	if cfg.Interval <= 0 {
+		cfg.Interval = time.Duration(config.DefaultMonitorIntervalMS) * time.Millisecond
+	}
 	return &Engine{cfg: cfg, Ring: NewRingBuffer(RingCapacity), session: XEventSessionConfig{}.withDefaults(), seen: make(map[string]struct{})}
 }
 
@@ -318,6 +335,20 @@ func (e *Engine) OpenConnection(ctx context.Context) (*sql.DB, error) {
 	return sql.Open("sqlserver", e.BuildDSN())
 }
 
+// startSessionConfig 把会话设置与轮询间隔配成一对：MAX_DISPATCH_LATENCY 由 Interval
+// 推导（见 dispatchLatencyFor），两者永远一起下发到同一条 CREATE EVENT SESSION。
+//
+// 抽成方法是因为 StartXEventSession 要先连真库、闸门进不去，而「只改了客户端 ticker、
+// 服务端照旧憋几秒才派事件」正是这一项最容易做歪的地方（§6.16.1）。
+// 自己取锁：session 会在 StartXEventSession 的成功路径上被改写。
+func (e *Engine) startSessionConfig() XEventSessionConfig {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cfg := e.session.withDefaults()
+	cfg.DispatchLatency = dispatchLatencyFor(e.cfg.Interval)
+	return cfg
+}
+
 // StartXEventSession 创建服务端临时 XEvent 会话：
 // ring_buffer 内存目标 + sql_batch_completed / rpc_completed / xml_deadlock_report。
 func (e *Engine) StartXEventSession(ctx context.Context) error {
@@ -326,8 +357,8 @@ func (e *Engine) StartXEventSession(ctx context.Context) error {
 		e.mu.Unlock()
 		return nil
 	}
-	cfg := e.session.withDefaults()
 	e.mu.Unlock()
+	cfg := e.startSessionConfig()
 	db, err := e.OpenConnection(ctx)
 	if err != nil {
 		return err
@@ -377,7 +408,10 @@ IF EXISTS (SELECT 1 FROM sys.server_event_sessions WHERE name = N'%s')
 }
 
 func (e *Engine) pollRingBuffer(ctx context.Context) {
-	ticker := time.NewTicker(time.Second / RefreshFPS)
+	// 原来这里是 time.NewTicker(time.Second / RefreshFPS)——一个后端采集频率钉在 UI
+	// 帧率常量上，等于 33 毫秒一询，而每询都把整个 ring_buffer 的 XML 全量读回。
+	// e.cfg.Interval 在 NewEngine 里已经兜过默认档，这里不再判 0（ticker 拿到 0 会 panic）。
+	ticker := time.NewTicker(e.cfg.Interval)
 	defer ticker.Stop()
 	for {
 		select {

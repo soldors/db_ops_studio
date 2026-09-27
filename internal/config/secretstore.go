@@ -10,6 +10,9 @@ import (
 // 写入配置目录下的 name 文件（0600）。用于「内容可能含凭据、但结构不固定」的模块数据，
 // 连接 profile 仍走 ProfileStore。
 func SaveEncryptedJSON(name string, v any) error {
+	if err := guardSharedWrite(name); err != nil {
+		return err
+	}
 	key, err := LoadOrCreateMasterKey()
 	if err != nil {
 		return err
@@ -26,7 +29,7 @@ func SaveEncryptedJSON(name string, v any) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, enc, 0o600)
+	return writeAtomicFile(path, enc)
 }
 
 // LoadEncryptedJSON 读取并解密 name 文件，把 JSON 反序列化进 v。

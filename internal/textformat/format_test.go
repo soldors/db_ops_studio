@@ -32,7 +32,7 @@ func TestDetectKind(t *testing.T) {
 
 func TestFormatSQLBasicSelect(t *testing.T) {
 	in := "select a,b from t where x=1 and y=2 order by a desc"
-	got := FormatSQL(in)
+	got := FormatSQL(in, SQLDialectGeneric)
 	want := "SELECT a,\n  b\nFROM t\nWHERE x = 1\n  AND y = 2\nORDER BY a DESC"
 	if got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
@@ -41,7 +41,7 @@ func TestFormatSQLBasicSelect(t *testing.T) {
 
 func TestFormatSQLPreservesStringCase(t *testing.T) {
 	in := "select 'select From where' as tag from t"
-	got := FormatSQL(in)
+	got := FormatSQL(in, SQLDialectGeneric)
 	if !strings.Contains(got, "'select From where'") {
 		t.Fatalf("字符串字面量被改写: %s", got)
 	}
@@ -52,14 +52,14 @@ func TestFormatSQLPreservesStringCase(t *testing.T) {
 
 func TestFormatSQLCommentUntouched(t *testing.T) {
 	in := "select 1 -- select from where\nfrom t"
-	got := FormatSQL(in)
+	got := FormatSQL(in, SQLDialectGeneric)
 	if !strings.Contains(got, "-- select from where") {
 		t.Fatalf("注释被改写: %q", got)
 	}
 }
 
 func TestFormatSQLEmpty(t *testing.T) {
-	if got := FormatSQL("   "); got != "" {
+	if got := FormatSQL("   ", SQLDialectGeneric); got != "" {
 		t.Fatalf("empty => %q", got)
 	}
 }

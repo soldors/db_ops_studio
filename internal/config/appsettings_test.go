@@ -27,10 +27,10 @@ func TestAppSettingsRoundTrip(t *testing.T) {
 		t.Fatalf("清除偏好文件失败: %v", err)
 	}
 
-	if err := SaveAppSettings(AppSettings{Theme: ThemeLight, Accent: AccentBlue, UIScale: 1.25, Density: DensityCompact, EditorFont: "JetBrains Mono", EditorFontSize: 13.5, EditorAutoIndent: BoolPtr(false), EditorWordWrap: true, ConfirmOnExit: true, SSHDownloadPath: `C:\Downloads\DBOpsStudio`, SSHTerminalFont: "JetBrains Mono", SSHTerminalFontSize: 16.5, SSHTerminalBackground: SSHTerminalBackgroundLight, SSHTerminalHighlight: BoolPtr(false), QueryRowLimit: IntPtr(500)}); err != nil {
+	if err := SaveAppSettings(AppSettings{Theme: ThemeLight, Accent: AccentBlue, UIScale: 1.25, Density: DensityCompact, EditorFont: "JetBrains Mono", EditorFontSize: 13.5, EditorAutoIndent: BoolPtr(false), EditorWordWrap: true, ConfirmOnExit: true, SSHDownloadPath: `C:\Downloads\DBOpsStudio`, SSHTerminalFont: "JetBrains Mono", SSHTerminalFontSize: 16.5, SSHTerminalBackground: SSHTerminalBackgroundLight, SSHTerminalHighlight: BoolPtr(false), QueryRowLimit: IntPtr(500), CloseConnectionsOnExit: BoolPtr(false), QueryTimeoutSec: IntPtr(120), SessionIdleSec: IntPtr(900)}); err != nil {
 		t.Fatalf("SaveAppSettings: %v", err)
 	}
-	if s := LoadAppSettings(); s.Theme != ThemeLight || s.Accent != AccentBlue || s.UIScale != 1.25 || s.Density != DensityCompact || s.EditorFont != "JetBrains Mono" || s.EditorFontSize != 13.5 || s.EditorAutoIndent == nil || *s.EditorAutoIndent || !s.EditorWordWrap || !s.ConfirmOnExit || s.SSHDownloadPath != `C:\Downloads\DBOpsStudio` || s.SSHTerminalFont != "JetBrains Mono" || s.SSHTerminalFontSize != 16.5 || s.SSHTerminalBackground != SSHTerminalBackgroundLight || s.SSHTerminalHighlight == nil || *s.SSHTerminalHighlight || s.QueryRowLimit == nil || *s.QueryRowLimit != 500 {
+	if s := LoadAppSettings(); s.Theme != ThemeLight || s.Accent != AccentBlue || s.UIScale != 1.25 || s.Density != DensityCompact || s.EditorFont != "JetBrains Mono" || s.EditorFontSize != 13.5 || s.EditorAutoIndent == nil || *s.EditorAutoIndent || !s.EditorWordWrap || !s.ConfirmOnExit || s.SSHDownloadPath != `C:\Downloads\DBOpsStudio` || s.SSHTerminalFont != "JetBrains Mono" || s.SSHTerminalFontSize != 16.5 || s.SSHTerminalBackground != SSHTerminalBackgroundLight || s.SSHTerminalHighlight == nil || *s.SSHTerminalHighlight || s.QueryRowLimit == nil || *s.QueryRowLimit != 500 || s.CloseConnectionsOnExit == nil || *s.CloseConnectionsOnExit || s.QueryTimeoutSec == nil || *s.QueryTimeoutSec != 120 || s.SessionIdleSec == nil || *s.SessionIdleSec != 900 {
 		t.Fatalf("round-trip settings = %+v, want all new fields preserved", s)
 	}
 
@@ -61,6 +61,33 @@ func TestQueryRowLimitDistinguishesUnlimitedFromUnset(t *testing.T) {
 	}
 	if got := (AppSettings{QueryRowLimit: IntPtr(-1)}).EffectiveQueryRowLimit(); got != DefaultQueryRowLimit {
 		t.Fatalf("负数应回落到默认，got %d", got)
+	}
+}
+
+// TestCloseConnectionsOnExitDefaultsOn 记下这一项用 *bool 的理由：默认是**开**，
+// 而普通 bool 的零值 false 与「用户显式关掉」撞成同一个值，WithDefaults 无从分辨，
+// 结果是任何一次保存偏好都可能把退出清理静默改成 Off——那会留下服务器端的 XEvents 会话。
+func TestCloseConnectionsOnExitDefaultsOn(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+
+	if got := LoadAppSettings().WithDefaults().EffectiveCloseConnectionsOnExit(); !got {
+		t.Fatal("未设置时退出清理应默认开启")
+	}
+	// 非空这一条才是 WithDefaults 里那段 BoolPtr(true) 的唯一可观测后果。少了它，
+	// Effective... 仍然返回 true（nil 也判开），但设置行的「与偏好比对」会把 nil 当成
+	// 「和界面不一致」，于是用户什么都没动也每帧写一次盘。
+	if LoadAppSettings().WithDefaults().CloseConnectionsOnExit == nil {
+		t.Fatal("WithDefaults 没把这一项补齐成显式值：设置行会分不清「没设过」与「显式关掉」")
+	}
+	if err := SaveAppSettings(AppSettings{CloseConnectionsOnExit: BoolPtr(false)}); err != nil {
+		t.Fatalf("SaveAppSettings: %v", err)
+	}
+	loaded := LoadAppSettings()
+	if loaded.CloseConnectionsOnExit == nil {
+		t.Fatal("显式关闭丢失：close_connections_on_exit 必须能存进文件")
+	}
+	if loaded.WithDefaults().EffectiveCloseConnectionsOnExit() {
+		t.Fatal("显式关闭被 WithDefaults 改回开了")
 	}
 }
 
@@ -170,5 +197,64 @@ func TestLoadAppSettingsCorruptedFallsBackToDefault(t *testing.T) {
 	}
 	if s := LoadAppSettings(); s.Theme != "" {
 		t.Fatalf("损坏文件应回退零值, got theme=%q", s.Theme)
+	}
+}
+
+// TestQueryTimeoutDistinguishesUnlimitedFromUnset 是「不超时」这一档的存盘闸门。
+//
+// 与 TestQueryRowLimitDistinguishesUnlimitedFromUnset 同形、同因：0 在这一格里是有含义的
+// 选择（不再给执行挂看门狗），用普通 int 存就会与「没设置过」撞成同一个值，WithDefaults
+// 无从分辨，用户选的「不超时」会被补成 60 秒。负数那一条反过来：它是配置文件被手改出来的
+// 形状，回落到默认档，而不是悄悄变成这条保险失效。
+func TestQueryTimeoutDistinguishesUnlimitedFromUnset(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+
+	if got := LoadAppSettings().WithDefaults().EffectiveQueryTimeoutSec(); got != DefaultQueryTimeoutSec {
+		t.Fatalf("未设置时的超时档=%d，期望默认 %d", got, DefaultQueryTimeoutSec)
+	}
+	if err := SaveAppSettings(AppSettings{QueryTimeoutSec: IntPtr(QueryTimeoutUnlimited)}); err != nil {
+		t.Fatalf("SaveAppSettings: %v", err)
+	}
+	loaded := LoadAppSettings()
+	if loaded.QueryTimeoutSec == nil {
+		t.Fatal("「不超时」丢失：query_timeout_sec 必须显式持久化")
+	}
+	if got := loaded.WithDefaults().EffectiveQueryTimeoutSec(); got != QueryTimeoutUnlimited {
+		t.Fatalf("持久化后的超时档=%d，期望 0（不超时）", got)
+	}
+	if got := (AppSettings{QueryTimeoutSec: IntPtr(-1)}).EffectiveQueryTimeoutSec(); got != DefaultQueryTimeoutSec {
+		t.Fatalf("负数应回落到默认 %d，got %d", DefaultQueryTimeoutSec, got)
+	}
+}
+
+// TestSessionIdleDistinguishesOffFromUnset 是「不保持」这一档的存盘闸门。
+//
+// 与上面两条同形、同因，但后果更具体：0 在这一格是"每次执行结束就断开"，也就是把
+// §6.20 第 1 项整个关掉的那个开关——按会话计许可的实例要靠它。用普通 int 存就会与
+// 「没设置过」撞成同一个零值，WithDefaults 一手把它补成 600，用户在设置里选的
+// 「不保持」下一次启动就悄悄变回保持，而且界面上看不出来。
+// 负数那一条反过来：它是配置文件被手改出来的形状，回落到默认档，而不是变成「不保持」。
+func TestSessionIdleDistinguishesOffFromUnset(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+
+	if got := LoadAppSettings().WithDefaults().EffectiveSessionIdleSec(); got != DefaultSessionIdleSec {
+		t.Fatalf("未设置时的保持档=%d，期望默认 %d", got, DefaultSessionIdleSec)
+	}
+	if err := SaveAppSettings(AppSettings{SessionIdleSec: IntPtr(SessionIdleOff)}); err != nil {
+		t.Fatalf("SaveAppSettings: %v", err)
+	}
+	loaded := LoadAppSettings()
+	if loaded.SessionIdleSec == nil {
+		t.Fatal("「不保持」丢失：session_idle_sec 必须显式持久化")
+	}
+	if got := loaded.WithDefaults().EffectiveSessionIdleSec(); got != SessionIdleOff {
+		t.Fatalf("持久化后的保持档=%d，期望 0（不保持）", got)
+	}
+	if got := (AppSettings{SessionIdleSec: IntPtr(-1)}).EffectiveSessionIdleSec(); got != DefaultSessionIdleSec {
+		t.Fatalf("负数应回落到默认 %d，got %d", DefaultSessionIdleSec, got)
+	}
+	// WithDefaults 只补没设置过的那一种：显式 0 被它改成 600 的话，上面那条断言就白写了。
+	if got := (AppSettings{SessionIdleSec: IntPtr(SessionIdleOff)}).WithDefaults().SessionIdleSec; got == nil || *got != SessionIdleOff {
+		t.Fatalf("WithDefaults 把显式的「不保持」补成了 %v", got)
 	}
 }

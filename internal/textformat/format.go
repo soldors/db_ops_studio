@@ -58,6 +58,8 @@ func DetectKind(text string) Kind {
 }
 
 // Format 统一格式化入口。kind 为 Auto 时先探测；返回实际使用的格式与带行号错误。
+// SQL 走 generic 词档（四家并集）：这一路是「格式化工具」那一页在用，它没有连接上下文、
+// 也就没有方言可传。SQL 查询页绕开这里直接调 FormatSQL，好让它按页签的引擎取词。
 func Format(kind Kind, text, indent string) (string, Kind, error) {
 	if strings.TrimSpace(text) == "" {
 		return "", kind, errors.New("内容为空")
@@ -76,7 +78,7 @@ func Format(kind Kind, text, indent string) (string, Kind, error) {
 		out, err := FormatXML(text, indent)
 		return out, XML, err
 	default:
-		return FormatSQL(text), SQL, nil
+		return FormatSQL(text, SQLDialectGeneric), SQL, nil
 	}
 }
 
@@ -97,34 +99,7 @@ type fmtToken struct {
 	kind fmtTokKind
 }
 
-var fmtClauseKeywords = map[string]bool{
-	"FROM": true, "WHERE": true, "GROUP": true, "ORDER": true,
-	"HAVING": true, "UNION": true, "EXCEPT": true, "INTERSECT": true,
-	"VALUES": true, "SET": true, "RETURNING": true, "START": true,
-	"CONNECT": true, "WINDOW": true,
-}
-
-var fmtJoinKeywords = map[string]bool{
-	"JOIN": true, "INNER": true, "LEFT": true, "RIGHT": true,
-	"FULL": true, "CROSS": true, "OUTER": true,
-}
-
-var fmtKeywordSet = map[string]bool{
-	"SELECT": true, "DISTINCT": true, "TOP": true, "AS": true, "ON": true,
-	"AND": true, "OR": true, "NOT": true, "IN": true, "LIKE": true,
-	"BETWEEN": true, "IS": true, "NULL": true, "EXISTS": true,
-	"BY": true, "ASC": true, "DESC": true, "LIMIT": true, "OFFSET": true,
-	"FETCH": true, "NEXT": true, "ONLY": true, "ROWNUM": true,
-	"CASE": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true,
-	"INSERT": true, "INTO": true, "UPDATE": true, "DELETE": true,
-	"MERGE": true, "USING": true, "MATCHED": true, "WITH": true,
-	"ALL": true, "ANY": true, "SOME": true, "DUAL": true,
-	"ALTER": true, "SESSION": true, "CURRENT_SCHEMA": true, "SYSTEM": true,
-	"TRUNCATE": true, "EXEC": true, "EXECUTE": true, "DECLARE": true,
-	"BEGIN": true, "COMMIT": true, "ROLLBACK": true, "TRANSACTION": true,
-	"TABLE": true, "VIEW": true, "INDEX": true, "PROCEDURE": true,
-	"FUNCTION": true, "USE": true,
-}
+// 三份词表见 sql_dialect.go：格式化按方言取词，generic 档是四家并集。
 
 func isFmtIdentStart(r rune) bool {
 	return r == '_' || r == '#' || r == '$' || r >= 0x80 ||
@@ -225,12 +200,16 @@ func tokenizeSQLFormat(sql string) []fmtToken {
 	return toks
 }
 
-// FormatSQL 美化 SQL：关键字大写、主子句/JOIN 换行、WHERE/SELECT 列表缩进。
-func FormatSQL(input string) string {
+// FormatSQL 美化 SQL：主子句/JOIN 换行、WHERE/SELECT 列表缩进，并把**本方言认得**的词大写。
+// dialect 传 SQLDialectGeneric（或一个不认识的取值）时按四家并集认词，等同于加方言轴之前
+// 的行为；SQL 查询页要按页签资产的引擎传具体方言，否则别家的关键字会被无端大写
+// （PostgreSQL 里 `top` 可以是列名、MySQL 里 `dual` 可以是表名）。
+func FormatSQL(input string, dialect SQLDialect) string {
 	input = strings.TrimSpace(input)
 	if input == "" {
 		return ""
 	}
+	words := sqlWordsFor(dialect)
 	toks := tokenizeSQLFormat(input)
 	if len(toks) == 0 {
 		return input
@@ -307,7 +286,7 @@ func FormatSQL(input string) string {
 				}
 				appendText(up)
 				inSelectList = true
-			case fmtClauseKeywords[up]:
+			case words.clause[up]:
 				if lineHasContent {
 					newline(0)
 				}
@@ -315,9 +294,9 @@ func FormatSQL(input string) string {
 				if up == "FROM" || up == "WHERE" || up == "GROUP" || up == "ORDER" {
 					inSelectList = false
 				}
-			case fmtJoinKeywords[up]:
+			case words.join[up]:
 				if up == "JOIN" || up == "LEFT" || up == "RIGHT" || up == "FULL" || up == "CROSS" {
-					if lineHasContent && prevWord != "" && !fmtJoinKeywords[prevWord] && prevWord != "ON" {
+					if lineHasContent && prevWord != "" && !words.join[prevWord] && prevWord != "ON" {
 						newline(0)
 					}
 				}
@@ -331,7 +310,7 @@ func FormatSQL(input string) string {
 				appendText(up)
 			case up == "BY":
 				appendText(up)
-			case fmtKeywordSet[up]:
+			case words.keyword[up]:
 				appendText(up)
 			default:
 				appendText(tok.text)

@@ -176,7 +176,8 @@ ORDER BY c.relname`, strings.Join(relKinds, ", "))
 	return children, rows.Err()
 }
 
-// loadPostgresRoutines 列函数（f 聚合/窗口一并算函数）或存储过程（prokind='p'）。
+// loadPostgresRoutines 列函数（f/a/w）或存储过程（p），并保留
+// oid、签名与 prokind，避免同名重载在树里合并后无法稳定查看源码。
 // prokind 需要 PG 11+；更早的版本没有存储过程这一档。
 func loadPostgresRoutines(ctx context.Context, db *sql.DB, node *SchemaNode, procedures bool) ([]*SchemaNode, error) {
 	prokind := `p.prokind IN ('f','a','w')`
@@ -187,11 +188,11 @@ func loadPostgresRoutines(ctx context.Context, db *sql.DB, node *SchemaNode, pro
 		kind = SchemaProcedure
 		nodeType = "procedure"
 	}
-	query := fmt.Sprintf(`SELECT DISTINCT p.proname
+	query := fmt.Sprintf(`SELECT p.oid, p.proname, pg_get_function_identity_arguments(p.oid), p.prokind
 FROM pg_proc p
 INNER JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname = $1 AND %s
-ORDER BY p.proname`, prokind)
+ORDER BY p.proname, p.oid`, prokind)
 	rows, err := db.QueryContext(ctx, query, postgresNodeSchema(node))
 	if err != nil {
 		return nil, err
@@ -201,13 +202,23 @@ ORDER BY p.proname`, prokind)
 	schema := postgresNodeSchema(node)
 	database := postgresNodeDatabase(node)
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var (
+			oid       int64
+			name      string
+			signature string
+			routine   string
+		)
+		if err := rows.Scan(&oid, &name, &signature, &routine); err != nil {
 			return nil, err
 		}
+		displayName := name
+		if strings.TrimSpace(signature) != "" {
+			displayName = name + "(" + signature + ")"
+		}
 		children = append(children, &SchemaNode{
-			Name: name, Kind: kind, Payload: schema, Schema: schema, NodeType: nodeType,
-			Database: database,
+			Name: displayName, Kind: kind, Payload: schema, Schema: schema, NodeType: nodeType,
+			Database: database, ObjectID: uint64(oid), RoutineName: name,
+			RoutineSignature: signature, RoutineKind: routine,
 		})
 	}
 	return children, rows.Err()
@@ -239,17 +250,27 @@ func postgresSourceSQL(node *SchemaNode) string {
 		return ""
 	}
 	schema := postgresNodeSchema(node)
-	object := node.Name
+	_, object := schemaObjectParts(node)
+	if object == "" {
+		object = firstNonEmptyString(node.RoutineName, node.Name)
+	}
 	switch node.Kind {
 	case SchemaView:
 		return "SELECT pg_get_viewdef('" + escapeSQLString(postgresRegClass(schema, object)) + "'::regclass, true);"
 	case SchemaFunction, SchemaProcedure:
-		// ORDER BY 不能省：重载函数在 pg_proc 里是同名多行，而对象树用
-		// SELECT DISTINCT proname 把它们压成了一个名字。少了稳定的次序，
-		// LIMIT 1 取到哪一条由执行计划决定——同一个节点连点两次会给出不同的脚本。
-		// 取 oid 最小的一条，即最先定义的那个重载。
+		if node.ObjectID > 0 {
+			return fmt.Sprintf("SELECT pg_get_functiondef(%d::oid);", node.ObjectID)
+		}
+		// 兼容旧缓存节点：没有 oid 时按名称和签名筛选，并保留稳定
+		// 的 oid 次序，避免同名重载由执行计划随机选择。
+		signature := ""
+		if strings.TrimSpace(node.RoutineSignature) != "" {
+			signature = " AND pg_get_function_identity_arguments(p.oid) = '" +
+				escapeSQLString(node.RoutineSignature) + "'"
+		}
 		return "SELECT pg_get_functiondef(p.oid) FROM pg_proc p INNER JOIN pg_namespace n ON n.oid = p.pronamespace" +
 			" WHERE n.nspname = '" + escapeSQLString(schema) + "' AND p.proname = '" + escapeSQLString(object) + "'" +
+			signature +
 			" ORDER BY p.oid LIMIT 1;"
 	}
 	return ""

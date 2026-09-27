@@ -89,7 +89,9 @@ func NewEngine(cfg EngineConfig) *Engine {
 		cfg.Port = 1521
 	}
 	if cfg.Interval <= 0 {
-		cfg.Interval = 500 * time.Millisecond
+		// 默认档只有 config.DefaultMonitorIntervalMS 一处真值：写死字面量的话，
+		// 设置里改默认档时这边会悄悄留在旧值上（SQL 跟踪那侧已经是这个写法）。
+		cfg.Interval = time.Duration(config.DefaultMonitorIntervalMS) * time.Millisecond
 	}
 	return &Engine{cfg: cfg, stopCh: make(chan struct{}), stopDone: make(chan struct{}), pollerStarted: make(chan struct{})}
 }
@@ -609,8 +611,11 @@ func (e *Engine) StartPolling(ctx context.Context, sink chan<- []SessionRow, loc
 				}
 			}()
 			defer close(e.stopDone)
-			diagnostics.Oraclef("poller.start interval_ms=%d local_only=%t goroutines=%d", e.cfg.Interval.Milliseconds(), localOnly, runtime.NumGoroutine())
-			ticker := time.NewTicker(e.cfg.Interval)
+			// interval 只取一次：取证日志里的 interval_ms= 和下面 ticker 用的必须是
+			// 同一个表达式，否则闸门验的是一个值、轮询跑的是另一个值。
+			interval := e.cfg.Interval
+			diagnostics.Oraclef("poller.start interval_ms=%d local_only=%t goroutines=%d", interval.Milliseconds(), localOnly, runtime.NumGoroutine())
+			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			for {
 				select {

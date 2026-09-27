@@ -14,6 +14,10 @@ var lucidePaths = map[string][]string{
 	IconChevronRight: {
 		"M 9 6 L 15 12 L 9 18",
 	},
+	IconChevronLeft: {
+		// Lucide "chevron-left"：IconChevronRight 沿 x=12 的镜像。
+		"M 15 6 L 9 12 L 15 18",
+	},
 	IconCheck: {
 		// Lucide "check"：弹窗里「确认」一侧的对勾，与「取消」一侧的 IconX 成对。
 		"M 20 6 L 9 17 L 4 12",
@@ -214,6 +218,7 @@ var lucidePaths = map[string][]string{
 // 图标命名常量。
 const (
 	IconChevronDown    = "chevron-down"
+	IconChevronLeft    = "chevron-left"
 	IconChevronRight   = "chevron-right"
 	IconChevronUp      = "chevron-up"
 	IconCheck          = "check"

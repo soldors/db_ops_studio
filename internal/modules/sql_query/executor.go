@@ -20,6 +20,20 @@ type ResultSet struct {
 	// Truncated 表示读取在达到行数上限时被主动中止，数据库后面还有行没取。
 	// 界面靠它把「已截断」写进状态栏和页签标题，避免把前 N 行当成全量结果。
 	Truncated bool
+	// Statement 是产生这个结果集的语句在**本次脚本**里的序号（1 基；0 = 来源未知，
+	// 例如测试夹具或单结果包装器直接构造的 ResultSet）。
+	Statement int
+	// StatementText 是那条语句的一行摘要，由 statementPreview 生成，长度有上限。
+	// 一次执行里同一条语句可以产出多个结果集，所以「序号」才是身份，摘要只用于读。
+	StatementText string
+}
+
+// executionResult keeps every tabular result produced by one script. The
+// embedded ResultSet retains the historical "last result" behavior for
+// callers that only need one result; the UI uses Results to expose all sets.
+type executionResult struct {
+	ResultSet
+	Results []ResultSet
 }
 
 // QueryTab 对应一个查询 Tab：独占一条 *sql.Conn。
@@ -86,13 +100,26 @@ func (t *QueryTab) Execute(ctx context.Context, query string) (ResultSet, error)
 //
 // limit 大于 0 时是最多取回的行数，取满即中止读取并置 Truncated；0 表示不限。
 func readSQLResult(rows *sql.Rows, limit int) (ResultSet, error) {
-	var sawRowsWithoutColumns bool
-	var emptyResult *ResultSet
+	results, err := readSQLResults(rows, limit)
+	if err != nil {
+		return ResultSet{}, err
+	}
+	if len(results) == 0 {
+		return ResultSet{}, nil
+	}
+	return results[0], nil
+}
 
+func readSQLResults(rows *sql.Rows, limit int) ([]ResultSet, error) {
+	var (
+		sawRowsWithoutColumns bool
+		emptyResult           *ResultSet
+		results               []ResultSet
+	)
 	for {
 		names, err := rows.Columns()
 		if err != nil {
-			return ResultSet{}, err
+			return nil, err
 		}
 		types, _ := rows.ColumnTypes()
 		columnCount := maxInt(len(names), len(types))
@@ -102,7 +129,7 @@ func readSQLResult(rows *sql.Rows, limit int) (ResultSet, error) {
 		if columnCount == 0 {
 			if !rows.Next() {
 				if err := rows.Err(); err != nil {
-					return ResultSet{}, err
+					return nil, err
 				}
 				if !rows.NextResultSet() {
 					break
@@ -114,43 +141,42 @@ func readSQLResult(rows *sql.Rows, limit int) (ResultSet, error) {
 			types, _ = rows.ColumnTypes()
 			columnCount = maxInt(len(names), len(types))
 			if columnCount == 0 {
-				return ResultSet{}, fmt.Errorf("数据库驱动返回了行数据，但没有返回查询列信息")
+				return nil, fmt.Errorf("数据库驱动返回了行数据，但没有返回查询列信息")
 			}
 			rs := makeResultSetColumns(names, types, columnCount)
 			if err := appendCurrentRow(rows, &rs, columnCount); err != nil {
-				return ResultSet{}, err
+				return nil, err
 			}
 			if err := appendRemainingRows(rows, &rs, columnCount, limit); err != nil {
-				return ResultSet{}, err
+				return nil, err
 			}
-			return normalizeResultSet(rs), nil
+			results = append(results, normalizeResultSet(rs))
+		} else {
+			rs := makeResultSetColumns(names, types, columnCount)
+			if err := appendRemainingRows(rows, &rs, columnCount, limit); err != nil {
+				return nil, err
+			}
+			rs = normalizeResultSet(rs)
+			if len(rs.Rows) > 0 {
+				results = append(results, rs)
+			} else {
+				// SQL Server may emit an empty tabular result before the
+				// actual SELECT. Keep only the last empty set as fallback.
+				copy := rs
+				emptyResult = &copy
+			}
 		}
-
-		rs := makeResultSetColumns(names, types, columnCount)
-		if err := appendRemainingRows(rows, &rs, columnCount, limit); err != nil {
-			return ResultSet{}, err
-		}
-		rs = normalizeResultSet(rs)
-		if len(rs.Rows) > 0 {
-			return rs, nil
-		}
-
-		// SQL Server batches and stored procedures may emit a tabular but
-		// empty result before the actual SELECT. Keep the latest empty table
-		// as a fallback, but continue until a result containing rows appears.
-		emptyResult = &rs
 		if !rows.NextResultSet() {
 			break
 		}
 	}
-
-	if emptyResult != nil {
-		return *emptyResult, nil
+	if len(results) == 0 && emptyResult != nil {
+		results = append(results, *emptyResult)
 	}
-	if sawRowsWithoutColumns {
-		return ResultSet{}, fmt.Errorf("数据库驱动返回了行数据，但没有返回查询列信息")
+	if len(results) == 0 && sawRowsWithoutColumns {
+		return nil, fmt.Errorf("数据库驱动返回了行数据，但没有返回查询列信息")
 	}
-	return ResultSet{}, nil
+	return results, nil
 }
 
 func makeResultSetColumns(names []string, types []*sql.ColumnType, n int) ResultSet {
