@@ -70,6 +70,12 @@ func (v *View) layoutSQLToolbarContent(gtx gio.Context, th *theme.Theme, page *Q
 					// 打开弹窗不影响正在跑的查询。
 					return v.Snippets.Layout(gtx, th)
 				}),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					// 「查询历史」（§6.20 表第 10 行）：与模板同一条理由——它是本地账本，
+					// 打开它不碰数据库，也不该跟着执行状态置灰。
+					return v.History.Layout(gtx, th)
+				}),
 			)
 		}),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {

@@ -22,15 +22,16 @@ func (v *View) gvcodeStyles(gtx gio.Context, th *theme.Theme, page *QueryPage) [
 		return nil
 	}
 	text := page.Editor.Text()
-	textChanged := false
-	if text != v.hlText {
-		v.hlTokens = highlightTokens(text)
-		v.hlText = text
-		textChanged = true
-		diagnostics.Editorf("[gvcode] text changed len=%d lines=%d page=%s", len([]rune(text)), strings.Count(text, "\n")+1, page.Title)
-	}
-
 	prof := v.profileForPage(page)
+	dialect := sqlDialectOf(prof)
+	textChanged := false
+	if text != v.hlText || dialect != v.hlDialect {
+		textChanged = true
+		diagnostics.Editorf("[gvcode] text or dialect changed len=%d lines=%d dialect=%q page=%s",
+			len([]rune(text)), strings.Count(text, "\n")+1, dialect, page.Title)
+	}
+	tokens := v.hlTokensFor(text, dialect)
+
 	cat := v.currentCompletionCatalog(page)
 	catKey := completionCatalogKey(prof, page.Database, page.Schema) + "\x00" + strconv.FormatUint(cat.Version(), 10)
 	categoryChanged := false
@@ -40,7 +41,7 @@ func (v *View) gvcodeStyles(gtx gio.Context, th *theme.Theme, page *QueryPage) [
 		categoryChanged = true
 	}
 
-	runs := buildDisplayRuns(text, v.hlTokens, v.hlTables)
+	runs := buildDisplayRuns(text, tokens, v.hlTables)
 	styles := make([]*gvEditor.TextStyle, 0, len(runs))
 	for _, run := range runs {
 		if run.start >= run.end || run.text == "" {

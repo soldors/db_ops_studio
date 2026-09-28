@@ -212,7 +212,7 @@ func TestExportXLEscapesUntrustedCells(t *testing.T) {
 		{Cells: []string{"a & b", "3"}},
 	}
 
-	if err := exportResultXLS(path, page); err != nil {
+	if err := exportResultXLS(path, page, nil); err != nil {
 		t.Fatalf("exportResultXLS: %v", err)
 	}
 	raw, err := os.ReadFile(path)

@@ -72,6 +72,13 @@ const (
 	Pad12 unit.Dp = 12
 	Pad16 unit.Dp = 16
 
+	// ---- 对象树搜索范围选择器（§6.21.24）----
+	// 常规档要装得下「连接内全部库」这种全称；紧凑档只写「全部库」「Schema」两三个字。
+	// 面板窄于 MinPanel 时切紧凑档（选择器与输入框同一行，行高不动）。
+	ScopeSelectorWidth        unit.Dp = 96
+	ScopeSelectorWidthCompact unit.Dp = 64
+	ScopeSelectorMinPanel     unit.Dp = 240
+
 	// ---- 圆角 ----
 	RadiusSm unit.Dp = 4 // rounded
 	RadiusMd unit.Dp = 6 // rounded-md

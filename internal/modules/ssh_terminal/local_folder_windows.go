@@ -62,6 +62,7 @@ var (
 	setFocus             = user32.NewProc("SetFocus")
 	comdlg32             = syscall.NewLazyDLL("comdlg32.dll")
 	getOpenFileNameW     = comdlg32.NewProc("GetOpenFileNameW")
+	getSaveFileNameW     = comdlg32.NewProc("GetSaveFileNameW")
 	commDlgExtendedError = comdlg32.NewProc("CommDlgExtendedError")
 )
 
@@ -106,11 +107,134 @@ type openFileName struct {
 }
 
 const (
-	ofnNoChangeDir   = 0x00000008
-	ofnPathMustExist = 0x00000800
-	ofnFileMustExist = 0x00001000
-	ofnExplorer      = 0x00080000
+	ofnNoChangeDir     = 0x00000008
+	ofnPathMustExist   = 0x00000800
+	ofnFileMustExist   = 0x00001000
+	ofnOverwritePrompt = 0x00000002
+	ofnExplorer        = 0x00080000
 )
+
+// chooseLocalSaveFileProcess 与 chooseLocalFolderProcess 同形：起一个辅助进程跑模态框。
+// 差别只在命令行里多带「初始目录 / 初始文件名」，以及子进程用的是 GetSaveFileNameW。
+func chooseLocalSaveFileProcess(defaultDir, defaultName string) (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		diagnostics.Pickerf("save.launch.error stage=executable error=%v", err)
+		return "", fmt.Errorf("无法定位程序文件: %w", err)
+	}
+	started := time.Now()
+	pickerArgs := localSavePickerCommandArgs(os.Getpid(), defaultDir, defaultName)
+	diagnostics.Pickerf("save.launch.begin exe=%q args=%q", exe, pickerArgs)
+	cmd := exec.Command(exe, pickerArgs...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		diagnostics.Pickerf("save.launch.error stage=start elapsed_ms=%d error=%v", time.Since(started).Milliseconds(), err)
+		return "", fmt.Errorf("保存对话框进程启动失败: %w", err)
+	}
+	childPID := cmd.Process.Pid
+	diagnostics.Pickerf("save.launch.started child_pid=%d", childPID)
+	err = cmd.Wait()
+	out := stdout.Bytes()
+	diagnostics.Pickerf("save.launch.wait.done child_pid=%d elapsed_ms=%d exit_error=%v stdout_len=%d stderr_len=%d", childPID, time.Since(started).Milliseconds(), err, len(out), stderr.Len())
+	if err != nil {
+		message := strings.TrimSpace(stderr.String())
+		if message != "" {
+			diagnostics.Pickerf("save.launch.failed child_pid=%d stderr=%q", childPID, message)
+			return "", fmt.Errorf("保存对话框进程失败: %s", message)
+		}
+		diagnostics.Pickerf("save.launch.failed child_pid=%d error=%v", childPID, err)
+		return "", fmt.Errorf("保存对话框进程失败: %w", err)
+	}
+	path := strings.TrimRight(string(out), "\r\n")
+	if path == "" {
+		diagnostics.Pickerf("save.launch.result child_pid=%d result=cancelled", childPID)
+	} else {
+		diagnostics.Pickerf("save.launch.result child_pid=%d result=selected path_len=%d", childPID, len(path))
+	}
+	return path, nil
+}
+
+// runLocalSavePickerProcess 是辅助进程那一侧：解析请求、跑对话框、把路径写 stdout。
+func runLocalSavePickerProcess() int {
+	diagnostics.Pickerf("save.process.begin")
+	if parentPID, ok := localFolderPickerParentPID(os.Args[1:]); ok {
+		if !watchLocalFolderPickerParent(parentPID) {
+			diagnostics.Pickerf("save.process.done result=parent_unavailable")
+			return 0
+		}
+	}
+	defaultDir, defaultName, _ := localSavePickerRequest(os.Args[1:])
+	started := time.Now()
+	path, err := chooseLocalSaveFileNative(defaultDir, defaultName)
+	if err != nil {
+		diagnostics.Pickerf("save.process.done elapsed_ms=%d result=error error=%v", time.Since(started).Milliseconds(), err)
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if path != "" {
+		_, _ = fmt.Fprintln(os.Stdout, path)
+		diagnostics.Pickerf("save.process.done elapsed_ms=%d result=selected path_len=%d", time.Since(started).Milliseconds(), len(path))
+	} else {
+		diagnostics.Pickerf("save.process.done elapsed_ms=%d result=cancelled", time.Since(started).Milliseconds())
+	}
+	return 0
+}
+
+// chooseLocalSaveFileNative 跑 GetSaveFileNameW。它与 GetOpenFileNameW **共用**
+// OPENFILENAMEW 结构，所以这里只多要一个 proc 定义与一组 flags（覆盖确认＋路径必须存在）。
+// 初始文件名按 UTF-16 填进同一个缓冲；取消时返回空串。
+func chooseLocalSaveFileNative(defaultDir, defaultName string) (string, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	title, err := syscall.UTF16PtrFromString("保存查询结果")
+	if err != nil {
+		return "", err
+	}
+	filter := utf16.Encode([]rune("所有文件"))
+	filter = append(filter, 0)
+	filter = append(filter, utf16.Encode([]rune("*.*"))...)
+	filter = append(filter, 0, 0)
+
+	fileBuf := make([]uint16, syscall.MAX_PATH)
+	if defaultName != "" {
+		encoded := utf16.Encode([]rune(defaultName))
+		if len(encoded) >= len(fileBuf) {
+			encoded = encoded[:len(fileBuf)-1]
+		}
+		copy(fileBuf, encoded)
+	}
+	var initialDir *uint16
+	if strings.TrimSpace(defaultDir) != "" {
+		if ptr, err := syscall.UTF16PtrFromString(defaultDir); err == nil {
+			initialDir = ptr
+		}
+	}
+	ofn := openFileName{
+		lStructSize:     uint32(unsafe.Sizeof(openFileName{})),
+		hwndOwner:       0,
+		lpstrFilter:     &filter[0],
+		nFilterIndex:    1,
+		lpstrFile:       &fileBuf[0],
+		nMaxFile:        uint32(len(fileBuf)),
+		lpstrInitialDir: initialDir,
+		lpstrTitle:      title,
+		flags:           ofnOverwritePrompt | ofnPathMustExist | ofnExplorer,
+	}
+	ret, _, _ := getSaveFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
+	if ret == 0 {
+		code, _, _ := commDlgExtendedError.Call()
+		if code == 0 {
+			return "", nil
+		}
+		return "", errors.New("无法打开另存为对话框")
+	}
+	return syscall.UTF16ToString(fileBuf), nil
+}
 
 // chooseLocalFolderProcess launches the native picker in a separate process.
 // Windows runs shell dialogs inside a modal message loop. Keeping that loop

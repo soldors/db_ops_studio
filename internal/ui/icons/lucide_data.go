@@ -65,6 +65,14 @@ var lucidePaths = map[string][]string{
 		"M 5 10 L 5 21 L 19 21 L 19 10",
 		"M 9 21 L 9 13 L 15 13 L 15 21",
 	},
+	IconHistory: {
+		// Lucide "history"：外圈 270° 弧 + 指针 + 左上角回退箭头。两段 SVG 弧
+		// （`a9 9 …` 与 `a9.75 9.75 …`）已按 F.6.5 转成绝对坐标三次贝塞尔，
+		// 控制点用 k=0.5523r 那一档；转换与逐点校验见 §6.20.19。
+		"M 3 12 C 3 16.937 7.063 21 12 21 C 16.937 21 21 16.937 21 12 C 21 7.063 16.937 3 12 3 C 9.485 3.009 7.068 3.992 5.26 5.74 L 3 8",
+		"M 3 3 L 3 8 L 8 8",
+		"M 12 7 L 12 12 L 16 14",
+	},
 	IconLogo: {
 		"M 12 3 L 3 8 L 12 13 L 21 8 L 12 3 Z",
 		"M 3 12 L 12 17 L 21 12",
@@ -231,6 +239,7 @@ const (
 	IconFile           = "file"
 	IconFolder         = "folder"
 	IconHome           = "home"
+	IconHistory        = "history"
 	IconLogo           = "logo"
 	IconMoon           = "moon"
 	IconSun            = "sun"

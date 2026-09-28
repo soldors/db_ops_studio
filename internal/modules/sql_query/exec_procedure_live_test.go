@@ -81,6 +81,12 @@ func liveDatabase(t *testing.T, profile *config.ConnectionProfile, kind config.P
 		if v := strings.TrimSpace(profile.Database); v != "" {
 			return v
 		}
+	case config.ProfilePostgres:
+		// PG 的连接**即定库**（一个连接只在一个库内，SET 换不了），所以探针落点只能是
+		// 这个资产自己连的那个库；schema 固定 public（探针节点在 liveProbeNode 里给）。
+		if v := strings.TrimSpace(profile.Database); v != "" {
+			return v
+		}
 	}
 	t.Fatalf("%s 没有可用的探针落点：用 DBOPS_LIVE_DATABASE 指定一个可写的库/schema", kind)
 	return ""
@@ -153,6 +159,10 @@ func liveProbeNode(kind config.ProfileType, database, name string) *SchemaNode {
 		return &SchemaNode{Name: strings.ToUpper(name), Kind: SchemaProcedure, Database: database, Schema: database, Payload: database}
 	case config.ProfileMySQL:
 		return &SchemaNode{Name: name, Kind: SchemaProcedure, Database: database, Schema: database}
+	case config.ProfilePostgres:
+		// PG 的"作用域"是 schema：探针一律建在 public 下（本探针只建只删自己那两个名字）。
+		// ObjectID 留 0 ⇒ 目录读取走「schema+名字」那条定位（重载会报错而不是乱挑）。
+		return &SchemaNode{Name: name, Kind: SchemaProcedure, Database: database, Schema: "public", RoutineName: name}
 	default:
 		return &SchemaNode{Name: name, Kind: SchemaProcedure, Database: database, Schema: "dbo"}
 	}
@@ -449,6 +459,64 @@ END;`,
 			calls: liveParams([4]string{"P_NAME", "VARCHAR2(60)", "IN", "O'Neil 中文"}, [4]string{"P_ID", "NUMBER", "IN", "7"}, [4]string{"P_CNT", "NUMBER", "OUT", ""}, [4]string{"P_NOTE", "VARCHAR2(60)", "OUT", ""}, [4]string{"P_TAG", "VARCHAR2(20)", "IN OUT", "ab"}),
 			want:  map[string]string{"P_CNT": "", "P_NOTE": "O'Neil 中文#7", "P_TAG": "ab-ok"},
 		},
+	}
+	liveRunCases(t, kind, profile, database, driver, dsn, conn, cases)
+}
+
+// TestLivePostgresProcedureRoundTrip 覆盖 #9（§6.12.3 的 V2）在真库上的四件事：
+// PG 没有会话变量也没有绑定回读语句，OUT/INOUT 就在 CALL 交回的那一行里 —— 所以这条
+// 探针量的是「那一行的列有没有按位置配回形参」，以及目录里的 proargmodes 读得对不对。
+//
+// PG 的版本轴在这里第一次变成判据：**过程带 OUT 形参是 PG 14 才允许的**
+// （PG 14 release notes: Allow procedures to have OUT parameters）。低于 14 的服务器上
+// 那个探针根本建不出来，所以第二例按版本 Skip 并说明原因 —— 它不计入"已验"。
+func TestLivePostgresProcedureRoundTrip(t *testing.T) {
+	const kind = config.ProfilePostgres
+	profile := liveProfile(t, kind)
+	database := liveDatabase(t, profile, kind)
+	driver, dsn, conn := liveDial(t, profile, database)
+
+	ctx, cancel := context.WithTimeout(context.Background(), liveTimeout)
+	defer cancel()
+	var versionNum int
+	if err := conn.QueryRowContext(ctx, "SELECT current_setting('server_version_num')::int").Scan(&versionNum); err != nil {
+		t.Fatalf("读 server_version_num 失败: %v", err)
+	}
+	t.Logf("PostgreSQL server_version_num = %d", versionNum)
+
+	cases := []liveProcedureCase{
+		{
+			// 只有 IN 形参的过程：所有 11+ 的服务器都能建，回读表应当是**空的**，
+			// 主结果也是空的（CALL 不产生行集）。
+			proc:   "zz_qds_probe_quiet",
+			create: "CREATE OR REPLACE PROCEDURE %s(p_id integer) LANGUAGE plpgsql AS $$ BEGIN PERFORM p_id; END $$",
+			drop:   "DROP PROCEDURE IF EXISTS %s",
+			calls:  liveParams([4]string{"p_id", "integer", "IN", "7"}),
+			want:   map[string]string{},
+		},
+	}
+	if versionNum >= 140000 {
+		cases = append(cases, liveProcedureCase{
+			// OUT／INOUT 都在返回行里（按声明顺序），SQL 里没有任何"补一条 SELECT"的余地。
+			proc: "zz_qds_probe_out",
+			create: `CREATE OR REPLACE PROCEDURE %s(p_name text, p_id integer, OUT p_cnt integer, INOUT p_tag text, OUT p_note text)
+LANGUAGE plpgsql AS $$
+BEGIN
+	SELECT count(*) INTO p_cnt FROM information_schema.columns;
+	p_tag := p_tag || '-ok';
+	p_note := p_name || '#' || p_id::text;
+END $$`,
+			drop: "DROP PROCEDURE IF EXISTS %s",
+			// 值里同时带单引号与中文：钉的是「值单独走绑定、语句文本一个字不改」那条口径。
+			calls: liveParams([4]string{"p_name", "text", "IN", "O'Neil 中文"},
+				[4]string{"p_id", "integer", "IN", "7"},
+				[4]string{"p_cnt", "integer", "OUT", ""},
+				[4]string{"p_tag", "text", "IN OUT", "ab"},
+				[4]string{"p_note", "text", "OUT", ""}),
+			want: map[string]string{"p_note": "O'Neil 中文#7", "p_tag": "ab-ok"},
+		})
+	} else {
+		t.Logf("服务器是 PG %d（< 14）：过程不允许带 OUT 形参，带 OUT 那一例不跑（§10.3 第 ㉕ 组第 ② 项按未验记）", versionNum/10000)
 	}
 	liveRunCases(t, kind, profile, database, driver, dsn, conn, cases)
 }

@@ -382,12 +382,25 @@ func schemaSourceSupportedDialect(typ config.ProfileType) bool {
 	return false
 }
 
-// schemaRenameSupportedDialect 是 schemaRenameSQL 与 generateTableDDL 两个 switch 的
-// 共同定义域（这两处一直是同三家方言成对出现，PG 的重命名与建表脚本还没接）。「重命名」
-// 和「导出表结构」据此收口。
+// schemaRenameSupportedDialect 是 `schemaRenameSQL` 那个 switch 的定义域。
+//
+// **2026-09-28（三期）起它与 DDL 那一格分开**：两处历史上是同三家成对出现，PG 的重命名
+// 先落地，于是它们在这一家上分岔了——合成一个函数就会让「导出表结构」跟着亮起来，
+// 而 `generateTableDDL` 还没有 PG 分支，点开只报「不支持的数据库类型」（§6.12.8 收掉过的形状）。
 func schemaRenameSupportedDialect(typ config.ProfileType) bool {
 	switch typ {
-	case config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL:
+	case config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL, config.ProfilePostgres:
+		return true
+	}
+	return false
+}
+
+// schemaDDLSupportedDialect 是 `generateTableDDL` 那个 switch 的定义域。
+// 三期两半都落地之后它和重命名又回到同一组方言上——但**仍然是两个函数**：
+// 它们分过岔（PG 的重命名先落），而且下次再有谁先落一半，同样的分岔还会出现。
+func schemaDDLSupportedDialect(typ config.ProfileType) bool {
+	switch typ {
+	case config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL, config.ProfilePostgres:
 		return true
 	}
 	return false
@@ -691,6 +704,36 @@ func schemaRenameSQL(node *SchemaNode, newName string, p *config.ConnectionProfi
 		oldQualified := mysqlQualifiedName(database, oldName)
 		newQualified := mysqlQualifiedName(database, newName)
 		return "RENAME TABLE " + oldQualified + " TO " + newQualified + ";", nil
+	case config.ProfilePostgres:
+		// PG 的标识符折**小写**，而我们一律**加引号**发出（postgresRegClass 就是那个形状）：
+		// 引号里的大小写原样保留，所以用户敲什么名字，服务器上就是什么名字——界面与库一致，
+		// 不需要另做大小写折叠（与 Oracle 的 ToUpper 相反）。
+		// 不带末尾分号：这一句是 conn.ExecContext 原样发出的（executeSchemaAction），
+		// 而 PG 那条 SET search_path（postgresSearchPathSQL）也不带——两处形状保持一致。
+		qualified := postgresRegClass(schema, oldName)
+		switch node.Kind {
+		case SchemaTable:
+			return "ALTER TABLE " + qualified + " RENAME TO " + quotePostgresIdentifier(newName), nil
+		case SchemaView:
+			// **物化视图不能用 ALTER VIEW 改**：PG 会回「… is not a view」。树上它们并进了
+			// 「视图」分类，只能靠徽标认出来（§6.21.15 A 档）——这一条是徽标那批的连带收益。
+			keyword := "VIEW"
+			if strings.TrimSpace(node.Badge) == postgresBadgeMaterializedView {
+				keyword = "MATERIALIZED VIEW"
+			}
+			return "ALTER " + keyword + " " + qualified + " RENAME TO " + quotePostgresIdentifier(newName), nil
+		case SchemaProcedure, SchemaFunction:
+			// 重载必须带签名，否则服务器回「function name is not unique」——PG 独有的一格，
+			// 别家的重命名语句里没有参数表（签名从树上带下来，见 SchemaNode.RoutineSignature）。
+			keyword := "FUNCTION"
+			if node.Kind == SchemaProcedure {
+				keyword = "PROCEDURE"
+			}
+			signature := strings.TrimSpace(node.RoutineSignature)
+			return "ALTER " + keyword + " " + qualified + "(" + signature + ") RENAME TO " + quotePostgresIdentifier(newName), nil
+		default:
+			return "", fmt.Errorf("PostgreSQL 只支持重命名表、视图与函数／存储过程")
+		}
 	default:
 		return "", fmt.Errorf("不支持的数据库类型 %q", p.Type)
 	}
@@ -707,6 +750,16 @@ func schemaRenamedNodeName(node *SchemaNode, newName string, p *config.Connectio
 	}
 	if isOracleRoutineRename(node, p) {
 		return strings.ToUpper(newName)
+	}
+	// PG 的例程节点标签是「名字(签名)」：重命名之后签名不许丢，否则下一次右键
+	// 「查看源码/重命名」会按一个不存在的名字去问服务器（PG 允许重载，名字本身
+	// 不足以定位）。名字的**大小写**原样保留：我们的 ALTER 是加引号发出的。
+	if p != nil && p.Type == config.ProfilePostgres {
+		if node != nil && (node.Kind == SchemaProcedure || node.Kind == SchemaFunction) {
+			if signature := strings.TrimSpace(node.RoutineSignature); signature != "" {
+				return newName + "(" + signature + ")"
+			}
+		}
 	}
 	return newName
 }
@@ -861,6 +914,8 @@ func (v *View) generateTableDDL(ctx context.Context, node *SchemaNode, p *config
 			return "", fmt.Errorf("MySQL 表缺少数据库名称")
 		}
 		return loadMySQLCreateDefinition(ctx, conn, mysqlShowCreateSQL(SchemaTable, database, object))
+	case config.ProfilePostgres:
+		return generatePostgresTableDDL(ctx, conn, schema, object)
 	default:
 		return "", fmt.Errorf("不支持的数据库类型 %q", p.Type)
 	}

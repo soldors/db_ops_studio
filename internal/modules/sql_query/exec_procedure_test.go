@@ -216,6 +216,8 @@ func TestExecProcObjectNameQuotesPerDialect(t *testing.T) {
 			return &SchemaNode{Name: "p_orders", Kind: SchemaProcedure, Database: "sales"}
 		case config.ProfileOracle:
 			return &SchemaNode{Name: "P_ORDERS", Kind: SchemaProcedure, Payload: "SALES"}
+		case config.ProfilePostgres:
+			return &SchemaNode{Name: "p_orders", Kind: SchemaProcedure, Database: "sales", Schema: "sales"}
 		default:
 			return &SchemaNode{Name: "p_orders", Kind: SchemaProcedure, Database: "sales", Schema: "dbo"}
 		}
@@ -226,6 +228,8 @@ func TestExecProcObjectNameQuotesPerDialect(t *testing.T) {
 	}{
 		{config.ProfileMySQL, "`sales`.`p_orders`"},
 		{config.ProfileOracle, `"SALES"."P_ORDERS"`},
+		// PG 走双引号（与 Oracle 同字符、折叠方向相反），以前落 default 会被包成 [方括号]。
+		{config.ProfilePostgres, `"sales"."p_orders"`},
 		{config.ProfileMSSQL, "[dbo].[p_orders]"},
 	}
 	for _, tc := range tests {
@@ -233,6 +237,11 @@ func TestExecProcObjectNameQuotesPerDialect(t *testing.T) {
 		if got := execProcObjectName(node(tc.profile), p); got != tc.want {
 			t.Fatalf("%s 目标名 = %q, want %q", tc.profile, got, tc.want)
 		}
+	}
+	// PG 的 schema 缺一格时不补空引用（`""."p"` 是语法错），只引用过程名。
+	pg := &config.ConnectionProfile{Type: config.ProfilePostgres}
+	if got := execProcObjectName(&SchemaNode{Name: "p_orders", Kind: SchemaProcedure}, pg); got != `"p_orders"` {
+		t.Fatalf("无 schema 的 PG 目标名 = %q", got)
 	}
 }
 

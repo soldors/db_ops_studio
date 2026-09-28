@@ -14,6 +14,7 @@ import (
 
 	gvEditor "github.com/oligo/gvcode/editor"
 
+	"db_ops_studio/internal/textformat"
 	"db_ops_studio/internal/ui/theme"
 )
 
@@ -67,28 +68,91 @@ var (
 	}
 )
 
-var hlKeywords = map[string]bool{
-	"SELECT": true, "FROM": true, "WHERE": true, "AND": true, "OR": true,
-	"NOT": true, "IN": true, "LIKE": true, "BETWEEN": true, "IS": true,
-	"NULL": true, "EXISTS": true, "AS": true, "ON": true, "JOIN": true,
-	"INNER": true, "LEFT": true, "RIGHT": true, "FULL": true, "OUTER": true,
-	"CROSS": true, "GROUP": true, "ORDER": true, "BY": true, "HAVING": true,
-	"ASC": true, "DESC": true, "LIMIT": true, "OFFSET": true, "TOP": true,
-	"DISTINCT": true, "UNION": true, "ALL": true, "ANY": true, "SOME": true,
-	"INSERT": true, "INTO": true, "VALUES": true, "UPDATE": true, "SET": true,
-	"DELETE": true, "MERGE": true, "USING": true, "WITH": true,
-	"CASE": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true,
-	"EXEC": true, "EXECUTE": true, "DECLARE": true, "BEGIN": true,
-	"COMMIT": true, "ROLLBACK": true, "TRANSACTION": true,
-	"ALTER": true, "SESSION": true, "CURRENT_SCHEMA": true, "SYSTEM": true,
-	"USE": true, "GO": true, "TRUNCATE": true, "TABLE": true, "VIEW": true,
-	"INDEX": true, "PROCEDURE": true, "FUNCTION": true, "RETURNING": true,
+// 关键字表按方言分两档（§6.20.17），与补全那两张表（`builtinKeywordsBase/Extra`）同一条口径：
+// base 是**四家都认**的词，extra 只属于某一家的词。
+//
+// 为什么高亮也要分：把 `LIMIT` 涂成关键字用在 MSSQL 页上，等于告诉写脚本的人这是个
+// 本家认识的词——他不会去查手册，他照着颜色敲；`TOP` 在 MySQL 页上同理。少涂一个
+// 别家的词，只是少一层误导。**generic 仍是并集**：页签没选资产时四家并集一字不差
+// （与加方言轴之前完全相同），因为"不知道是哪家的脚本"顶多涂得宽，不会涂漏。
+var (
+	hlKeywordsBase = map[string]bool{
+		"SELECT": true, "FROM": true, "WHERE": true, "AND": true, "OR": true,
+		"NOT": true, "IN": true, "LIKE": true, "BETWEEN": true, "IS": true,
+		"NULL": true, "EXISTS": true, "AS": true, "ON": true, "JOIN": true,
+		"INNER": true, "LEFT": true, "RIGHT": true, "FULL": true, "OUTER": true,
+		"CROSS": true, "GROUP": true, "ORDER": true, "BY": true, "HAVING": true,
+		"ASC": true, "DESC": true, "DISTINCT": true, "UNION": true, "ALL": true,
+		"ANY": true, "SOME": true, "OFFSET": true,
+		"INSERT": true, "INTO": true, "VALUES": true, "UPDATE": true, "SET": true,
+		"DELETE": true, "MERGE": true, "USING": true, "WITH": true,
+		"CASE": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true,
+		"EXEC": true, "EXECUTE": true, "DECLARE": true, "BEGIN": true,
+		"COMMIT": true, "ROLLBACK": true, "TRANSACTION": true,
+		"ALTER": true, "SESSION": true, "CURRENT_SCHEMA": true, "SYSTEM": true,
+		"TRUNCATE": true, "TABLE": true, "VIEW": true, "INDEX": true,
+		"PROCEDURE": true, "FUNCTION": true,
+	}
+
+	// 分家那一档只放**确有一家不认**的词，边界按各家手册的保留字/语句关键字：
+	// `TOP` 只有 MSSQL 有（Oracle／PG 用 `FETCH FIRST`、MySQL 用 `LIMIT`）；
+	// `LIMIT` 是 MySQL／PG 的，MSSQL／Oracle 不认；`GO` 是 MSSQL 的批分隔符；
+	// `USE` 是 MSSQL／MySQL 切库那条语句；`RETURNING` 是 PG／Oracle 的 DML 子句
+	// （MSSQL 对应 `OUTPUT`、MySQL 没有）。剩下的词四家都有等价物，留在 base 里。
+	hlKeywordsExtra = map[textformat.SQLDialect][]string{
+		textformat.SQLDialectMSSQL:    {"TOP", "GO", "USE"},
+		textformat.SQLDialectMySQL:    {"LIMIT", "USE"},
+		textformat.SQLDialectOracle:   {"RETURNING"},
+		textformat.SQLDialectPostgres: {"LIMIT", "RETURNING"},
+	}
+
+	// hlKeywordsGeneric 是加方言轴之前那张表**一字不差**的并集，只给 generic 用；
+	// 由 hlKeywordSetOf 在包初始化时按 base＋extra 算出来，闸门另有独立字面量钉它。
+	hlKeywordsGeneric = unionHLKeywords()
+)
+
+// unionHLKeywords 把 base 与各家 extra 合成并集（generic 与"未知引擎"共用这一份）。
+func unionHLKeywords() map[string]bool {
+	set := make(map[string]bool, len(hlKeywordsBase)+len(hlKeywordsExtra)*2)
+	for word := range hlKeywordsBase {
+		set[word] = true
+	}
+	for _, words := range hlKeywordsExtra {
+		for _, word := range words {
+			set[word] = true
+		}
+	}
+	return set
+}
+
+// hlKeywordSetOf 交回某个方言该看到的词表。未知/无上下文（generic）取并集，
+// 理由与 sqlDialectOf、builtinTerms 完全一致：宁可涂得宽，不要因为"没方言"漏掉本家的词。
+func hlKeywordSetOf(dialect textformat.SQLDialect) map[string]bool {
+	if dialect == textformat.SQLDialectGeneric {
+		return hlKeywordsGeneric
+	}
+	extra, ok := hlKeywordsExtra[dialect]
+	if !ok {
+		// 新引擎在 sqlDialectOf 里登记了、这里没登记：退回并集而不是空表——
+		// 空表会把整篇脚本涂成普通标识符（静默的坏），并集只是涂得宽。
+		return hlKeywordsGeneric
+	}
+	set := make(map[string]bool, len(hlKeywordsBase)+len(extra))
+	for word := range hlKeywordsBase {
+		set[word] = true
+	}
+	for _, word := range extra {
+		set[word] = true
+	}
+	return set
 }
 
 // highlightTokens 将 SQL 文本切分为带类别的 token（rune 偏移）。
 // 字符串 ” 转义、-- 与 /* */ 注释、"…"/[…] 引用标识符均正确跳过；
 // 表名与函数调用在 buildDisplayRuns 阶段结合补全目录二次分类。
-func highlightTokens(text string) []hlToken {
+// dialect 决定关键字那一档用谁的词表（见 hlKeywordSetOf）。
+func highlightTokens(text string, dialect textformat.SQLDialect) []hlToken {
+	keywords := hlKeywordSetOf(dialect)
 	rs := []rune(text)
 	n := len(rs)
 	tokens := make([]hlToken, 0, 32)
@@ -104,7 +168,7 @@ func highlightTokens(text string) []hlToken {
 	flushWord := func(end int) {
 		if wordStart >= 0 && end > wordStart {
 			class := hlIdent
-			if hlKeywords[strings.ToUpper(string(rs[wordStart:end]))] {
+			if keywords[strings.ToUpper(string(rs[wordStart:end]))] {
 				class = hlKeyword
 			}
 			appendTok(wordStart, end, class)
@@ -288,6 +352,26 @@ func hlRunColor(class hlClass, th *theme.Theme) color.NRGBA {
 	}
 }
 
+// pageHighlightDialect 是「这一页该按谁家的词表涂色」：页签绑的资产 → 引擎 → 方言。
+// 与补全取词走的是同一颗映射（sqlDialectOf），所以候选表与高亮不可能各说一家。
+func (v *View) pageHighlightDialect(page *QueryPage) textformat.SQLDialect {
+	return sqlDialectOf(v.profileForPage(page))
+}
+
+// hlTokensFor 交出当前文本在该方言下的 token 列表，并维护 View 上那份缓存。
+//
+// **缓存键是「文本 × 方言」两格**（§6.20.17）：只按文本做键的话，两个页签文本一字不差、
+// 引擎不同（两边都把 `SELECT 1 LIMIT 1` 摆在编辑器里是常态），切页时沿用上一家算好的
+// token ⇒ MSSQL 页上的 `LIMIT` 仍被涂成关键字，而它恰恰是这个功能要纠正的那件事。
+func (v *View) hlTokensFor(text string, dialect textformat.SQLDialect) []hlToken {
+	if text != v.hlText || dialect != v.hlDialect {
+		v.hlTokens = highlightTokens(text, dialect)
+		v.hlText = text
+		v.hlDialect = dialect
+	}
+	return v.hlTokens
+}
+
 // paintSyntaxHighlights 以彩色文字覆盖当前页签编辑器。
 // 编辑器自身文字为全透明；必须在编辑器 Layout 之后的同坐标系内调用
 // （Stack 后位），此时 Editor.Regions 反映的是最新一帧的布局几何。
@@ -299,10 +383,7 @@ func (v *View) paintSyntaxHighlights(gtx gio.Context, th *theme.Theme, page *Que
 	// viewport when a line is partially scrolled out of view.
 	defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
 	text := page.Editor.Text()
-	if text != v.hlText {
-		v.hlTokens = highlightTokens(text)
-		v.hlText = text
-	}
+	tokens := v.hlTokensFor(text, v.pageHighlightDialect(page))
 
 	var tables map[string]struct{}
 	prof := v.profileForPage(page)
@@ -314,7 +395,7 @@ func (v *View) paintSyntaxHighlights(gtx gio.Context, th *theme.Theme, page *Que
 	}
 	tables = v.hlTables
 
-	runs := buildDisplayRuns(text, v.hlTokens, tables)
+	runs := buildDisplayRuns(text, tokens, tables)
 	regions := make([]gvEditor.Region, 0, 4)
 
 	v.visLines = v.visLines[:0]

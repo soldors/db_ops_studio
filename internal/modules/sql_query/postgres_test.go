@@ -258,18 +258,23 @@ func TestPostgresRelationQueriesBindSchemaAndSplitRelkind(t *testing.T) {
 		kind      SchemaKind
 		wantKinds []string
 		absent    []string
+		// relkind 是驱动交回来的那一格，badge 是它在行右端该显示的徽标（§6.21.15 A 档）。
+		relkind string
+		badge   string
 	}{
 		{
 			name: "tables", load: loadPostgresTables, nodeType: "table", kind: SchemaTable,
 			wantKinds: []string{"'r'", "'p'", "'f'"}, absent: []string{"'v'", "'m'"},
+			relkind: "p", badge: "分区表",
 		},
 		{
 			name: "views", load: loadPostgresViews, nodeType: "view", kind: SchemaView,
 			wantKinds: []string{"'v'", "'m'"}, absent: []string{"'r'", "'p'"},
+			relkind: "m", badge: "物化视图",
 		},
 	}
 	for _, tc := range cases {
-		drv, db := openMetadataDB(t, []string{"relname"}, []driver.Value{"Orders"})
+		drv, db := openMetadataDB(t, []string{"relname", "relkind"}, []driver.Value{"Orders", tc.relkind})
 		// Payload 故意填库名：绑定进 SQL 的必须是 Schema。这一格填错不会报错，
 		// 只会把另一个库的同名 Schema 列表出来当成本库的。
 		node := &SchemaNode{Name: "表", NodeType: tc.name, Database: "lingshu", Schema: "Sales", Payload: "lingshu"}
@@ -295,12 +300,23 @@ func TestPostgresRelationQueriesBindSchemaAndSplitRelkind(t *testing.T) {
 		if !strings.Contains(call.query, "$1") {
 			t.Fatalf("%s 查询应使用 $1 占位符：\n%s", tc.name, call.query)
 		}
+		// 徽标那一列必须真从目录里取：夹具里的 relkind 是喂进去的，SQL 不选它的话
+		// 真实服务器上这一格根本不存在，而扫描照样"成功"（扫到的是别的列）。
+		// 判据看的是**选择列**（`c.relkind` 在 WHERE 里本来就有一处 `relkind IN (...)`，
+		// 只搜子串会把"没选它"判成绿）。
+		if !strings.Contains(call.query, "SELECT c.relname, c.relkind") {
+			t.Fatalf("%s 查询的选择列里没有 c.relkind，徽标那一格在真库上是空的：\n%s", tc.name, call.query)
+		}
 		if len(children) != 1 {
 			t.Fatalf("%s 子节点 = %d, want 1", tc.name, len(children))
 		}
 		child := children[0]
 		if child.Kind != tc.kind || child.NodeType != tc.nodeType || child.Schema != "Sales" || child.Database != "lingshu" {
 			t.Fatalf("%s 子节点 = (%v, %q, schema %q, database %q)", tc.name, child.Kind, child.NodeType, child.Schema, child.Database)
+		}
+		// 行右端的类型徽标：这一格是 §6.21.15 A 档的全部产出，驱动回什么就得是什么。
+		if child.Badge != tc.badge {
+			t.Fatalf("%s 子节点徽标 = %q, want %q", tc.name, child.Badge, tc.badge)
 		}
 	}
 }
@@ -788,12 +804,13 @@ func TestSchemaMenuItemsHideUnsupportedActions(t *testing.T) {
 		return strings.Join(labels, " | ")
 	}
 
-	// 「重命名」和「导出表结构」对应的 schemaRenameSQL / generateTableDDL 还没有
-	// PostgreSQL 分支，点开只报「不支持的数据库类型」，所以菜单不给这两项。
-	// 「查看详情」是例外：它只读节点自己身上的字段、不发 SQL，四家都留着（§6.21 一期）。
+	// **2026-09-28 订正（三期两半都落地）**：PG 的 `schemaRenameSQL` 与 `generateTableDDL`
+	// 都有了 PG 分支 ⇒ 「重命名」与「导出表结构」对 PG 必须**出现在菜单里**
+	// （原来这条断的是"两项都不该出现"）。两个动作的支持面仍是两个函数——它们分过岔。
+	// 「查看详情」是只读项：只读节点自己身上的字段、不发 SQL，四家都留着（§6.21 一期）。
 	v.schemaMenuNode = &SchemaNode{Name: "orders", Kind: SchemaTable, Connection: "pg"}
-	if got := joined(); got != "复制名称 | 查看详情" {
-		t.Fatalf("PostgreSQL 表菜单 = %q, want 复制名称 + 查看详情", got)
+	if got := joined(); got != "复制名称 | 查看详情 | 重命名 | 导出表结构" {
+		t.Fatalf("PostgreSQL 表菜单 = %q，want 复制名称 + 查看详情 + 重命名 + 导出表结构", got)
 	}
 	v.schemaMenuNode = &SchemaNode{Name: "orders", Kind: SchemaTable, Connection: "ms"}
 	if got := joined(); !strings.Contains(got, "重命名") || !strings.Contains(got, "导出表结构") {
@@ -830,8 +847,10 @@ func TestProcedureMenuHidesExecuteForUnsupportedDialect(t *testing.T) {
 	joined := func(labels []string) string { return strings.Join(labels, " | ") }
 
 	v.schemaMenuNode = &SchemaNode{Name: "refresh", Kind: SchemaProcedure, Connection: "pg"}
-	if got := joined(labelsOf()); strings.Contains(got, "执行存储过程") {
-		t.Fatalf("PostgreSQL 存储过程菜单仍有执行项: %s", got)
+	if got := joined(labelsOf()); !strings.HasPrefix(got, "执行存储过程 | ") {
+		// V1 那一版这里断的是"不该有执行项"（PG 的过程弹窗当时没做，见 §6.12.3 的 V2）。
+		// #9 落地后反过来：PG 的过程**必须**有执行项，否则 V2 等于没接上菜单。
+		t.Fatalf("PostgreSQL 存储过程菜单丢了执行项: %s", got)
 	}
 	v.schemaMenuNode = &SchemaNode{Name: "usp", Kind: SchemaProcedure, Connection: "ms"}
 	if got := joined(labelsOf()); !strings.HasPrefix(got, "执行存储过程 | ") {
@@ -845,9 +864,11 @@ func TestProcedureMenuHidesExecuteForUnsupportedDialect(t *testing.T) {
 }
 
 func TestExecProcedureScriptRejectsUnsupportedDialect(t *testing.T) {
-	call := execProcedureCall{Profile: &config.ConnectionProfile{Type: config.ProfilePostgres}, Object: `"sales"."refresh"`}
-	if _, err := call.script(); err == nil || !strings.Contains(err.Error(), "postgresql") {
-		t.Fatalf("err = %v, want 提到 postgresql", err)
+	// PG 在 #9 之后有自己那一支（pgScript）；这里换成真没接入的类型，
+	// 免得"不支持"这条闸门挂在已经支持的那一家上、白白恒绿。
+	call := execProcedureCall{Profile: &config.ConnectionProfile{Type: config.ProfileType("db2")}, Object: `"sales"."refresh"`}
+	if _, err := call.script(); err == nil || !strings.Contains(err.Error(), "db2") {
+		t.Fatalf("err = %v, want 提到 db2", err)
 	}
 }
 
@@ -914,5 +935,127 @@ func TestQuoteObjectNameForProfileUsesDialectDelimiters(t *testing.T) {
 		if got := v.quoteObjectNameForProfile(tc.input, profile); got != tc.want {
 			t.Fatalf("%s: quoted = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestPostgresRelationBadgeMapping 钉 relkind→徽标的翻译表（§6.21.15 A 档）。
+// 两件事一起钉：**该标的三种必须标**（它们都被并进了表/视图分类，光看名字看不出来），
+// **普通表/视图必须留空**（它们显示成的那一类就是它们本身，再标一遍是噪音）。
+func TestPostgresRelationBadgeMapping(t *testing.T) {
+	cases := []struct {
+		relkind string
+		want    string
+	}{
+		{"r", ""}, // 普通表：不标
+		{"v", ""}, // 视图：不标
+		{"m", "物化视图"},
+		{"p", "分区表"},
+		{"f", "外部表"},
+		{" p ", "分区表"}, // 驱动交回的是 char，两侧可能有空白
+		{"x", ""},      // 没见过的 relkind：宁可空着，也别把生字母画到界面上
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := postgresRelationBadge(tc.relkind); got != tc.want {
+			t.Errorf("postgresRelationBadge(%q) = %q, want %q", tc.relkind, got, tc.want)
+		}
+	}
+}
+
+// TestPostgresRenameSQLShapes 钉 PG 重命名的四句（§6.21.16 三期）。
+// 两个坑各占一条：① **物化视图不能用 ALTER VIEW**（PG 回「… is not a view」），而树上
+// 它并进了「视图」分类 ⇒ 只能靠徽标认；② **例程重载必须带签名**，否则服务器回
+// 「function name is not unique」，而签名只存在于树上（RoutineSignature）。
+func TestPostgresRenameSQLShapes(t *testing.T) {
+	pg := &config.ConnectionProfile{Name: "pg", Type: config.ProfilePostgres}
+	cases := []struct {
+		name string
+		node *SchemaNode
+		want string
+	}{
+		{
+			name: "表",
+			node: &SchemaNode{Name: "orders", Kind: SchemaTable, Schema: "sales"},
+			want: `ALTER TABLE "sales"."orders" RENAME TO "orders_new"`,
+		},
+		{
+			name: "视图",
+			node: &SchemaNode{Name: "active_orders", Kind: SchemaView, Schema: "sales"},
+			want: `ALTER VIEW "sales"."active_orders" RENAME TO "orders_new"`,
+		},
+		{
+			name: "物化视图（徽标认出来的）",
+			node: &SchemaNode{Name: "mv_orders", Kind: SchemaView, Schema: "sales", Badge: postgresBadgeMaterializedView},
+			want: `ALTER MATERIALIZED VIEW "sales"."mv_orders" RENAME TO "orders_new"`,
+		},
+		{
+			name: "过程带签名",
+			node: &SchemaNode{Name: "refresh_orders(integer)", Kind: SchemaProcedure, Schema: "sales", RoutineName: "refresh_orders", RoutineSignature: "integer"},
+			want: `ALTER PROCEDURE "sales"."refresh_orders"(integer) RENAME TO "orders_new"`,
+		},
+		{
+			name: "函数带签名",
+			node: &SchemaNode{Name: "calc(p_app integer)", Kind: SchemaFunction, Schema: "sales", RoutineName: "calc", RoutineSignature: "p_app integer"},
+			want: `ALTER FUNCTION "sales"."calc"(p_app integer) RENAME TO "orders_new"`,
+		},
+	}
+	for _, tc := range cases {
+		got, err := schemaRenameSQL(tc.node, "orders_new", pg)
+		if err != nil {
+			t.Fatalf("%s：%v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Fatalf("%s 语句 =\n%s\nwant\n%s", tc.name, got, tc.want)
+		}
+		// 不含末尾分号：这一句由 executeSchemaAction 原样发出，而 PG 那条 SET search_path
+		// 同样不带（两处形状保持一致的既有先例）。
+		if strings.HasSuffix(got, ";") {
+			t.Fatalf("%s 语句带了末尾分号：%q", tc.name, got)
+		}
+	}
+
+	// 名字里的双引号要翻倍转义（`postgresRegClass` 那条老口径，这里借重命名再钉一次）。
+	node := &SchemaNode{Name: `od"ders`, Kind: SchemaTable, Schema: "sales"}
+	got, err := schemaRenameSQL(node, `x"y`, pg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != `ALTER TABLE "sales"."od""ders" RENAME TO "x""y"` {
+		t.Fatalf("带引号名字的语句 = %s", got)
+	}
+	// 列与分类文件夹不支持：这一批没做列重命名（菜单里也没有那一项），报错要说得清。
+	for _, bad := range []*SchemaNode{
+		{Name: "id", Kind: SchemaColumn, Schema: "sales"},
+		{Name: "列", Kind: SchemaFolder, Schema: "sales"},
+	} {
+		if _, err := schemaRenameSQL(bad, "new", pg); err == nil {
+			t.Fatalf("%s 节点不该给出重命名语句", bad.Name)
+		}
+	}
+}
+
+// TestPostgresRenamedNodeNameKeepsSignature：重命名成功后节点标签怎么变。
+// 例程的标签是「名字(签名)」，签名不许丢；表/视图的名字**原样大小写**（我们的
+// ALTER 是加引号发的，服务器上就是用户敲的那个名字，不做折叠——与 Oracle 的 ToUpper 相反）。
+func TestPostgresRenamedNodeNameKeepsSignature(t *testing.T) {
+	pg := &config.ConnectionProfile{Name: "pg", Type: config.ProfilePostgres}
+	if got := schemaRenamedNodeName(
+		&SchemaNode{Name: "refresh_orders(integer)", Kind: SchemaProcedure, RoutineSignature: "integer"},
+		"refresh_v2", pg); got != "refresh_v2(integer)" {
+		t.Fatalf("例程标签 = %q，want refresh_v2(integer)", got)
+	}
+	if got := schemaRenamedNodeName(&SchemaNode{Name: "Calc", Kind: SchemaTable}, "MiXeD", pg); got != "MiXeD" {
+		t.Fatalf("表标签 = %q，want 原样（不折大小写）", got)
+	}
+	// 签名读不到时不许拼出一对空括号。
+	if got := schemaRenamedNodeName(&SchemaNode{Name: "calc", Kind: SchemaFunction}, "calc2", pg); got != "calc2" {
+		t.Fatalf("无签名的例程标签 = %q", got)
+	}
+	// 支持面：三期两半都落地了 ⇒ 两个定义域在 PG 上都为真（它们分过岔，所以仍是两个函数）。
+	if !schemaRenameSupportedDialect(config.ProfilePostgres) {
+		t.Fatal("PG 的重命名应当已支持")
+	}
+	if !schemaDDLSupportedDialect(config.ProfilePostgres) {
+		t.Fatal("PG 的建表脚本应当已支持（§6.21.20）")
 	}
 }

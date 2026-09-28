@@ -38,6 +38,12 @@ func branchMatches(n *SchemaNode, query string) bool {
 	if n == nil {
 		return false
 	}
+	// 服务端搜索的命中行直接算命中：名字匹配是**服务器**判的（PG 的 ILIKE／其余三家的
+	// LOWER() 都把大小写折过），再拿 Contains 判一次会把"服务端找到了、客户端又滤掉"
+	// 造出来（§6.21.17 的口径）。
+	if n.NameMatch {
+		return true
+	}
 	if strings.Contains(strings.ToLower(n.Name), query) || strings.Contains(strings.ToLower(n.NodeType), query) {
 		return true
 	}

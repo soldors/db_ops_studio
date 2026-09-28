@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+
+	"db_ops_studio/internal/config"
 )
 
 // quotePostgresIdentifier 一律加双引号：PG 只有加引号才保留大小写，
@@ -141,21 +143,65 @@ var (
 )
 
 func loadPostgresTables(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
-	return loadPostgresRelations(ctx, db, node, postgresRelationKindsTable, SchemaTable, "table")
+	return loadPostgresRelations(ctx, db, node, postgresRelationKindsTable, SchemaTable, "table", schemaPage{})
 }
 
 func loadPostgresViews(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
-	return loadPostgresRelations(ctx, db, node, postgresRelationKindsView, SchemaView, "view")
+	return loadPostgresRelations(ctx, db, node, postgresRelationKindsView, SchemaView, "view", schemaPage{})
+}
+
+// loadPostgresTablesFor / loadPostgresViewsFor 是带分页窗口的那两个（§6.21.17）。
+// 上面两个不带 page 的版本保留：它们是老闸门的注入点（把装载器当函数值用），
+// 而 `schemaPage{}`（Limit==0）就是"不分页"的旧行为。
+func loadPostgresTablesFor(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
+	return loadPostgresRelations(ctx, db, node, postgresRelationKindsTable, SchemaTable, "table", page)
+}
+
+func loadPostgresViewsFor(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
+	return loadPostgresRelations(ctx, db, node, postgresRelationKindsView, SchemaView, "view", page)
+}
+
+// 类型徽标的字面量集中在这里：`postgresRelationBadge` 产出它，重命名那一支要按它
+// 区分「视图」与「物化视图」（PG 的 `ALTER VIEW` 改不了物化视图）。
+const (
+	postgresBadgeMaterializedView = "物化视图"
+	postgresBadgePartitionedTable = "分区表"
+	postgresBadgeForeignTable     = "外部表"
+)
+
+// postgresRelationBadge 把 `pg_class.relkind` 翻成对象行右端那个类型徽标（§6.21.15 A 档）。
+//
+// 'r'（普通表）与 'v'（视图）留空：它们显示成的那一类就是它们本身，再标一遍是噪音；
+// 另外三种都是**并进了表/视图分类**、光看名字看不出来的东西，必须标出来：
+// 'm' 物化视图（并进「视图」）、'p' 分区主表、'f' 外部表（并进「表」）。
+// 未知字母返回空串而不是原样输出——目录里出现没见过的 relkind 时，界面上多一个看不懂的
+// 字母，比不标更坏。
+func postgresRelationBadge(relkind string) string {
+	switch strings.TrimSpace(relkind) {
+	case "m":
+		return postgresBadgeMaterializedView
+	case "p":
+		return postgresBadgePartitionedTable
+	case "f":
+		return postgresBadgeForeignTable
+	default:
+		return ""
+	}
 }
 
 func loadPostgresRelations(ctx context.Context, db *sql.DB, node *SchemaNode, relKinds []string,
-	kind SchemaKind, nodeType string) ([]*SchemaNode, error) {
-	query := fmt.Sprintf(`SELECT c.relname
+	kind SchemaKind, nodeType string, page schemaPage) ([]*SchemaNode, error) {
+	query := fmt.Sprintf(`SELECT c.relname, c.relkind
 FROM pg_class c
 INNER JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = $1 AND c.relkind IN (%s)
-ORDER BY c.relname`, strings.Join(relKinds, ", "))
-	rows, err := db.QueryContext(ctx, query, postgresNodeSchema(node))
+WHERE n.nspname = $1 AND c.relkind IN (%s)`, strings.Join(relKinds, ", "))
+	args := []interface{}{postgresNodeSchema(node)}
+	query, args = appendNameSearch(config.ProfilePostgres, query, "c.relname", page.NamePattern, args)
+	query += "\nORDER BY c.relname"
+	clause, pageArgs := pageClause(config.ProfilePostgres, page.probe(), len(args)+1)
+	query += clause
+	args = append(args, pageArgs...)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -164,13 +210,16 @@ ORDER BY c.relname`, strings.Join(relKinds, ", "))
 	schema := postgresNodeSchema(node)
 	database := postgresNodeDatabase(node)
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var (
+			name    string
+			relkind string
+		)
+		if err := rows.Scan(&name, &relkind); err != nil {
 			return nil, err
 		}
 		children = append(children, &SchemaNode{
 			Name: name, Kind: kind, Payload: schema, Schema: schema, NodeType: nodeType,
-			Database: database,
+			Database: database, Badge: postgresRelationBadge(relkind),
 		})
 	}
 	return children, rows.Err()
@@ -180,20 +229,64 @@ ORDER BY c.relname`, strings.Join(relKinds, ", "))
 // oid、签名与 prokind，避免同名重载在树里合并后无法稳定查看源码。
 // prokind 需要 PG 11+；更早的版本没有存储过程这一档。
 func loadPostgresRoutines(ctx context.Context, db *sql.DB, node *SchemaNode, procedures bool) ([]*SchemaNode, error) {
-	prokind := `p.prokind IN ('f','a','w')`
+	return loadPostgresRoutinesFor(ctx, db, node, procedures, 0, schemaPage{})
+}
+
+// loadPostgresRoutinesFor 是带版本档的那一版（§6.21.15 ②的能力表接线）。
+//
+// PG 10 及以前**没有 prokind 列**（§6.20.18 那条版本事实的反面）：拿 11+ 的写法去查
+// 会直接回 42703。低版本换 `proisagg`/`proiswindow`（那两列在 PG 11 被删了换成 prokind），
+// 语义等价：普通函数 = 既不是聚集函数也不是窗口函数。**存储过程 PG 11 才有** ⇒ 低版本
+// 连查询都不发，交回空列表（那一档在 PG 10 上确实是空的，不是"读不到"）。
+//
+// major<=0（未知）走现代写法：现状优先，探测不到不该让正常的服务器少东西。
+func loadPostgresRoutinesFor(ctx context.Context, db *sql.DB, node *SchemaNode, procedures bool, major int, page schemaPage) ([]*SchemaNode, error) {
+	// 档位**只问能力表**（不在装载器里另写一个 `major < 11`）：两张嘴说同一件事，
+	// 迟早在改一处时对不上。
+	legacy := !capabilityFor(ServerInfo{Family: config.ProfilePostgres, Major: major}, capRoutineCategories)
+	if procedures && legacy {
+		return []*SchemaNode{}, nil
+	}
 	kind := SchemaFunction
 	nodeType := "function"
-	if procedures {
-		prokind = `p.prokind = 'p'`
+	var kindExpr string
+	switch {
+	case legacy:
+		// PG ≤10：proisagg/proiswindow 还在，prokind 不存在。
+		kindExpr = `(NOT p.proisagg AND NOT p.proiswindow)`
+	case procedures:
+		kindExpr = `p.prokind = 'p'`
 		kind = SchemaProcedure
 		nodeType = "procedure"
+	default:
+		kindExpr = `p.prokind IN ('f','a','w')`
+	}
+	if legacy {
+		// 低版本那条查询**不选 prokind**（选了会 42703），RoutineKind 交回空串。
+		query := fmt.Sprintf(`SELECT p.oid, p.proname, pg_get_function_identity_arguments(p.oid), ''
+FROM pg_proc p
+INNER JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = $1 AND %s`, kindExpr)
+		return loadPostgresRoutineRows(ctx, db, node, query, kind, nodeType, page)
 	}
 	query := fmt.Sprintf(`SELECT p.oid, p.proname, pg_get_function_identity_arguments(p.oid), p.prokind
 FROM pg_proc p
 INNER JOIN pg_namespace n ON n.oid = p.pronamespace
-WHERE n.nspname = $1 AND %s
-ORDER BY p.proname, p.oid`, prokind)
-	rows, err := db.QueryContext(ctx, query, postgresNodeSchema(node))
+WHERE n.nspname = $1 AND %s`, kindExpr)
+	return loadPostgresRoutineRows(ctx, db, node, query, kind, nodeType, page)
+}
+
+// loadPostgresRoutineRows 是两条例程查询（现代档／低版本档）的共同尾巴：名字条件、
+// 排序与分页窗口都只在这一处拼，两档不会各拼一份。
+func loadPostgresRoutineRows(ctx context.Context, db *sql.DB, node *SchemaNode, query string,
+	kind SchemaKind, nodeType string, page schemaPage) ([]*SchemaNode, error) {
+	args := []interface{}{postgresNodeSchema(node)}
+	query, args = appendNameSearch(config.ProfilePostgres, query, "p.proname", page.NamePattern, args)
+	query += "\nORDER BY p.proname, p.oid"
+	clause, pageArgs := pageClause(config.ProfilePostgres, page.probe(), len(args)+1)
+	query += clause
+	args = append(args, pageArgs...)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

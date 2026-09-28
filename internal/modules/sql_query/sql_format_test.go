@@ -6,17 +6,25 @@ import (
 
 	"db_ops_studio/internal/config"
 	"db_ops_studio/internal/diagnostics"
+	"db_ops_studio/internal/textformat"
 )
 
-// closeLoggersForTest 释放所有诊断日志句柄（schema + editor），
+// closeLoggersForTest 释放所有诊断日志句柄（schema + editor）**与历史库句柄**，
 // 避免 t.TempDir 清理时文件被占用。关闭后同进程内后续写入会被 log 包
 // 静默丢弃，对断言无影响。
+//
+// 历史库（§6.20 第 10 行）接上之后也进了这一族：跑过一条查询的用例会在自己的
+// APPDATA 里留下一个开着的 history.db，Windows 上不关就删不掉那个 temp 目录
+// （症状是 FAIL 在 `TempDir RemoveAll cleanup: ... being used by another process`，
+// 与断言无关）。生产路径的关闭在 View.Shutdown 里，这里只管测试收尾。
 func closeLoggersForTest(t *testing.T) {
 	t.Helper()
 	diagnostics.CloseSchemaLogger()
 	diagnostics.CloseEditorLogger()
+	closeQueryHistory()
 	t.Cleanup(diagnostics.CloseSchemaLogger)
 	t.Cleanup(diagnostics.CloseEditorLogger)
+	t.Cleanup(closeQueryHistory)
 }
 
 // closeSchemaLogForTest 释放诊断日志句柄，避免 t.TempDir 清理时文件被占用。
@@ -40,7 +48,10 @@ func newTestView() *View {
 
 // ---------- 语法高亮分词 ----------
 
-func tokensOf(text string) []hlToken { return highlightTokens(text) }
+// tokensOf 按**无方言上下文**（generic）分词：本文件这几条量的是词法本身
+// （字符串/注释/数字/引用标识符的边界），与用谁家的关键字表无关；方言轴那几条
+// 在 highlight_dialect_test.go 里。
+func tokensOf(text string) []hlToken { return highlightTokens(text, textformat.SQLDialectGeneric) }
 
 func TestHighlightTokensClassesAndOffsets(t *testing.T) {
 	text := "中文 select 'a''b' -- 注释\n42.5 [Column]"
@@ -97,7 +108,7 @@ func TestClassifyIdentTableAndFunc(t *testing.T) {
 
 func TestBuildDisplayRunsCoversAllRunesWithTableColor(t *testing.T) {
 	text := "SELECT * FROM Orders WHERE id=1"
-	toks := highlightTokens(text)
+	toks := highlightTokens(text, textformat.SQLDialectGeneric)
 	runs := buildDisplayRuns(text, toks, map[string]struct{}{"orders": {}})
 
 	// 覆盖完整性：run 长度之和等于全文 rune 数。

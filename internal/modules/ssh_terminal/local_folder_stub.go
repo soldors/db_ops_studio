@@ -20,3 +20,11 @@ func chooseLocalFolderProcess() (string, error) {
 func runLocalFolderPickerProcess() int {
 	return 1
 }
+
+func chooseLocalSaveFileProcess(string, string) (string, error) {
+	return "", errors.New("当前平台暂不支持原生另存为对话框")
+}
+
+func runLocalSavePickerProcess() int {
+	return 1
+}

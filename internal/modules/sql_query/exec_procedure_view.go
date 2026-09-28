@@ -92,7 +92,7 @@ func (v *View) closeExecProcedure() {
 	v.execProcCancel = nil
 }
 
-// execProcObjectName 生成调用目标名。三家库的引号规则不同，且 MySQL 的限定名
+// execProcObjectName 生成调用目标名。各家库的引号规则不同，且 MySQL 的限定名
 // 已经带反引号，不能再过一遍通用加引号逻辑，否则双重转义。
 func execProcObjectName(node *SchemaNode, profile *config.ConnectionProfile) string {
 	schema, object := schemaObjectParts(node)
@@ -107,6 +107,13 @@ func execProcObjectName(node *SchemaNode, profile *config.ConnectionProfile) str
 			return quoteOracleIdentifier(owner) + "." + quoteOracleIdentifier(object)
 		}
 		return quoteOracleIdentifier(object)
+	case config.ProfilePostgres:
+		// PG 的标识符折**小写**（与 Oracle 相反），未加引号建的过程名在这里必须原样
+		// 引用；加引号则原样保留。两处都靠 quotePostgresIdentifier 的双写转义。
+		if schema != "" {
+			return quotePostgresIdentifier(schema) + "." + quotePostgresIdentifier(object)
+		}
+		return quotePostgresIdentifier(object)
 	default:
 		if schema != "" {
 			return quoteMSSQLIdentifier(schema) + "." + quoteMSSQLIdentifier(object)

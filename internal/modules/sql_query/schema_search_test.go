@@ -38,7 +38,7 @@ func TestCollectSchemaSearchTargetsSelectsUnloadedBranches(t *testing.T) {
 	dbB := schemaNodeFor("database", true, schemaX, schemaY, leaf)  // 已加载 → 下探
 	root := schemaNodeFor("connection", true, dbA, dbB)
 
-	got := collectSchemaSearchTargets(root)
+	got := collectSchemaSearchTargets(root, schemaSearchScope{})
 
 	want := []*SchemaNode{dbA, schemaX, tablesNode}
 	if len(got) != len(want) {

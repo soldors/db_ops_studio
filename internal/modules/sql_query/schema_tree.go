@@ -41,6 +41,25 @@ type SchemaNode struct {
 	Payload string
 	// NodeType: database / schema / tables / views。
 	NodeType string
+	// Badge 是对象行右端的**类型徽标**（PG 的物化视图／分区表／外部表，§6.21.15 A 档）。
+	// 它必须与 Desc 分开：Desc 是"在线／未打开／打开失败"这类**状态**，而展开一个节点
+	// 成功时那句 `Desc = "在线"` 会把状态写回同一个字段——徽标混进去就会被覆盖掉。
+	Badge string
+	// HasMore 只长在四个分类文件夹上（§6.21.17）：这一层还有没取回来的对象，
+	// 行表末尾会多一行「加载更多…」。它**不进 Count**（那个数字是"已加载多少条"）。
+	HasMore bool
+	// NameMatch 说"这一行是**服务端**判定命中搜索的"（§6.21.17 第二件）。大小写口径
+	// 由语句钉住（PG ILIKE／其余三家 LOWER()），客户端那层 Contains 因此不许再判它
+	// ——否则会出现"服务端找到了、客户端又滤掉"。
+	NameMatch bool
+	// SearchFilled 说"这个分类文件夹里的孩子是某一轮搜索只把**命中行**填进去的"，
+	// 不是一次正常加载。清掉搜索框时按它把文件夹退回来（见 dropSearchBranches），
+	// 否则界面会拿一份只有命中行的列表冒充"加载完了"。
+	SearchFilled bool
+	// SearchOnly 说"这一层（库／schema 这类容器）是**搜索顺手物化**出来的，用户没手动展开过"。
+	// 它装的孩子是真的（那一层的真名单），但清空搜索时也要退：不退的话，搜一次就把
+	// 整条层级摊在树上，像是树自己炸开了（§6.21.24 拍板 ⑥）。用户在树上手动点过就撤掉这一格。
+	SearchOnly bool
 	// Table 是「表下子层」节点所属的表（叶子名，不含 Schema）。只有 NodeType 为
 	// columns／indexes／constraints／column／index／constraint 的节点会填——目录查询
 	// 要按 (库, Schema, 表) 三元组定位，而 Database/Schema 两格不够用（§6.21 第一期）。

@@ -15,9 +15,10 @@ import (
 //
 //	DBOPS_LIVE=postgresql go test ./internal/modules/sql_query -run TestLive -count=1 -v
 //
-// 这里不碰存储过程：V1 没有接 PG 的 CALL（见 §6.12），执行类的三条 TestLive 用例
-// 对 PG 本来就该是「没有这一档」。本闸门验的是对象树那几条方言 SQL 在真服务器上
-// 跑不跑得通、search_path 切不切得动、以及 application_name 有没有真的送进去。
+// 这里不碰存储过程：过程弹窗那一档（CALL 与 OUT 回读）在 #9 之后有自己的探针
+// （`exec_procedure_live_test.go` 的 `TestLivePostgresProcedureRoundTrip`，见 §6.12.3 的 V2）。
+// 本闸门验的是对象树那几条方言 SQL 在真服务器上跑不跑得通、search_path 切不切得动、以及
+// application_name 有没有真的送进去。
 //
 // 跑之前需要一条 PG 连接：设置中心里建一个 PostgreSQL 资产（或用 DBOPS_LIVE_PROFILE
 // 指定名字），探针只读，不建不删任何对象。
@@ -129,8 +130,8 @@ func TestLivePostgresSessionAndSchemaTree(t *testing.T) {
 	//    「连接节点该出库、库节点该出 schema」的接线只有从入口进才验得到。
 	v := NewView()
 	defer v.closeSchemaDBs()
-	databases, ok := v.loadNodeChildrenData(ctx,
-		&SchemaNode{Name: profile.Name, Kind: SchemaFolder, NodeType: "connection"}, profile)
+	databases, _, ok := v.loadNodeChildrenData(ctx,
+		&SchemaNode{Name: profile.Name, Kind: SchemaFolder, NodeType: "connection"}, profile, schemaPage{})
 	if !ok {
 		t.Fatal("展开连接节点失败：库列表这一层没跑通（错误在 metadata.query_error 日志里）")
 	}
@@ -138,7 +139,7 @@ func TestLivePostgresSessionAndSchemaTree(t *testing.T) {
 	if ownNode == nil {
 		t.Fatalf("列出的 %d 个库里找不到资产自己指向的 %q", len(databases), profile.Database)
 	}
-	schemaNodes, ok := v.loadNodeChildrenData(ctx, ownNode, profile)
+	schemaNodes, _, ok := v.loadNodeChildrenData(ctx, ownNode, profile, schemaPage{})
 	if !ok {
 		t.Fatalf("展开数据库 %q 失败", ownNode.Name)
 	}
@@ -306,7 +307,7 @@ func TestLivePostgresCrossDatabaseTree(t *testing.T) {
 	root := &SchemaNode{Name: profile.Name, Kind: SchemaFolder, NodeType: "connection", Connection: profile.Name}
 
 	// 1) 连接节点出的是库，不再是 Schema。
-	databases, ok := v.loadNodeChildrenData(ctx, root, profile)
+	databases, _, ok := v.loadNodeChildrenData(ctx, root, profile, schemaPage{})
 	if !ok {
 		t.Fatal("展开连接节点失败（详见 metadata.query_error）")
 	}
@@ -334,7 +335,7 @@ func TestLivePostgresCrossDatabaseTree(t *testing.T) {
 	// 2) 负对照：资产自己那个库必须复用热池，不能每次展开重拨一次登录。
 	//    这一条挡的是「换库＝换连接」实现过头，把 12 个库都挂上连接池——
 	//    每个 PG 后端是一整块内存，正对着 <500MB 那条红线（取证见 3.16~3.18）。
-	pooled, release, err := v.metadataDBFor(profile, ownDB)
+	pooled, release, err := v.metadataDBFor(context.Background(), profile, ownDB)
 	if err != nil {
 		t.Fatalf("本库取连接失败: %v", err)
 	}
@@ -342,7 +343,7 @@ func TestLivePostgresCrossDatabaseTree(t *testing.T) {
 	if want, werr := v.schemaDBFor(profile); werr != nil || pooled != want {
 		t.Fatalf("本库的连接没走热池（got %v want %v, err %v）", pooled, want, werr)
 	}
-	if _, release, err := v.metadataDBFor(profile, ""); err != nil {
+	if _, release, err := v.metadataDBFor(context.Background(), profile, ""); err != nil {
 		t.Fatalf("库名为空时应退回热池: %v", err)
 	} else {
 		release()
@@ -356,7 +357,7 @@ func TestLivePostgresCrossDatabaseTree(t *testing.T) {
 			break
 		}
 	}
-	scoped, release, err := v.metadataDBFor(profile, foreign)
+	scoped, release, err := v.metadataDBFor(context.Background(), profile, foreign)
 	if err != nil {
 		t.Fatalf("按 %q 拨号失败: %v", foreign, err)
 	}
@@ -374,7 +375,7 @@ func TestLivePostgresCrossDatabaseTree(t *testing.T) {
 	t.Logf("跨库拨号成立：%q → 服务端 current_database() = %q", ownDB, landed)
 
 	// 4) 在别的库里继续往下走：库 → Schema → 分类 → 表，全部走真实展开入口。
-	schemas, ok := v.loadNodeChildrenData(ctx, livePostgresDBNode(databases, foreign), profile)
+	schemas, _, ok := v.loadNodeChildrenData(ctx, livePostgresDBNode(databases, foreign), profile, schemaPage{})
 	if !ok {
 		t.Fatalf("展开另一个库 %q 失败", foreign)
 	}
@@ -394,7 +395,7 @@ func TestLivePostgresCrossDatabaseTree(t *testing.T) {
 	if probe == nil {
 		t.Fatalf("库 %q 一个用户 schema 都没有：样本为空，不算通过", foreign)
 	}
-	categories, ok := v.loadNodeChildrenData(ctx, probe, profile)
+	categories, _, ok := v.loadNodeChildrenData(ctx, probe, profile, schemaPage{})
 	if !ok {
 		t.Fatalf("展开 schema %s.%q 失败", foreign, probe.Name)
 	}
@@ -406,7 +407,7 @@ func TestLivePostgresCrossDatabaseTree(t *testing.T) {
 		t.Fatalf("分类节点两格归属 = (schema %q, database %q), want (%q, %q)",
 			tablesNode.Schema, tablesNode.Database, probe.Name, foreign)
 	}
-	tables, ok := v.loadNodeChildrenData(ctx, tablesNode, profile)
+	tables, _, ok := v.loadNodeChildrenData(ctx, tablesNode, profile, schemaPage{})
 	if !ok {
 		t.Fatalf("展开 %q.%q 的表失败", foreign, probe.Name)
 	}
@@ -537,17 +538,17 @@ func livePostgresSourceSample(
 		if candidate.Name == ownDB {
 			continue
 		}
-		schemas, ok := v.loadNodeChildrenData(ctx, candidate, profile)
+		schemas, _, ok := v.loadNodeChildrenData(ctx, candidate, profile, schemaPage{})
 		if !ok {
 			t.Fatalf("展开库 %q 的 Schema 失败", candidate.Name)
 		}
 		for _, schemaNode := range schemas {
-			categories, ok := v.loadNodeChildrenData(ctx, schemaNode, profile)
+			categories, _, ok := v.loadNodeChildrenData(ctx, schemaNode, profile, schemaPage{})
 			if !ok {
 				t.Fatalf("展开 %q.%q 的分类失败", candidate.Name, schemaNode.Name)
 			}
 			for _, kind := range []string{"functions", "views", "procedures"} {
-				objects, ok := v.loadNodeChildrenData(ctx, livePostgresCategory(categories, kind), profile)
+				objects, _, ok := v.loadNodeChildrenData(ctx, livePostgresCategory(categories, kind), profile, schemaPage{})
 				if !ok {
 					t.Fatalf("展开 %q.%q 的 %s 失败", candidate.Name, schemaNode.Name, kind)
 				}

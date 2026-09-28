@@ -218,7 +218,7 @@ func TestCollectSchemaSearchUpdatesStopsIssuingAfterCancel(t *testing.T) {
 			func(context.Context, *SchemaNode, *config.ConnectionProfile) ([]*SchemaNode, bool) {
 				calls++
 				return []*SchemaNode{schemaNodeFor("table", false, schemaNodeFor("column", false))}, true
-			})
+			}, allowAllSearchScope)
 		if calls != 3 {
 			t.Fatalf("发了 %d 条查询，want 3（正对照不成立时下面那条「少发」的断言就是恒绿）", calls)
 		}
@@ -238,7 +238,7 @@ func TestCollectSchemaSearchUpdatesStopsIssuingAfterCancel(t *testing.T) {
 					cancel() // 这一刻起这一轮作废，模拟 UI 线程调 schemaSearchBumpGeneration
 				}
 				return []*SchemaNode{schemaNodeFor("table", false)}, true
-			})
+			}, allowAllSearchScope)
 		if calls != 2 {
 			t.Errorf("取消后一共发了 %d 条，want 2（第三条分支不该再发）", calls)
 		}
@@ -267,7 +267,7 @@ func TestCollectSchemaSearchUpdatesStopsIssuingAfterCancel(t *testing.T) {
 					return []*SchemaNode{schemaNodeFor("tables", false)}, true
 				}
 				return nil, false
-			})
+			}, allowAllSearchScope)
 		if calls != 2 {
 			t.Errorf("递归里发了 %d 条，want 2（第三层该被 ctx 拦住）", calls)
 		}
@@ -292,7 +292,7 @@ func TestApplySchemaSearchUpdatesIgnoresSupersededGeneration(t *testing.T) {
 	v.schemaSearch.Editor.SetText("order")
 
 	// 旧那一条（A→B→A 里的第一条）：结果不落树，转圈也不许它撤。
-	v.applySchemaSearchUpdates(current-1, root, updates)
+	v.applySchemaSearchUpdates(current-1, root, updates, false, false)
 	if target.Loaded || len(target.Children) != 0 {
 		t.Error("已被取代的那一轮把结果写进了树")
 	}
@@ -301,7 +301,7 @@ func TestApplySchemaSearchUpdatesIgnoresSupersededGeneration(t *testing.T) {
 	}
 
 	// 正对照：同一份更新、同一个 root，代际对上才该落地。
-	v.applySchemaSearchUpdates(current, root, updates)
+	v.applySchemaSearchUpdates(current, root, updates, false, false)
 	if !target.Loaded || len(target.Children) != 1 || target.Count != 1 || !target.Expanded {
 		t.Errorf("当代那一条没落树：loaded=%t children=%d count=%d expanded=%t",
 			target.Loaded, len(target.Children), target.Count, target.Expanded)
@@ -320,7 +320,7 @@ func TestApplySchemaSearchUpdatesClearsSpinnerWhenTreeReplaced(t *testing.T) {
 	oldRoot := schemaNodeFor("connection", true, target)
 	v := &View{schemaRoot: schemaNodeFor("connection", true), schemaSearchLoading: true}
 
-	v.applySchemaSearchUpdates(v.schemaSearchSeq, oldRoot, updates)
+	v.applySchemaSearchUpdates(v.schemaSearchSeq, oldRoot, updates, false, false)
 
 	if v.schemaSearchLoading {
 		t.Error("树换了之后转圈没撤")

@@ -71,6 +71,10 @@ func main() {
 		diagnostics.Pickerf("process.begin role=folder_picker exe=%q args=%q", os.Args[0], os.Args[1:])
 		os.Exit(ssh_terminal.RunLocalFolderPickerProcess())
 	}
+	if ssh_terminal.IsLocalSavePickerProcess(os.Args[1:]) {
+		diagnostics.Pickerf("process.begin role=save_picker exe=%q args=%q", os.Args[0], os.Args[1:])
+		os.Exit(ssh_terminal.RunLocalSavePickerProcess())
+	}
 	diagnostics.InitStartupLog()
 	startupf("go=%s os=%s arch=%s args=%q", runtime.Version(), runtime.GOOS, runtime.GOARCH, os.Args)
 	// 先认领共享配置的写入权，再创建窗口：本地目录选择器子进程在上面已经 return 掉了，

@@ -407,7 +407,7 @@ func TestSchemaAllowsOnlyMSSQLToExpandTables(t *testing.T) {
 	v := newTestView()
 	table := ordersTableNode()
 	table.Connection = "ms"
-	_, ok := v.loadNodeChildrenData(context.Background(), table, nil)
+	_, _, ok := v.loadNodeChildrenData(context.Background(), table, nil, schemaPage{})
 	if ok {
 		t.Fatal("没有资产时不该报成功")
 	}

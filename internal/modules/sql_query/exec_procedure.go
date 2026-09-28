@@ -278,6 +278,8 @@ func (call execProcedureCall) script() (string, error) {
 		return call.oracleScript()
 	case config.ProfileMySQL:
 		return call.mysqlScript()
+	case config.ProfilePostgres:
+		return call.pgScript()
 	default:
 		return "", fmt.Errorf("不支持的数据库类型 %q", call.profileType())
 	}
@@ -288,7 +290,7 @@ func (call execProcedureCall) script() (string, error) {
 // 判断闸门的责任推给用户；接入了新方言的 script() 时记得同时在这里加一档。
 func execProcedureSupportedDialect(typ config.ProfileType) bool {
 	switch typ {
-	case config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL:
+	case config.ProfileMSSQL, config.ProfileOracle, config.ProfileMySQL, config.ProfilePostgres:
 		return true
 	}
 	return false
@@ -503,6 +505,8 @@ func readProcedureParameters(ctx context.Context, conn *sql.Conn, profileType co
 		return readOracleProcedureParameters(ctx, conn, node)
 	case config.ProfileMySQL:
 		return readMySQLProcedureParameters(ctx, conn, node, databaseName)
+	case config.ProfilePostgres:
+		return readPostgresProcedureParameters(ctx, conn, node)
 	default:
 		return nil, fmt.Errorf("不支持的数据库类型 %q", profileType)
 	}
@@ -722,6 +726,8 @@ func runProcedureCall(ctx context.Context, driver, dsn string, profile *config.C
 		return runProcedureMySQL(ctx, conn, call, limit)
 	case config.ProfileOracle:
 		return runProcedureOracle(ctx, conn, call)
+	case config.ProfilePostgres:
+		return runProcedurePostgres(ctx, conn, call, limit)
 	default:
 		return execProcedureOutcome{}, fmt.Errorf("不支持的数据库类型 %q", profile.Type)
 	}

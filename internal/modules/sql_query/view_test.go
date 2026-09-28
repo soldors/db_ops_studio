@@ -1540,3 +1540,28 @@ func TestSchemaTableExpanderIgnoresUnresolvableConnection(t *testing.T) {
 		t.Fatalf("点行区没选中：selected=%q", h.v.selectedTreePath)
 	}
 }
+
+// TestSchemaRowDescPriority 钉对象树行右端那一格的取用顺序（§6.21.15 A 档）：
+// 失败/未打开 > 类型徽标 > 在线。两段不合并——那一格是 9.5sp 的弱化灰，
+// 并排写在窄窗上先被裁掉的是后面那段，而"打不开"是当下最该看见的。
+func TestSchemaRowDescPriority(t *testing.T) {
+	cases := []struct {
+		name string
+		node *SchemaNode
+		want string
+	}{
+		{"什么都没填", &SchemaNode{}, ""},
+		{"只有徽标", &SchemaNode{Badge: "物化视图"}, "物化视图"},
+		{"徽标压住在线", &SchemaNode{Badge: "分区表", Desc: schemaDescOnline}, "分区表"},
+		{"打开失败压住徽标", &SchemaNode{Badge: "物化视图", Desc: "打开失败"}, "打开失败"},
+		{"未打开压住徽标", &SchemaNode{Badge: "外部表", Desc: "未打开"}, "未打开"},
+		{"没有徽标时还是状态", &SchemaNode{Desc: schemaDescOnline}, schemaDescOnline},
+		{"徽标两侧空白要吃掉", &SchemaNode{Badge: "  物化视图  ", Desc: schemaDescOnline}, "物化视图"},
+		{"nil 不炸", nil, ""},
+	}
+	for _, tc := range cases {
+		if got := schemaRowDesc(tc.node); got != tc.want {
+			t.Errorf("%s：schemaRowDesc = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

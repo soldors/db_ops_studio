@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/xuri/excelize/v2"
@@ -71,7 +72,7 @@ func TestExportXLSHTMLStreamsRowsAndEscapes(t *testing.T) {
 	page := xlsHTMLFixture()
 
 	var rec chunkRecorder
-	if err := writeResultXLSHTML(&rec, page); err != nil {
+	if err := writeResultXLSHTML(&rec, page, nil); err != nil {
 		t.Fatalf("writeResultXLSHTML: %v", err)
 	}
 
@@ -89,7 +90,7 @@ func TestExportXLSHTMLStreamsRowsAndEscapes(t *testing.T) {
 
 	// ③ 落盘那一层写的是同一份字节（防止文件层自己另有一份拼法）。
 	path := filepath.Join(t.TempDir(), "out.xls")
-	if err := exportResultXLS(path, page); err != nil {
+	if err := exportResultXLS(path, page, nil); err != nil {
 		t.Fatalf("exportResultXLS: %v", err)
 	}
 	raw, err := os.ReadFile(path)
@@ -103,7 +104,7 @@ func TestExportXLSHTMLStreamsRowsAndEscapes(t *testing.T) {
 	// ④ 写错误必须浮出来（新属性：旧实现这一层永不可能失败）。
 	boom := errors.New("boom")
 	failing := &chunkRecorder{failAt: 3, err: boom}
-	if err := writeResultXLSHTML(failing, page); !errors.Is(err, boom) {
+	if err := writeResultXLSHTML(failing, page, nil); !errors.Is(err, boom) {
 		t.Fatalf("第 3 次写失败时返回的 err = %v，期望 %v", err, boom)
 	}
 }
@@ -122,7 +123,7 @@ func TestExportXLSHTMLLargeGridWritesBoundedChunks(t *testing.T) {
 	page.Grid.Rows = rows
 
 	var rec chunkRecorder
-	if err := writeResultXLSHTML(&rec, page); err != nil {
+	if err := writeResultXLSHTML(&rec, page, nil); err != nil {
 		t.Fatalf("writeResultXLSHTML: %v", err)
 	}
 	if len(rec.chunks) < 3*len(rows) {
@@ -157,7 +158,7 @@ func TestExportXLSXRoundTripPreservesCells(t *testing.T) {
 		{Cells: []string{"3", "王五", long}},
 	}
 
-	if err := exportResultXLSX(path, page); err != nil {
+	if err := exportResultXLSX(path, page, nil); err != nil {
 		t.Fatalf("exportResultXLSX: %v", err)
 	}
 	f, err := excelize.OpenFile(path)
@@ -238,7 +239,7 @@ func TestExportXLSXKeepsRowAlignment(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "no-header.xlsx")
 	page := &QueryPage{Grid: components.NewDataGrid(nil, nil)}
 	page.Grid.Rows = []components.Row{{Cells: []string{"a", "b"}}}
-	if err := exportResultXLSX(path, page); err != nil {
+	if err := exportResultXLSX(path, page, nil); err != nil {
 		t.Fatalf("exportResultXLSX: %v", err)
 	}
 	f, err := excelize.OpenFile(path)
@@ -260,7 +261,7 @@ func TestExportXLSXKeepsRowAlignment(t *testing.T) {
 		{Cells: nil}, // 空行：不占位，也不许让后面的行整体上移
 		{Cells: []string{"a", "b"}},
 	}
-	if err := exportResultXLSX(path2, page2); err != nil {
+	if err := exportResultXLSX(path2, page2, nil); err != nil {
 		t.Fatalf("exportResultXLSX: %v", err)
 	}
 	f2, err := excelize.OpenFile(path2)
@@ -273,5 +274,199 @@ func TestExportXLSXKeepsRowAlignment(t *testing.T) {
 	}
 	if got, _ := f2.GetCellValue("Sheet1", "A3"); got != "a" {
 		t.Fatalf("空行之后首行数据 A3 = %q，期望 a", got)
+	}
+}
+
+// ---------- #7 剩余：保存框与逐行进度 ----------
+
+func TestExportDefaultNameAndSuffixRoundTrip(t *testing.T) {
+	now := time.Unix(1770000000, 0)
+	if got := exportDefaultName("XLSX", "", now); got != "query_1770000000.xlsx" {
+		t.Fatalf("无后缀的预填名 = %q", got)
+	}
+	withSuffix := exportDefaultName("CSV", "_set2", now)
+	if withSuffix != "query_1770000000_set2.csv" {
+		t.Fatalf("带后缀的预填名 = %q", withSuffix)
+	}
+	// 兜底路径要能从预填名里把 set 后缀取回来（否则「保存框起不来」时同一秒两次导出会撞名）。
+	if got := suffixOfName(withSuffix); got != "_set2" {
+		t.Fatalf("suffixOfName(%q) = %q，期望 _set2", withSuffix, got)
+	}
+	if got := suffixOfName(exportDefaultName("CSV", "", now)); got != "" {
+		t.Fatalf("无后缀时 suffixOfName = %q，期望空", got)
+	}
+}
+
+func TestExportProgressText(t *testing.T) {
+	cases := []struct {
+		done, total int
+		want        string
+	}{
+		{0, 0, "正在导出…"},
+		{0, 3, "正在导出… 0%（0/3 行）"},
+		{1, 3, "正在导出… 33%（1/3 行）"},
+		{3, 3, "正在导出… 100%（3/3 行）"},
+		{9, 3, "正在导出… 100%（3/3 行）"}, // 越界的读数按满算，不画 300%
+		{-1, 3, "正在导出… 0%（0/3 行）"},
+	}
+	for _, tc := range cases {
+		if got := exportProgressText(tc.done, tc.total); got != tc.want {
+			t.Fatalf("exportProgressText(%d,%d) = %q，期望 %q", tc.done, tc.total, got, tc.want)
+		}
+	}
+}
+
+// TestExportWritersReportEveryRow：三种格式都要逐行回调（进度条才不是摆设）。
+func TestExportWritersReportEveryRow(t *testing.T) {
+	page := &QueryPage{Grid: components.NewDataGrid(nil, nil)}
+	page.Grid.Columns = []components.Column{{Title: "id"}, {Title: "name"}}
+	page.Grid.Rows = []components.Row{
+		{Cells: []string{"1", "a"}},
+		{Cells: []string{"2", "b"}},
+		{Cells: []string{"3", "c"}},
+	}
+	dir := t.TempDir()
+	run := func(label string, fn func(path string, progress exportProgressFunc) error) []int {
+		var seen []int
+		if err := fn(filepath.Join(dir, label), func(done int) { seen = append(seen, done) }); err != nil {
+			t.Fatalf("%s 导出失败: %v", label, err)
+		}
+		return seen
+	}
+	for _, tc := range []struct {
+		label string
+		fn    func(string, exportProgressFunc) error
+	}{
+		{"a.csv", func(p string, progress exportProgressFunc) error { return exportResultCSV(p, page, progress) }},
+		{"b.xls", func(p string, progress exportProgressFunc) error { return exportResultXLS(p, page, progress) }},
+		{"c.xlsx", func(p string, progress exportProgressFunc) error { return exportResultXLSX(p, page, progress) }},
+	} {
+		seen := run(tc.label, tc.fn)
+		if len(seen) != len(page.Grid.Rows) {
+			t.Fatalf("%s 回调 %d 次，期望 %d 次（每行一次）", tc.label, len(seen), len(page.Grid.Rows))
+		}
+		for i, done := range seen {
+			if done != i+1 {
+				t.Fatalf("%s 第 %d 次回调报 %d，期望 %d", tc.label, i+1, done, i+1)
+			}
+		}
+	}
+}
+
+// TestExportUsesSaveDialogTargetAndRemembersDir：保存框选中哪儿就写哪儿，并把目录记下来。
+func TestExportUsesSaveDialogTargetAndRemembersDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	h := newQueryHarness(t, 1)
+	h.runQuery()
+	if len(h.page.Grid.Rows) == 0 {
+		t.Fatal("夹具没有结果行，这条闸门会假绿")
+	}
+	chosen := filepath.Join(t.TempDir(), "选中的名字.csv")
+	h.v.ChooseSaveFile = func(defaultDir, defaultName string) (string, error) {
+		if !strings.HasPrefix(defaultName, "query_") || !strings.HasSuffix(defaultName, ".csv") {
+			t.Errorf("预填名 = %q，期望 query_*.csv 形状", defaultName)
+		}
+		return chosen, nil
+	}
+	pt, ok := h.reveal(h.v.ExportResult.Clicked())
+	if !ok {
+		t.Fatal("扫不到导出按钮命中点")
+	}
+	got := waitForExportStatus(t, h, pt)
+	if got != chosen {
+		t.Fatalf("页脚报的路径 = %q，期望保存框选中的 %q", got, chosen)
+	}
+	if _, err := os.Stat(chosen); err != nil {
+		t.Fatalf("保存框给的路径上没有文件: %v", err)
+	}
+	if last := h.v.lastExportDir(); last != filepath.Dir(chosen) {
+		t.Fatalf("记住的导出目录 = %q，期望 %q", last, filepath.Dir(chosen))
+	}
+	// 兜底目录（~/Downloads）不该同时落一份：那等于绕开用户的选择。
+	matches, _ := filepath.Glob(filepath.Join(home, "Downloads", "query_*.csv"))
+	if len(matches) != 0 {
+		t.Fatalf("保存框之外还写了 %v", matches)
+	}
+}
+
+// TestExportCancelledWritesNothing：取消就是取消——不偷偷写到默认目录，exportRunning 要复位。
+func TestExportCancelledWritesNothing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	h := newQueryHarness(t, 1)
+	h.runQuery()
+	h.v.ChooseSaveFile = func(string, string) (string, error) { return "", nil }
+	pt, ok := h.reveal(h.v.ExportResult.Clicked())
+	if !ok {
+		t.Fatal("扫不到导出按钮命中点")
+	}
+	if got := waitForExportText(t, h, pt, "已取消导出"); got != "" {
+		t.Fatalf("取消后的状态尾巴 = %q，期望空", got)
+	}
+	if matches, _ := filepath.Glob(filepath.Join(home, "Downloads", "query_*")); len(matches) != 0 {
+		t.Fatalf("取消却落了文件: %v", matches)
+	}
+	// 取消之后还能再导：exportRunning 没被卡住。
+	if h.v.exportRunning {
+		t.Fatal("取消后 exportRunning 没复位")
+	}
+}
+
+// TestExportFallsBackWhenPickerUnavailable：选择器起不来（非 Windows 桩/辅助进程失败）⇒
+// 退回老行为写到 ~/Downloads，而不是把一次导出变成一句报错。
+func TestExportFallsBackWhenPickerUnavailable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	h := newQueryHarness(t, 1)
+	h.runQuery()
+	h.v.ChooseSaveFile = func(string, string) (string, error) { return "", errors.New("stub: 没有原生选择器") }
+	pt, ok := h.reveal(h.v.ExportResult.Clicked())
+	if !ok {
+		t.Fatal("扫不到导出按钮命中点")
+	}
+	got := waitForExportStatus(t, h, pt)
+	if !strings.Contains(got, "Downloads") {
+		t.Fatalf("兜底路径 = %q，期望落在 Downloads 下", got)
+	}
+	if _, err := os.Stat(got); err != nil {
+		t.Fatalf("兜底路径上没有文件: %v", err)
+	}
+}
+
+// TestExportProgressLineFollowsWrittenRows：导出进行中页脚那一行要跟着原子读数走——
+// 保存框还在前台时说"请选择保存位置…"，开始写之后逐行进百分比。
+//
+// 这一格只能注入读数来测：协程写多少行不归测试摆布（等真的写完，状态已经翻成完成回执了），
+// 所以注入的是**输入**（三个原子量 + exporting/picking 两个旗标），被验的是 View.Layout
+// 里那段刷新读法本身。断言打在 page.Status 上，和操作员看到的是同一个字段。
+func TestExportProgressLineFollowsWrittenRows(t *testing.T) {
+	h := newQueryHarness(t, 1)
+	h.runQuery()
+	page := h.page
+	h.v.exportRunning = true
+	h.v.exportTarget = page
+	h.v.exportTotal.Store(4)
+	defer func() {
+		h.v.exportRunning = false
+		h.v.exportTarget = nil
+		h.v.exportPicking.Store(false)
+	}()
+
+	h.v.exportWritten.Store(2)
+	h.frame()
+	if got := page.Status; got != "正在导出… 50%（2/4 行）" {
+		t.Fatalf("写到一半的页脚 = %q，期望 50%%（2/4 行）", got)
+	}
+	h.v.exportWritten.Store(4)
+	h.frame()
+	if got := page.Status; got != "正在导出… 100%（4/4 行）" {
+		t.Fatalf("写完的页脚 = %q，期望 100%%（4/4 行）", got)
+	}
+	// 保存框还在前台：百分比让位给"请选择保存位置…"，别让 0% 看着像卡住。
+	h.v.exportPicking.Store(true)
+	h.frame()
+	if got := page.Status; got != "请选择保存位置…" {
+		t.Fatalf("保存框开着时的页脚 = %q", got)
 	}
 }
