@@ -3127,6 +3127,8 @@ vendored `widget/editor.go` 的 command 分支把 `"\n"` 换成 `" "` 插进文�
 
 **V2 — 存储过程 / 函数弹窗**（单独一笔，建议下一轮）：PG 是**第四种 OUT 形态**，跟已写的三家都没有共同子集——函数的 `OUT`/`INOUT` 以**返回行的列**回来（`SELECT * FROM f($1,$2)`），既不是 T-SQL 的「批处理最后一个结果集」（`readProcedureBatch` 的启发式对 PG 是错的：只有一个结果集，而它就是 OUT 表），也不是 MySQL 的会话变量，也不是 Oracle 的绑定变量；`proargmodes` 有 `b`(INOUT) 这一**真**第三档（T-SQL 目录里没有，正是 6.3.5 那处「OUT 带初值」缺陷的根源），另有 `t`(表参数)/`r`(refcursor)；而 PG 11+ 的 `PROCEDURE` 用 `CALL` 却**拿不回 OUT 值**。目录 SQL 要 `pg_proc` + `unnest(proargnames/proargmodes/proargtypes)` + `format_type`。
 
+> **2026-09-28 订正（本段已落地，见 §6.20.18；订正两处）**：① **「`CALL` 拿不回 OUT 值」是错的**——手册（PG 11 与 18 两版都查过）明写「有 OUT 形参时 `CALL` 返回一行」，原句大概是把这个记成了那个，而真正的版本事实是**过程能带 OUT 形参是 PG 14 才允许的**（PG 14 release notes: *Allow procedures to have OUT parameters*），11～13 上根本建不出带 OUT 的过程 ⇒ 三种"拿不回"的说法都不成立；② **落地的范围是「过程」而不是「过程/函数」**：执行弹窗的入口只对 `SchemaProcedure` 开，函数的 OUT 走 `SELECT * FROM f(...)` 那一套要另开菜单入口，本批不做。落地形态见 §6.20.18（`exec_procedure_postgres.go`，回读不走 `readProcedureBatch`、OUT 位写 `NULL::类型`、目录按下标取 `pg_proc` 三数组）。
+
 **V3 — 脚本与动作**（其中「`loadSchemaSource` 走 `pg_get_functiondef`/`pg_get_viewdef`」一条已在 `1.10.2+ui` 提前落地并接上右键，见 6.12.8）：`generateTableDDL` 的 PG 版（没有 `SHOW CREATE TABLE`，要 `pg_attribute`+`pg_constraint`+`pg_get_serial_sequence` 手拼，量级同 MSSQL 那个 `:772-846` generator）；`loadSchemaSource` 走 `pg_get_functiondef`/`pg_get_viewdef`——注意 `schema_actions.go:343` 那句 `if p.Type != config.ProfileMySQL` 是**结果形状**分叉（单列 `sql.Row` vs 多列），不是 SQL 分叉，加 PG 前必须先确认它落哪一支；`schemaRenameSQL` 的 `ALTER TABLE … RENAME TO` / `ALTER TABLE … RENAME COLUMN … TO …`。
 
 **V4 — PG 跟踪**：原型没有 PG 跟踪页，而 `home/snapshot.go:31-37` 的 `ChainSource` 与 `layout/workbench.go:74-118` 的输入位只有 mssql/oracle 两路，首页 KPI 文案「SQL 跟踪 %d · TNS 跟踪 %d」与「两路跟踪都在跑」（`home/view.go:249-280`）把路数**写死成 2**。属新增能力，另议；`mssql_profiler` / `oracle_profiler` 的资产白名单是各自 `ProfilesByType(自己那型)`（`mssql_profiler/view.go:341-361`、`oracle_profiler/view.go:275-293`），**PG 资产不会污染这两个下拉**，这点已经安全，不用改。
@@ -3777,8 +3779,10 @@ ORDER BY datname
 
 **没在关的东西**（列出来是为了让「所有连接」这四个字不被夸大）：诊断日志那 6 个 `*os.File` 句柄
 （`diagnostics/*_log.go` 的 `Close*Logger` 全仓无调用者）、启动日志（`main.go:55-76`，`os.Exit(0)` 在 `:130` 会跳过它的 defer）、
-API 的 `http.Transport` 空闲连接（全仓没有 `CloseIdleConnections`）、SQLite 历史库（`internal/db/history.go:117`，
-`OpenHistoryStore` 无调用者，死代码）。这些由进程退出兜底，本批不动。
+API 的 `http.Transport` 空闲连接（全仓没有 `CloseIdleConnections`）。这些由进程退出兜底，本批不动。
+~~SQLite 历史库（`internal/db/history.go:117`，`OpenHistoryStore` 无调用者，死代码）~~ ——**2026-09-28 从这张表里删掉**：
+查询历史在 §6.20.19 接上了线，它的句柄现在由 `sql_query.View.Shutdown` 的最后一步 `closeQueryHistory()` 关掉
+（闸门 `TestShutdownClosesHistoryDB` 钉住"关掉并且还能重新打开"）。
 
 #### 6.15.2 三处「开关是 On、但没关干净」的缺陷（本批真正的技术内容）
 
@@ -4742,12 +4746,12 @@ Band 不折行，溢出直接被裁（MSSQL 跟踪筛选行折行那一笔是另
 | 4 | 真实库集成测试矩阵 | **部分成立** | live 测试只住在一个包 `internal/modules/sql_query`，闸门 `liveDialectEnabled`（`exec_procedure_live_test.go:30`），四家都有腿（MSSQL `:308`、MySQL `:398`、Oracle `:431`、TLS `mssql_ssl_live_test.go:54`、PG `postgres_live_test.go:25/:295`）。**但覆盖的是过程 OUT 回读 / TLS / 作用域 / 目录形状**，没有超时、取消、事务、中文对象名、超大结果集 | 取凭据才能跑：只有用户能验（见待拍 ④） |
 | 5 | 执行计划（文本版） | **成立，且比路线说的便宜一半** | `EXPLAIN` **今天已经是白名单里的查询类语句**（`script_exec.go:627`），MySQL/PG 手打 `EXPLAIN …` 已能出结果集；`DBMS_XPLAN.DISPLAY_CURSOR(…, 'ALLSTATS LAST +PEEKED_BINDS')` **已经在 Oracle 跟踪里跑着**（`oracle_profiler/engine.go:737`）。真缺的是 MSSQL 的 `SET SHOWPLAN_TEXT` 与"一键取计划"的入口<br>**2026-09-27 订正：这一项已落地**（第一批④收尾）——「执行计划」那颗按钮接上了，MySQL/PG 走不带 `ANALYZE` 的 `EXPLAIN`、MSSQL 走会话级 `SET SHOWPLAN_TEXT ON/OFF`，**Oracle 那一档明确拒绝并说明理由**（`EXPLAIN PLAN FOR` 要往 `plan_table` 写行，收尾就得 `DELETE`，与待拍 ⑥ 撞）。计划结果照样进 `applyResults`，所以 §6.20.5 那套导航对计划窗口免费成立。落地记录、9 条闸门（含 11 个子用例）与 7 条负对照见 **§6.20.6** | ~~小：接入口 + 复用现成 SQL~~ **已完成（随 `1.17.0+ui` 出产物）** |
 | 6 | 参数化查询 | **成立** | 编辑器把脚本文本原样发出、**不带 args**（`:835`）。`{{var}}` 那套只属于 API 调试器（`api_client/variables.go:8/12/28`，纯字符串替换）；过程弹窗的 IN 值也走 `execProcLiteral` 文本拼接（`exec_procedure.go:122`）。**所以现有两条路都不构成对注入顾虑的回答**，别标成"已覆盖"<br>**2026-09-28 订正（第三批④已落地，见 §6.20.14）**：那句"两条路都不构成回答"如今有了第三条路。取证的落点是**这条路不是没有，是从来没接上**：全副本只有一颗派发点把语句交给驱动（`view.go:1199` → `script_exec.go:824`），而 `sessionExecer`（`session.go:113-116`）的签名里一直留着 `args ...interface{}` 那一格，本包那颗执行函数从不填。形态是**点击那一刻在 UI 线程认出占位符 → 弹窗逐格取值 → 语句文本逐字节照原样发出、值按语句各带一份走驱动绑定**（四家记号互不通用，逐条读驱动本体抄成 `query_params.go:19-45` 那张表）。三条易错口径：① **参数化 ≠ 文本插值**（§6.20.13 那一笔修的正是"把值拼进文本"的后果）；② PG 的 `$n` **按下标绑值**、lib/pq 从不读名字 ⇒ 重复的 `$1` 是同一格、不同编号按升序下发；③ MSSQL 的 `@x` 与 T-SQL 局部变量同形 ⇒ 脚本顶层有 `DECLARE` 就整条不认（这是本项唯一的反向风险）。另有一条产品口径：**值只活在页签内存里、一次都不落盘**（§6.17 那条路上 `settings.json` 是明文，而这里填的是病历号、住院号与日期区间）。三层闸门 37 道函数／81 个一级子用例、变异 19 颗（其中一颗一颗都不红、而按口径它就不该红，理由写在 §6.20.14 那张表的下一段）；实机五项见 §10.3 第 ⑰ 组，**其中 Oracle 那一条能直接推翻本批自己的一条口径**（驱动重扫原文 vs 我们的遮罩），所以这一项**不写成"四家已验证"** | ~~大：参数面板 + 驱动绑定 + 切分器识别占位符~~ **整项已落地（§6.20.14，随 `1.18.0+ui` 出产物）** |
-| 7 | 大结果集导出优化 | **部分与代码不符** | **CSV 今天就是流式的**（`view.go:2648-2674` 直接 `csv.NewWriter(*os.File)` 逐行写）。内存版只有 XLS（整份 `strings.Builder`，`:2681-2700`）与 XLSX（`excelize` 整本工作簿，`:2631-2646`）；进度只有布尔忙（`exportRunning` `:2549-2575`）；只导当前格（`:2553`）；**行数/体积预估的数据早就现成**（`ResultRows`/`ResultBytes` `:1001-1023`）；没有保存框，硬编码 `~/Downloads`（`:2566-2572`，全仓无 `SaveDialog` 组件）。**更要紧**：峰值出现在**查询读取时**（3.19 末段「削峰还剩两刀未授权」记的那份 78MB 双写），只把导出改流式**不降峰值**，还会破坏已定口径「导出内容＝屏幕内容」（3.19「三处限制写在脸上」的 ① 条、6.10 第 6 小节待拍表的 ③ 行）<br>**2026-09-28 订正（这一格的"先拍口径再动"已过期）**：口径**已于 09-26 拍定**（待拍 ③ 取建议档：**不让位**，仍"导出＝屏幕内容"，流式只做在 XLS/XLSX 的**编码**上、不改"导什么"，另补**保存框**）⇒ 剩下的活是那三件：XLSX 流式写出（今天 `excelize.NewFile()` 整本驻留）、XLS 流式写出（今天整份 `strings.Builder`）、保存框（今天硬编码 `~/Downloads`，行号已漂到 `view.go:3111`，全仓无 `SaveDialog`）。**削峰那两刀**（峰值出现在**查询读取期**而不是导出期）仍记在 3.19 末段「未授权」，未动 | ~~先拍口径再动~~ **口径已拍定（09-26 待拍 ③）**；~~编码流式化~~ **已落地（§6.20.15，未发版）**；**保存框与进度／取消仍未做**；削峰两刀仍「未授权」 |
+| 7 | 大结果集导出优化 | **部分与代码不符** | **CSV 今天就是流式的**（`view.go:2648-2674` 直接 `csv.NewWriter(*os.File)` 逐行写）。内存版只有 XLS（整份 `strings.Builder`，`:2681-2700`）与 XLSX（`excelize` 整本工作簿，`:2631-2646`）；进度只有布尔忙（`exportRunning` `:2549-2575`）；只导当前格（`:2553`）；**行数/体积预估的数据早就现成**（`ResultRows`/`ResultBytes` `:1001-1023`）；没有保存框，硬编码 `~/Downloads`（`:2566-2572`，全仓无 `SaveDialog` 组件）。**更要紧**：峰值出现在**查询读取时**（3.19 末段「削峰还剩两刀未授权」记的那份 78MB 双写），只把导出改流式**不降峰值**，还会破坏已定口径「导出内容＝屏幕内容」（3.19「三处限制写在脸上」的 ① 条、6.10 第 6 小节待拍表的 ③ 行）<br>**2026-09-28 订正（这一格的"先拍口径再动"已过期）**：口径**已于 09-26 拍定**（待拍 ③ 取建议档：**不让位**，仍"导出＝屏幕内容"，流式只做在 XLS/XLSX 的**编码**上、不改"导什么"，另补**保存框**）⇒ 剩下的活是那三件：XLSX 流式写出（今天 `excelize.NewFile()` 整本驻留）、XLS 流式写出（今天整份 `strings.Builder`）、保存框（今天硬编码 `~/Downloads`，行号已漂到 `view.go:3111`，全仓无 `SaveDialog`）。**削峰那两刀**（峰值出现在**查询读取期**而不是导出期）仍记在 3.19 末段「未授权」，未动 | ~~先拍口径再动~~ **口径已拍定（09-26 待拍 ③）**；~~编码流式化~~ **已落地（§6.20.15，随 `1.19.0+ui` 出产物）**；~~保存框与进度~~ **已落地（§6.20.16，2026-09-28，未发版）**——保存框走辅助进程弹原生「另存为」、页脚逐行报百分比；**只差"写出阶段可取消"**（本批只做到保存框阶段可取消）；削峰两刀仍「未授权」 |
 | 8 | 对象树完善 | **成立，但两处命名问题** | 四家都只给四档分类（`categoryNodes` `view.go:2005-2023`），`SchemaKind` 五个值（`schema_tree.go:11-17`），索引/约束/触发器/序列**一家都没有**（唯一沾索引的 SQL 在 MSSQL DDL 生成器内部 `schema_actions.go:906-933`）。**但 PG 物化视图与分区表其实已经加载了**（`postgres.go:139-141` relkind `'m'`/`'p'`），只是并进「视图」/当普通表显示、看不出来；Oracle 的 MV 才是真缺（`ALL_VIEWS` `:2114` 不含 MV）。详见 §6.21 | 见 §6.21 分期 |
-| 9 | PG 过程/函数 V2 | **成立** | 弹窗与参数网格已就绪、方向支持 IN/OUT/IN OUT（`exec_procedure.go:45-68`），但 `execProcedureSupportedDialect` 只列三家（`:282-286`），`script()`/`readProcedureParameters`/`runProcedureCall` 全无 PG 分支（`:266-280`、`:489-500`、`:701-724`）。地基现成：`SchemaNode.ObjectID/RoutineSignature/RoutineKind`（`schema_tree.go:41-45`）+ `loadPostgresRoutines` 已保 oid 与签名（`postgres.go:182-192`） | 中：6.12.3 已把它单列为 **V2** 档 |
-| 10 | 历史 / 收藏 / 片段 | **成立** | `internal/db/history.go` 的 `OpenHistoryStore:38`/`Insert:76`/`Query:89`/`Close:117` **除本文件外零引用**（第二节技术栈表「历史存储」那一行已写「有库无接线」、6.17.4 那句「`history.db` 从不写入」已写「无调用者」）。SQL 侧**没有任何**收藏/片段（收藏只有 HTTP 那份 `api_client/favorites.go`）；§6.19 是"方案待拍板未动代码" | ~~§6.19 已把片段那半设计好了，照它做~~ **片段那半已落地**（§6.19.7，随 `1.17.0+ui` 出产物）：`snippets.go`／`snippet_dialog.go` 已在树里；**查询历史仍零接线**（2026-09-28 grep：`OpenHistoryStore` 除 `internal/db/history.go` 外零命中），SQL 侧**收藏**也没有 ⇒ 剩下的活＝**查询历史接线** ＋（要不要做）SQL 侧收藏 |
-| 11 | 方言感知补全/格式化/高亮 | **部分与代码不符** | 格式化器**已有**（`internal/textformat/format.go:229 FormatSQL`，接在 `view.go:1146`、按钮 `:389`），高亮**已有**（`sql_highlight.go`），**四家引号标识符 helper 也已各自存在**（`schema_actions.go:1015` `[]`、`:754` Oracle、`:758` 反引号、`postgres.go:14`），切分器也认全四种引号（`script_exec.go:119-280`）。真缺只有两条：候选词是两份**全局数组**（`autocomplete.go:111/119` 被 `:624`、`:656-657` 无条件吃），以及 `FormatSQL(input string)` 没有方言入参。**坑**：引号 helper 在 `sql_query` 不在 `internal/db`（那包里只有 `history.go`），写"复用 internal/db 的引号 helper"会编不过<br>**2026-09-26 订正：这一项已落地**——补全两张表与 `FormatSQL` 的方言入参都改完了，格式化与候选都按**当前页签资产的引擎**取词，见 **§6.20.4**。**唯一没做的是高亮那一档**：`sql_highlight.go:70 hlKeywords` 仍是全局并集，代价不在词表而在 per-View 的 token 缓存键（`view.go:154-156`），按 §6.20.1 留给下一批 | 小：两张表与签名 **已完成**；只剩高亮一档（中，牵动编辑器像素面） |
-| 12 | 对象树搜索限流 | **部分成立** | 已有：UI 线程快照 + 后台只碰私有数据（`:1475/:1520/:1581`）、过期结果丢弃（`:1549/:1562`）、只挑"可加载且未加载"的分支（`:1527/:1570`）。**没有**：时间防抖（唯一闸门是 `query == v.schemaSearchLast`，每个按键都发）、**在飞请求取消**（被取代的协程仍把所有元数据查询跑完，只在落盘时扔结果；`:1528` 拿的是 `lifecycleContext()` 不是每次搜索的 cancel）、范围选择、服务端名字搜索（匹配是客户端 `strings.Contains`，`schema_filter.go:41`；`postgres.go:115` 那个 `LIKE` 是系统 schema 过滤不是对象搜索）。**真正的代价是"为了本地匹配去整棵整棵加载分支"，所以防抖与取消必须同批做**，只做取消会把"只搜已加载"这句承诺做歪<br>**2026-09-28 订正（第三批②已落地，见 §6.20.12）**：这一行的取证**漏了一条更坏的**——`query == v.schemaSearchLast` 不只是"没有防抖"，它同时被当作**回投处的取代判据**，于是 A→B→A 这种最普通的改字动作会让**第一条已被取代的协程**重新通过判据：旧结果照样写进树，还把转圈提前清成"搜完了"。本批按单调序号修掉（与 `page.Epoch` 同一形状），并按同一行说的形状给每次搜索建子 ctx 且**存下 cancel**（原路径上没有任何一处存过 cancel，那颗 5 秒 deadline 是每个节点一份，管不到"这次搜索已作废"）。防抖与取消**同批**落，缺一不成立<br>**2026-09-28 订正（这一格的"剩余工作"当时漏了更新，读起来像整项没做——#12 因此被第二次点名）**：限流那一半（防抖＋在途取消＋把取代判据从值相等换成单调序号）**已落地**（见 §6.20.12，随 `1.18.0+ui` 出产物）；该节口径 5 明确**不加**服务端对象名搜索、**不加**范围选择器（理由：本包每一个元数据加载器的签名只接受 ctx＋库＋节点，加服务端搜索等于给四家方言各写一条新查询），所以这一格剩下的那一块指的是那三件，它归 **§6.21 第四期**（连同「加载更多」），**不属于本项已落地的范围** | ~~中：搜索限流~~ **防抖＋取消两半已落地（§6.20.12，随 `1.18.0+ui` 出产物）**；剩下的范围选择器／服务端名字搜索／加载更多＝§6.21 第四期，另立项 |
+| 9 | PG 过程/函数 V2 | **成立** | 弹窗与参数网格已就绪、方向支持 IN/OUT/IN OUT（`exec_procedure.go:45-68`），但 `execProcedureSupportedDialect` 只列三家（`:282-286`），`script()`/`readProcedureParameters`/`runProcedureCall` 全无 PG 分支（`:266-280`、`:489-500`、`:701-724`）。地基现成：`SchemaNode.ObjectID/RoutineSignature/RoutineKind`（`schema_tree.go:41-45`）+ `loadPostgresRoutines` 已保 oid 与签名（`postgres.go:182-192`）<br>**2026-09-28 订正：这一项已落地**（§6.20.18，**未发版**）——过程弹窗接了 PG 这第四种 OUT 形态（`CALL` 的返回行就是 OUT 表、OUT 位写 `NULL::类型`、目录走 `pg_proc` 三数组按下标取）；函数仍不进弹窗（`SchemaFunction` 没有执行入口，见 §6.20.18「三处不能照搬」第 3 条） | ~~中：6.12.3 已把它单列为 V2 档~~ **已完成（§6.20.18，2026-09-28，未发版）**；实机见 §10.3 第 ㉕ 组 |
+| 10 | 历史 / 收藏 / 片段 | **成立** | `internal/db/history.go` 的 `OpenHistoryStore:38`/`Insert:76`/`Query:89`/`Close:117` **除本文件外零引用**（第二节技术栈表「历史存储」那一行已写「有库无接线」、6.17.4 那句「`history.db` 从不写入」已写「无调用者」）。SQL 侧**没有任何**收藏/片段（收藏只有 HTTP 那份 `api_client/favorites.go`）；§6.19 是"方案待拍板未动代码" | ~~§6.19 已把片段那半设计好了，照它做~~ **片段那半已落地**（§6.19.7，随 `1.17.0+ui` 出产物）：`snippets.go`／`snippet_dialog.go` 已在树里；**查询历史仍零接线**（2026-09-28 grep：`OpenHistoryStore` 除 `internal/db/history.go` 外零命中），SQL 侧**收藏**也没有 ⇒ 剩下的活＝**查询历史接线** ＋（要不要做）SQL 侧收藏<br>**2026-09-28 订正：查询历史已接线**（§6.20.19，**未发版**）——执行完一条脚本落一行（**落的是编辑器原文，参数值不落盘**）、工具栏第 6 颗开弹窗（列表／点一行开新页签／两段式清空）、`Shutdown` 关库；`internal/db/history.go` 与本文档第二节技术栈表那句「有库无接线」同时改成真话。**SQL 侧收藏仍未做**；~~查询历史接线~~ **已落地（§6.20.19，2026-09-28，未发版）**；SQL 侧收藏仍未做（另一笔） |
+| 11 | 方言感知补全/格式化/高亮 | **部分与代码不符** | 格式化器**已有**（`internal/textformat/format.go:229 FormatSQL`，接在 `view.go:1146`、按钮 `:389`），高亮**已有**（`sql_highlight.go`），**四家引号标识符 helper 也已各自存在**（`schema_actions.go:1015` `[]`、`:754` Oracle、`:758` 反引号、`postgres.go:14`），切分器也认全四种引号（`script_exec.go:119-280`）。真缺只有两条：候选词是两份**全局数组**（`autocomplete.go:111/119` 被 `:624`、`:656-657` 无条件吃），以及 `FormatSQL(input string)` 没有方言入参。**坑**：引号 helper 在 `sql_query` 不在 `internal/db`（那包里只有 `history.go`），写"复用 internal/db 的引号 helper"会编不过<br>**2026-09-26 订正：这一项已落地**——补全两张表与 `FormatSQL` 的方言入参都改完了，格式化与候选都按**当前页签资产的引擎**取词，见 **§6.20.4**。**唯一没做的是高亮那一档**：`sql_highlight.go:70 hlKeywords` 仍是全局并集，代价不在词表而在 per-View 的 token 缓存键（`view.go:154-156`），按 §6.20.1 留给下一批<br>**2026-09-28 订正：高亮那一档也落地了**（§6.20.17）——词表拆 base＋各家 extra（generic 仍是并集、且由 base＋extra 算出来），**缓存键补上方言那一格**（`View.hlDialect`，只按文本做键时"两页同文本不同引擎"会沿用上一家的词表）；顺带记账：旧的覆盖层着色链路（`paintSyntaxHighlights` 一族）已无生产调用者 | 小：两张表与签名 **已完成**；~~只剩高亮一档~~ **高亮也已完成（§6.20.17，2026-09-28，未发版）** |
+| 12 | 对象树搜索限流 | **部分成立** | 已有：UI 线程快照 + 后台只碰私有数据（`:1475/:1520/:1581`）、过期结果丢弃（`:1549/:1562`）、只挑"可加载且未加载"的分支（`:1527/:1570`）。**没有**：时间防抖（唯一闸门是 `query == v.schemaSearchLast`，每个按键都发）、**在飞请求取消**（被取代的协程仍把所有元数据查询跑完，只在落盘时扔结果；`:1528` 拿的是 `lifecycleContext()` 不是每次搜索的 cancel）、范围选择、服务端名字搜索（匹配是客户端 `strings.Contains`，`schema_filter.go:41`；`postgres.go:115` 那个 `LIKE` 是系统 schema 过滤不是对象搜索）。**真正的代价是"为了本地匹配去整棵整棵加载分支"，所以防抖与取消必须同批做**，只做取消会把"只搜已加载"这句承诺做歪<br>**2026-09-28 订正（第三批②已落地，见 §6.20.12）**：这一行的取证**漏了一条更坏的**——`query == v.schemaSearchLast` 不只是"没有防抖"，它同时被当作**回投处的取代判据**，于是 A→B→A 这种最普通的改字动作会让**第一条已被取代的协程**重新通过判据：旧结果照样写进树，还把转圈提前清成"搜完了"。本批按单调序号修掉（与 `page.Epoch` 同一形状），并按同一行说的形状给每次搜索建子 ctx 且**存下 cancel**（原路径上没有任何一处存过 cancel，那颗 5 秒 deadline 是每个节点一份，管不到"这次搜索已作废"）。防抖与取消**同批**落，缺一不成立<br>**2026-09-28 订正（这一格的"剩余工作"当时漏了更新，读起来像整项没做——#12 因此被第二次点名）**：限流那一半（防抖＋在途取消＋把取代判据从值相等换成单调序号）**已落地**（见 §6.20.12，随 `1.18.0+ui` 出产物）；该节口径 5 明确**不加**服务端对象名搜索、**不加**范围选择器（理由：本包每一个元数据加载器的签名只接受 ctx＋库＋节点，加服务端搜索等于给四家方言各写一条新查询），所以这一格剩下的那一块指的是那三件，它归 **§6.21 第四期**（连同「加载更多」），**不属于本项已落地的范围** | ~~中：搜索限流~~ **防抖＋取消两半已落地（§6.20.12，随 `1.18.0+ui` 出产物）**；剩下的范围选择器／服务端名字搜索／加载更多＝§6.21 第四期，另立项。**2026-09-28 再订正：三件里的「加载更多」已落地**（§6.21.22，未发版：分类文件夹单页 200 ＋ 末尾一行虚拟行追加下一页）、**「服务端名字搜索」也已落地**（§6.21.23：四家 `LIKE`/`ILIKE` 下推、命中上限 500 按总数裁、清空搜索退回命中子集），**三件全部落地**（加载更多 §6.21.22／服务端名字搜索 §6.21.23／范围选择器 §6.21.25，均未发版） |
 | 13 | 多结果集直接导航 | **部分成立** | 「当前/总数」**已经有了**：`结果集 N/M (x 行)` 页签文案（`view.go` 的 `resultTabLabel:1073-1090`）、成功文案里也带「N 个结果集」（`executionStatusText`/`ForResults` `:873/:877`，三条措辞 `:892/:906/:912`）、按下标寻址（`setActiveResultSet:1047`、`nextResultSet:1063-1069` 带环绕，<2 时禁用 `:5630`）。缺：下拉列表、**"上一个"**、快捷键、每格的来源语句名（`queryResultView` 只有 Result/Grid/Rows/Bytes `:118-123`）、逐格导出（导出只序列化当前格 `:2549-2560`）<br>**2026-09-27 订正：这一项已落地**——四件缺全接上了（下拉、`ResultPrev`、`Alt+←/→`、`ResultSet.Statement/StatementText`），导出的**口径没动**（仍"导出＝屏幕内容"，待拍 ③），只补了 `_setN` 命名与「已导出（结果集 2/2）」的播报。落地记录、14 条新闸门与 5 条负对照见 **§6.20.5**；顺带修掉一个不在路线里的真缺陷（点已展开的下拉主框关不掉，根因是页级收起区与组件收起区重复） | ~~小—中~~ **已完成（随 `1.17.0+ui` 出产物）** |
 | — | 文档里 EXEC/CALL/GO 与多结果集「未修复」的过期说法 | **用户判断正确，本笔已订正** | 五处：6.3.6 的 D3 行、D4 行，同节末段「没有做的两件事」，6.12.5 那条「`script_exec.go` 从来没有批分隔符概念」，§10.2 的 ① ②。已按仓库"不抹历史、只加日期订正"的写法逐条钉上现状与证据行；§10.2 那笔欠账从四笔收窄成**两笔**（③ 导出保存框、④ `history.go` 与 `executor.go` 死代码） | 已完成（**只改文档，未动代码**） |
 
@@ -4810,6 +4814,37 @@ Band 不折行，溢出直接被裁（MSSQL 跟踪筛选行折行那一笔是另
    **进度（2026-09-28，第六笔＝发版）**：上面各笔「进度（…）」里写的「未发版」「下一档交付才是 `1.18.0+ui`」是**各笔当时的记录**，
    不是现在的状态——`1.18.0+ui` 已于同日出产物（第六份产物，见第九节），一次带走 **§6.20.10／§6.20.11／§6.20.12／§6.20.13／§6.20.14
    五笔**（`1.17.0+ui` 那一档带的是 §6.18／§6.19／§6.20.3～§6.20.9）。各节标题与 §10.3 对应条目已同步改准，本节不逐行回改历史措辞。
+   **2026-09-28 再订正**：`1.19.0+ui`（第七份产物）也已出产物，把 **§6.20.15 与 §6.21 一期的四条切片**带走了
+   ⇒ 上面那些「未发版」同样全部作废；到这一档为止，**§6.20 第二批四小批、第三批四条、#7 的编码那一半、§6.21 一期四家**都已出门。
+   **进度（2026-09-28，第九笔）**：**#7 的保存框与进度也已落地**（落地记录见 **§6.20.16**，**未发版**：`1.19.0+ui` 已出过产物，
+   本批落在它之后，下一档交付才是 `1.20.0+ui`）。#7 那一行至此**只剩"写出阶段可取消"**（本批只做到保存框阶段可取消）
+   与那两刀仍未授权的削峰；实机项见 §10.3 第 ㉓ 组。
+   **进度（2026-09-28，第十笔）**：**#11 的高亮方言轴也已落地**（落地记录见 **§6.20.17**，同样**未发版**）⇒
+   **§6.20 表第 11 行整行兑现**（补全／格式化／高亮三件都按引擎取词）；实机三项见 §10.3 第 ㉔ 组。
+   **进度（2026-09-28，第十一笔）**：**#9 PG 过程弹窗也已落地**（落地记录见 **§6.20.18**，**未发版**）⇒
+   §6.20 表第 9 行兑现（**过程**那一半；函数不进本档）；实机四项见 §10.3 第 ㉕ 组，**要一条真 PG 连接**。
+   **进度（2026-09-28，第十二笔）**：**#10 查询历史接线也已落地**（落地记录见 **§6.20.19**，**未发版**）⇒
+   `history.db` 不再是死代码（§6.15 那张表里那一行已删）；SQL 侧**收藏**仍未做；实机四项见 §10.3 第 ㉖ 组。
+   **进度（2026-09-28，第十三笔＝§6.21 二期 A 档＋三期＋二期能力表）**：按 §6.21.18 ⑥ 的排期连走三刀，
+   落地记录分别在 **§6.21.19**（PG 类型徽标：`'m'/'p'/'f'` 三类已在树上但读不出来的对象标出来）、
+   **§6.21.20**（PG 重命名四类 ＋ 建表脚本，含 `serial` 还原与约束索引不重复）、**§6.21.21**（服务端版本探测 ＋
+   `capabilityFor` 一张表，PG 例程装载器按它分档是这一笔的真实接线）。三笔各自的实机项见 §10.3 第 ㉗／㉘／㉙ 组。
+   **进度（2026-09-28，第十四笔）**：**四期的「加载更多」也落地了**（§6.21.22，未发版）——四个分类文件夹按
+   单页 200 分页、末尾一行虚拟行追加下一页，`capLoadMore` 至此有了第一个消费者；**这一笔的三种缺陷全是被
+   自己的闸门抓出来的**（旧行不消失／点击死路／永远只有第一页），其中"两套路径口径"那条对后来任何"按路径回查
+   节点"的活都是提醒。实机四项见 §10.3 第 ㉚ 组。
+   **进度（2026-09-28，第十五笔）**：**四期第二件「服务端名字搜索」落地**（§6.21.23，未发版）——按名字匹配下推到
+   服务端（PG `ILIKE`／其余三家 `LOWER() LIKE LOWER()`、`ESCAPE '!'`、通配符按字面量），命中上限 500 在合并处按
+   **总数**再裁一次，客户端那层 `Contains` 对命中行不再叠一遍；清空/换词时把"只含命中行"的分类退回未加载
+   （`SearchFilled`）。实机四项见 §10.3 第 ㉛ 组。
+   **进度（2026-09-28，第十六笔）**：**四期第三件（范围选择器）的方案已出**（**§6.21.24**，只出方案未动代码）——
+   按取证重写了前提（今天的搜索本就跨全部连接 × 全部库，第三件是**收窄**），给了作用域谓词进递归的最小改法、
+   两处顺手修（分页 × 搜索漏搜、`Expanded` 未复位）与八条待拍。
+   **进度（2026-09-28，第十七笔）**：**四期第三件「范围选择器」落地**（方案 §6.21.24／落地记录 **§6.21.25**，未发版）——八条待拍动工前逐条确认、全部取建议档；
+   作用域谓词进递归（收 targets ＋**下探**两处）、档位按方言裁剪、界面在筛选框同一行；顺手修掉分页 × 搜索的漏搜与 `Expanded` 未复位；
+   PG 加了一轮连接缓存（同库一轮只登录一次）。**有意收窄**：第三件之后搜索只覆盖当前连接（今天那种「搜遍所有资产」的宽范围收掉了）。实机四项见 §10.3 第 ㉜ 组。
+   **十三项到此还剩**：**#12 三件全部落地**（加载更多 §6.21.22／服务端名字搜索 §6.21.23／范围选择器 §6.21.25，均未发版）；
+   §6.21 二期 B 档（触发器／序列一批，分区单独一笔）与三期剩下的 PG 索引节点仍未做；#4 真机矩阵仍只有用户能跑。
 4. **第四批**：§6.21 的对象树第一期 ＋ #9 PG 过程 V2 ＋ #10 历史/片段（§6.19 已设计好）。
    理由：#8/#9 共用身份键（`schema_tree.go:41-45` 那三个字段），先把身份定了再长节点，否则每个新节点都要重做一遍寻址。
 5. **#4 真机矩阵与 #7 导出口径排在最后但**不**是最低**：#4 受凭据限制只有用户能跑；#7 卡在两个未拍的口径上（见待拍 ②③），没口径就先不要写代码。
@@ -6424,7 +6459,7 @@ M12 红 9 道是全场最多的一颗，符合预期：那一改动同时把"停
 接线与弹窗那一半要等基线先长出页签会话／多结果集／计划入口这三族才有落点，而那三族正是 §6.20 第 1／2／4 项，
 基线一项都没有。副本里新增的十一颗符号在基线逐词 grep 全部零命中。
 
-#### 6.20.15 #7 流式写出：XLSX 走 `StreamWriter`、XLS 走 64KB 缓冲（2026-09-28，方案与落地同节，代码已进副本、产物未出）
+#### 6.20.15 #7 流式写出：XLSX 走 `StreamWriter`、XLS 走 64KB 缓冲（2026-09-28，方案与落地同节，随 `1.19.0+ui` 出产物）
 
 **范围与口径**：§6.20 表第 7 行「大结果集导出优化」的**编码那一半**。口径按 09-26 待拍 ③ 的拍定结果：**不让位**——仍「导出＝屏幕内容」（导的仍是屏幕上那一份、行数上限就是导出上限），流式只做在「怎么写」上。**本批不做**保存框（今天硬编码 `~/Downloads`，`view.go:3111`，全仓无 `SaveDialog`）与进度／取消（`exportRunning` 只是个布尔）——那两件连同「削峰另一刀」写在下面的「未闭合」里。
 
@@ -6450,6 +6485,154 @@ M12 红 9 道是全场最多的一颗，符合预期：那一改动同时把"停
 **未闭合（三条，都不在本批范围）**：① **保存框**——今天仍写死 `~/Downloads`（待拍 ③ 里"另补保存框"那一半，未做）；② **进度与取消**——`exportRunning` 布尔只能互斥，导出过程中没有任何可读进度；③ **削峰的另一刀**（`applyResult` 双写，实测 78MB）与 `debug.SetGCPercent` 仍记「未授权」，且峰值主要出现在**查询读取期**而不是导出期——本批降低的是**导出期**那一块。另有一条本批新知道的代价：**excelize 的临时文件会随导出体积长在 `os.TempDir()` 所在盘上**（写失败时报的是 `Sync` 的错），小盘机器上要留意。
 
 **版本号未动**（仍 `1.18.0+ui`，下一档交付才是 `1.19.0+ui`）。**本批不 commit**。
+
+#### 6.20.16 #7 保存框与逐行进度：本机「另存为」走辅助进程、状态行读原子量（2026-09-28，方案与落地同节）
+
+**范围与口径**：§6.20 表第 7 行最后两件，也正是 §6.20.15 结尾点名「未闭合」的 ①②：**保存框**（此前写死 `~/Downloads`）与**进度／取消**（`exportRunning` 只是个布尔）。口径仍按 09-26 拍定的 ③「不让位」——**导什么没变**（仍是屏幕上那一份结果集、行数上限就是导出上限），这一批只改「写哪儿」（保存框）与「写出时说不说得清进度」。
+
+**取证（2026-09-28，带 path:line）**：
+
+1. **本仓没有原生对话框这条路**：Gio 没有通用文件对话框，`Win32` 的 `GetSaveFileNameW`/`GetOpenFileNameW` 都是**模态消息循环**——在 UI 线程上等它会把整个窗口冻住（Gio 的帧循环停摆 ⇒ 白屏）。仓里已有先例：目录选择器走**辅助进程**（`local_folder_windows.go` 的 `--dbops-folder-picker`，父进程 `exec.Command(os.Executable(), args...)` 起起来、读 stdout 拿 UTF-8 路径、`cmd.Wait()` 不阻塞 UI）。保存框与它**共用同一条链路**，差别只有两处：命令行多带「初始目录／初始文件名」，子进程换 `getSaveFileNameW` 那颗 proc（两者共用 `OPENFILENAMEW`，见 `local_folder_windows.go:65`）。
+
+2. **「取消」与「选择器起不来」是两件事，不能合成一条**：(a) 用户在框里按取消 ⇒ **什么都不写**（偷偷换地方写等于骗人），状态栏说「已取消导出」；(b) 选择器起不来（非 Windows 桩、辅助进程启动失败）⇒ 退回老行为写到 `~/Downloads`（`exportTargetPath:3512`，仍带避让编号），而不是把一次导出变成一句报错。这两条各自一条闸门（`TestExportCancelledWritesNothing`／`TestExportFallsBackWhenPickerUnavailable`），因为最省事的写法（把 `pickErr != nil` 一起判成取消）会让「非 Windows 上导出直接不能用」。
+
+3. **预填名与兜底名必须同源**：保存框预填 `query_<unix>[set 后缀].<ext>`（`exportDefaultName:3169`），**预填名不追加避让编号**——覆盖与否交给保存框自己（`OFN_OVERWRITEPROMPT`），替用户改名反而是另一种意外；而**兜底路径**要走老的 `exportTargetPath`（重名追加编号），所以 `suffixOfName:3285` 负责从预填名里把 `_set2` 那一段取回来，否则「保存框起不来」时同一秒里连导两次会撞名。
+
+**落地**：
+
+- **平台侧**（`internal/modules/ssh_terminal/`）：`local_folder.go:10-18` 新增模式参数 `--dbops-save-picker` 与 `--dbops-save-dir`／`--dbops-save-name`，`localSavePickerCommandArgs:14`／`localSavePickerRequest:29`／`IsLocalSavePickerProcess:105`／`ChooseLocalSaveFile:117`／`RunLocalSavePickerProcess:122`；`local_folder_windows.go:65` 加 `getSaveFileNameW`，`:119` `chooseLocalSaveFileProcess`（与目录版同形：spawn → 读 stdout → `Wait`），`:187-228` `chooseLocalSaveFileNative`（预填名进 `lpstrFile`、初始目录进 `lpstrInitialDir`、flags 取 `ofnOverwritePrompt|ofnPathMustExist|ofnExplorer`）；`local_folder_stub.go` 给非 Windows 一份「暂不支持」的桩（**桩走的是"起不来"那一支 ⇒ 非 Windows 上导出仍可用**，落回 `~/Downloads`）。`cmd/studio/main.go:74` 加早退分支（与目录选择器那一条并列，都在 Gio 起起来之前）。
+- **导出侧**（`internal/modules/sql_query/view.go`）：`View.ChooseSaveFile`（`:377`，`NewView` 里默认注入 `ssh_terminal.ChooseLocalSaveFile`，`:705`——测试注入假框就是改这一个字段）、三个原子量 `exportWritten`／`exportTotal`／`exportPicking`（`:378-380`）与 `exportTarget`（`:381`）、`lastExportDir`／`setLastExportDir`（`:3296`，**只活在进程内存里**：这是"上次选哪儿"的手感，不是一条要同步的偏好）、`exportProgressText`（`:3174`，`total<=0` 只说"正在导出…"，越界读数按满算不画 300%）。`exportResult:3187` 现在：UI 线程先摆状态（"请选择保存位置…"或"正在导出…"）⇒ **在协程里弹保存框**（模态框不能压 UI 线程）⇒ 分派三条写出函数各带一份 `progress` 回调 ⇒ 完成回执经 `exportResults` 回 UI 线程（`drainExportResults:3314` 已认 `cancelled` 一档）。`View.Layout:3729` 那段轮询读三个原子量刷状态行——保存框还在前台时说"请选择保存位置…"，开始写之后逐行进百分比。
+
+**三条新口径**：① **取消 ≠ 换地方写**（见取证 2）；② **导出目录不落设置文件**（进程内存一份，重启即忘——它是手感不是偏好；也避免把"上次导到哪儿"这种痕迹写进明文偏好）；③ **进度读数是"已写出的数据行数"、不含表头**，分母是**选中那一份结果集**的行数（多结果集时页脚已写明"结果集 2/2"，见 §6.20.5）。
+
+**闸门 8 条**（`sql_query` 7 ＋ `ssh_terminal` 1）：纯函数 3（`TestExportDefaultNameAndSuffixRoundTrip` 预填名与后缀往返、`TestExportProgressText` 六格读数含越界与零分母、`TestExportWritersReportEveryRow` 三种格式**每行回调一次**且序号连续）；跨帧点击 2（`TestExportUsesSaveDialogTargetAndRemembersDir` 保存框选中哪儿就写哪儿 ＋ 目录被记住 ＋ 兜底目录**不许**同时落一份、`TestExportCancelledWritesNothing` 取消后零文件且 `exportRunning` 复位）；注入回退 1（`TestExportFallsBackWhenPickerUnavailable`）；状态行 1（`TestExportProgressLineFollowsWrittenRows`，注入三个读数断页脚文本："请选择保存位置…"／50%／100%）；`ssh_terminal` 1（`TestLocalSavePickerArgsRoundTrip` 命令行往返，**并且不能被 folder picker 认领**——两个模式共用一条链路，认错就是弹错框）。
+
+**变异 7 颗，逐条真跑、各归其位（`node` 驱动脚本，`spawnSync` 全量取输出、单独识别 `build failed`，五份源文件 `finally` 还原）**：
+
+| 变异体 | 改法 | 期望红 | 实测 |
+|---|---|---|---|
+| M1 | 把「选择器起不来」判成用户取消（`case pickErr != nil && false:`） | 兜底那条 | 只红 `TestExportFallsBackWhenPickerUnavailable`，余 7 绿 |
+| M2 | 把「用户取消」判成没取消（`case false:` ⇒ 走默认支写兜底） | 取消那条 | 只红 `TestExportCancelledWritesNothing`，余 7 绿 |
+| M3 | `exportDefaultName` 丢掉 set 后缀 | 预填名那条 | 只红 `TestExportDefaultNameAndSuffixRoundTrip`，余 7 绿 |
+| M4 | 保存框命令行不带预填文件名 | 命令行往返那条 | 只红 `TestLocalSavePickerArgsRoundTrip`，余 7 绿 |
+| M5 | CSV 写出不再逐行回调 | 每行回调那条 | 只红 `TestExportWritersReportEveryRow`，余 7 绿 |
+| M6 | 保存框开着时页脚不再改口（`if false`） | 状态行那条 | 只红 `TestExportProgressLineFollowsWrittenRows`，余 7 绿 |
+| M7 | 页脚读数写成 `exportProgressText(0, total)` | 状态行那条 | 只红同一条，余 7 绿 |
+
+M1／M2 是同一处 `switch` 的两次反向（取消当成错误、错误当成取消），M6／M7 是状态行那一段的两个读法（改口那一半、读数那一半）——两条都要，因为只改读数不改改口时页脚会停在 0%。
+
+**这批为什么没有像素面**：保存框是**操作系统的窗口**（辅助进程里跑，不在 Gio 的帧里），状态行那一行文字用的是既有的状态栏；`themecheck` 仍 **116 项 PASS / 0 FAIL / 22 图**（与 `1.19.0+ui` 持平）。
+
+**§8.3 全量实跑（2026-09-28，Go 1.20.14）**：`gofmt -l internal cmd` 无输出（`gofmt -l .` 也干净）、`go vet` amd64＋386 零告警、`go test ./... -count=1 -v` **15 个包全绿、0 FAIL**，top-level **PASS 974 ＋ SKIP 7 ＝ 981**（上一批 966＋7，净增 8 ＝ 本批新闸门函数数：`sql_query` 389→**396**、`ssh_terminal` 121→**122**）、一级 291 ＋ 二级 24 ＝ 嵌套 **315**（不变：新闸门没有子用例）、`sql_query` `ok 84.714s`。
+
+**未闭合（三条）**：① **原生框的行为只有人眼能验**——`GetSaveFileNameW` 的模态框、预填名与初始目录落得对不对、覆盖确认提示、长路径与中文名，见 §10.3 第 ㉓ 组；进程内闸门验的是「选中的路径被用在哪儿」，**验不到框本身**。② **写出阶段没有"取消导出"**：这一批只做「保存框阶段可取消」＋「写出阶段报进度」，写到一半想停下仍然做不到（要停得把 `io.Writer` 那条路改成可中断的，属另一笔）。③ **削峰那两刀**（`applyResult` 双写 78MB、`debug.SetGCPercent`）仍记「未授权」，与本批无关。
+
+**版本号未动**（仍 `1.19.0+ui`，下一档交付才是 `1.20.0+ui`）。**本批不 commit**。
+
+#### 6.20.17 #11 收尾：高亮关键字表的方言轴，代价在 token 缓存键（2026-09-28，方案与落地同节）
+
+**范围与口径**：§6.20 表第 11 行「方言感知补全/格式化/**高亮**」的最后一件。补全与格式化早在 §6.20.4 就按引擎取词了，留下的是高亮：`sql_highlight.go` 的 `hlKeywords` 是一张**四家并集**，与「页签连的是哪一家」无关。口径沿用 §6.20.4 那一条：**generic（没选资产）取并集**——不知道是哪家的脚本顶多涂得宽，不会涂漏；**选了资产就按本家取词**。
+
+**取证（2026-09-28，带 path:line）**：
+
+1. **词表只有一处**：`hlKeywords`（`sql_highlight.go:70-86`）唯一的读者是分词器里的 `flushWord`（`:107`）。所以这件活的难点不在词表，而在**谁在什么时机算它**。
+2. **真正的代价是缓存键**：per-View 的 token 缓存原先是 `if text != v.hlText`（`gvcode_styles.go:25-30` 与 `sql_highlight.go:303-306` 各一份）——**只按文本做键**。两个页签文本一字不差、引擎不同（两边都把 `SELECT 1 LIMIT 1` 摆在那儿是常态）时，切页会沿用上一家算好的 token：MSSQL 页上的 `LIMIT` 仍是关键字色。这正是加方言轴要纠正的那件事，所以**缓存键必须是「文本 × 方言」两格**。
+3. **两条执行路径都要接**：活的是 gvcode 那条（`view.go:6291` `page.Editor.UpdateTextStyles(v.gvcodeStyles(...))`），另一条是覆盖层那一套（`paintSyntaxHighlights`）。后者在下一条发现里另有交代，但它同样读这份缓存，所以一起改到同一颗 helper 上。
+
+**落地**：
+
+- `sql_highlight.go`：`hlKeywords` 拆成 `hlKeywordsBase`（`:79`，四家都认）＋ `hlKeywordsExtra`（`:102`，`map[SQLDialect][]string`）；`hlKeywordsGeneric` 由 `unionHLKeywords()`（`:115`）在包初始化时按 base＋extra 算出来（**单一出处**：往 extra 里加一个词，并集自动跟上）；`hlKeywordSetOf`（`:130`）交回某方言的词表，**未知方言退回并集而不是空表**——空表会把整篇脚本涂成普通标识符（静默的坏），并集只是涂得宽。
+- 分家那一档只放**确有一家不认**的词：`TOP`＝MSSQL（Oracle／PG 用 `FETCH FIRST`、MySQL 用 `LIMIT`）、`LIMIT`＝MySQL／PG、`GO`＝MSSQL 的批分隔符、`USE`＝MSSQL／MySQL 的切库语句、`RETURNING`＝PG／Oracle 的 DML 子句（MSSQL 用 `OUTPUT`、MySQL 没有）。`OFFSET`（MSSQL 2012+／Oracle 12c+ 都有）与 `MERGE`（除 MySQL 三家有）这批**留在 base**：宁可少分一档，不要按"某家某版本才有"继续拆——那是版本能力表的事。
+- 缓存：`View.hlDialect`（`view.go:224`）＋ `View.hlTokensFor(text, dialect)`（`sql_highlight.go:366`，**缓存键两格**）；`View.pageHighlightDialect(page)`（`:357`）走的是补全那颗**同一个** `sqlDialectOf`（`dialect_terms.go:16`），所以候选表与高亮不可能各说一家。
+- 两条路径都改为 `v.hlTokensFor(text, v.pageHighlightDialect(page))`；`gvcodeStyles` 的诊断行把「文本变了」改成「文本或方言变了」（带 `dialect=` 字段，现场排查"颜色没变"时能一眼看出是哪一格引起的）。
+
+**闸门 5 条（`highlight_dialect_test.go`，本包净增 5 条）**：
+
+| 闸门 | 断什么 | 形状 |
+|---|---|---|
+| `TestHLKeywordGenericKeepsLegacyUnion` | generic **一字不差**＝加方言轴之前那张表（72 个词的字面快照） | 双向比（少了谁、多了谁都报），快照独立于实现 |
+| `TestHLKeywordSetSplitsDialectSpecificWords` | 分家那一档**双向**：本家有、别家没有 | 只断"本家有"会把"全家都有"判成绿 |
+| `TestHLKeywordSetCoversEveryEngine` | 逐个引擎（`config.DatabaseProfileTypes`）都要有自己那一档 | 开头先自证"尺子能分辨"（TOP 在两家的答案必须不同），否则整条恒绿 |
+| `TestHighlightTokensFollowDialect` | 分词器真的用了那一档：`TOP`／`LIMIT` 在两家之间类别翻转，generic 按并集 | `SELECT` 当正对照（防"整段都不涂"的假绿） |
+| `TestHighlightCacheKeyFollowsDialect` | **缓存键含方言**：两页同文本不同引擎，切页后颜色跟着引擎变、切回来还能变回去 | 走真 `gvcodeStyles`＋真配置缓存，区间映射回文本片段当读法；断言前先自证两页确实解析到了不同方言 |
+
+**变异 5 颗，逐条真跑**：M1 `hlKeywordSetOf` 无论方言都交回并集 ⇒ 红 4 条（分家／引擎覆盖／分词／缓存）；M2 MSSQL 那一档丢掉 `TOP` ⇒ 红 4 条，**其中 `TestHLKeywordGenericKeepsLegacyUnion` 也红**（并集是从 base＋extra 算出来的，extra 少一个词并集就少一个词——这是这条快照闸门该有的连带，不是误报）；M3 缓存键退回「只按文本」⇒ **只红缓存那条**（另 4 条全绿，因为这 4 条各自直接调用带方言入参的分词器）；M4 generic 只交回 base ⇒ 红 2 条（快照＋分词里的 generic 两格）；M5 分词器拿到方言却仍按并集分词 ⇒ 红 2 条（分词＋缓存）。跑完逐处还原（`gofmt` 干净、整包重跑绿）。
+
+**一条顺带发现（不在本批改动范围，先记账不动手）**：**旧的覆盖层着色那一整条链路已经没有生产调用者**。`paintSyntaxHighlights`（`sql_highlight.go:378`）全仓零调用（`grep -rn paintSyntaxHighlights .` 只命中定义与已构建的 `studio.exe`）；它独占写入的 `View.visLines`（`view.go:227`）只被 `logGutterSnapshot`（`:5862`）与 `gutterBaselines`（`:5907`）读，而后两者又只被 `layoutLineNumbers`（`:5821`）调用——`layoutLineNumbers` 同样零调用者。gvcode 迁移之后行号栏与着色都归了 gvcode 自己（活的那句在 `view.go:6291`），这一串是迁移时留下的旧壳。唯一与测试有牵连的是 `gutterBaselines`：`view_test.go:1102/1118` 两条用例在调它。**本批不改它**（删 250 行编辑器绘制链是独立一笔，且需要真机确认行号栏确实全归 gvcode），只把证据留在这里。
+
+**§8.3 全量实跑（2026-09-28，Go 1.20.14）**：`gofmt -l internal cmd` 无输出（`gofmt -l .` 也干净）、`go vet` amd64＋386 零告警、`go test ./... -count=1 -v` **15 个包全绿、0 FAIL**，top-level **PASS 979 ＋ SKIP 7 ＝ 986**（上一批 974＋7，净增 5 ＝ 本批新闸门函数数：`sql_query` 396→**401**）、一级 291 ＋ 二级 24 ＝ 嵌套 **315**（不变）、`sql_query` `ok 73.427s`；`themecheck` **116 项 PASS / 0 FAIL / 22 图**（本批改的是**已有文字的颜色**，不是新控件：离屏夹具停在没有 SQL 文本的态，量不到色差，与上一档持平）。
+
+**未闭合**：① **实机观感**（哪一档颜色读不读得出来、切页时颜色跟不跟得上）见 §10.3 第 ㉔ 组——进程内闸门量的是"交给样式的区间对不对"，量不到屏幕；② 上面那条旧覆盖层链路的去留；③ 关键字表的**版本维度**（如 `MERGE` 在 MySQL 上确实没有、但 `OFFSET` 在 MSSQL 2012 之前没有）不在本批，属 §6.21 二期那张能力表。
+
+**版本号未动**（仍 `1.19.0+ui`，下一档交付才是 `1.20.0+ui`）。**本批不 commit**。
+
+#### 6.20.18 #9 PostgreSQL 过程弹窗：第四种 OUT 形态（2026-09-28，方案与落地同节）
+
+**范围与口径**：§6.20 表第 9 行「PG 过程/函数 V2」，也正是 §6.12.3 单列的那一档 V2。口径先说清两件：① **这一档做的是「过程」**（`SchemaProcedure`）——执行弹窗的入口只对过程开（`schemaMenuItems` 的 `SchemaProcedure` 一档），函数在本版仍只有「查看源码 / 复制名称 / 重命名」，所以本节说「过程弹窗」而不是「过程/函数弹窗」；② **PG 是第四种 OUT 形态**，与已写的三家**没有共同子集**，所以这一档不是「再加一个 case」——三处必须重写，见下面「三处不能照搬」。
+
+**三处不能照搬（这是本批真正的取舍）**：
+
+1. **回读方式**：MSSQL 的 OUT 是「批次里最后一条 SELECT」（`readProcedureBatch` 靠"最后一段"挑出来）、MySQL 是「会话变量 `@v`，CALL 完再 SELECT 一遍」、Oracle 是「绑定变量，没有第二条语句」；**PG 的 OUT/INOUT 就是 `CALL` 交回的那一行结果集本身**。照搬 MSSQL 的启发式会把"唯一那个行集"当成主结果留在屏幕上，而它其实是 OUT 表 —— 所以 `runProcedurePostgres` 不走 `readProcedureBatch`，直接按位置把返回行的列配回 OUT 形参（`narrowPostgresOutParams`，仍是「参数/值」两列，界面一套渲染）。
+2. **OUT 位要不要收值**：PG 的 `CALL` 要求把 OUT 形参也写进实参表（缺了是签名不符），但那些位置**不求值**，官方手册建议写 `NULL`（写值"可能与未来版本不兼容"）。所以生成语句时 OUT 位一律 `NULL::类型`，**用户填在 OUT 行上的值被刻意忽略**（闸门里专门钉了这条：OUT 行填了值也不许出现在语句里）。
+3. **函数与过程的差别不进本档**：PG 的**函数** OUT 参数不在调用签名里（`proargtypes` 不含 OUT/TABLE），调用形态是 `SELECT * FROM f(...)` 而不是 `CALL`。函数不进这个弹窗，所以这里一律按 `CALL` 生成——**这不是"忘了"，是范围**（要做函数得先给 `SchemaFunction` 开菜单入口，那是另一笔）。
+
+**取证（2026-09-28，带出处）**：
+
+1. **`CALL` 会回 OUT**：手册原话 "If the procedure has any output parameters, then a result row will be returned, containing the values of those parameters." —— 且**这一档是 PG 14 才存在的**（PG 14 release notes：*Allow procedures to have OUT parameters*）。11～13 的过程根本不可能带 OUT 形参 ⇒ 回读分支在这些版本上走不到，代码不需要为版本分档（探针按版本记）。
+2. **`pg_proc` 三个数组的形状**（手册 catalog-pg-proc）：`proargnames` 为 NULL ⇔ 一个形参都没命名；`proargmodes` 与 `proallargtypes` 为 NULL ⇔ **全是 IN**，此时参数类型在 **0 起下标**的 `proargtypes` 里；`proargmodes` 的字母是 `i`/`o`/`b`/`v`/`t`（`b` 是真 INOUT、`t` 是 TABLE 列）。⇒ 目录查询用 `generate_series` 按下标逐个取三个数组、`proargmodes` 为 NULL 时兜 `'i'`、`proallargtypes` 为 NULL 时回落到 `proargtypes[i-1]`（**下标差一是这一家里最容易写错的一格**）。
+3. **`'b'` 是 PG 独有的真第三档**：T-SQL 目录里没有「OUT 带初值」这一档（那正是 §6.3.5 那处缺陷的根源），PG 的 `proargmodes` 有。
+
+**落地（两个文件）**：
+
+- **新文件 `exec_procedure_postgres.go`**：`readPostgresProcedureParameters`（`pg_proc` 目录读取）、`resolvePostgresRoutineOID`（没有 oid 时按 schema+名字定位；**命中多个重载就报错**而不是挑第一个——PG 允许同名重载，挑错就是执行到另一个过程上而屏幕上看不出来）、`postgresParamDirection`／`postgresParamIsArgument`（字母→方向；`'t'` **不是**实参）、`postgresProcBaseType`／`postgresProcCharLen`（`format_type` 输出→基础类型与长度上限）、`pgProcLiteral`（**布尔要带引号**：公共那颗给非 Oracle 的是裸 `1`/`0`，在 PG 里会被当整数字面量 ⇒「过程不存在」）、`pgScript`（复制/送进页签用的字面量形态，每个实参带 `::类型`、OUT 位 `NULL::类型`）、`pgBoundCall`（执行用的 `$n` 形态）、`runProcedurePostgres`、`narrowPostgresOutParams`。
+- **接线五处**：`script()` 加 PG 分支；`execProcedureSupportedDialect` 加 PG（右键菜单据此给「执行存储过程」）；`readProcedureParameters` 加 PG 分支；`runProcedureCall` 加 PG 分支；`execProcObjectName` 加 PG 分支（双引号＋限定名；以前落 default 会被包成 `[方括号]`）。
+- **两条同源纪律**：**执行走绑定、脚本走字面量，但语句形状必须一致**（哪些位置是实参、OUT 位写 NULL、每个位置的 `::类型`），所以两处都从 `call.Params` 一路生成、并在闸门里逐一比对；**空值两边都是 NULL**（留空绑 `nil`、字面量写 `NULL`），否则同一格值在脚本里是 NULL、在执行里是空串。
+
+**闸门 10 条（新文件 `exec_procedure_postgres_test.go` 9 条 ＋ PG 实机探针 1 条）**：脚本逐字节（`CALL "sales"."p_orders"(7::integer, NULL::text, 'ab'::character varying(20), '1'::boolean);`，并断言 **OUT 行填了值也不许发出去**）；绑定的语句与参数（`$1/$2/$3` 连续编号、OUT 位不占号、三条参数形状逐位置比对）；`proargmodes` 五个字母的翻译；目录读取（脚本化 driver：脚本化回的行含**未命名形参**与 **TABLE 列**，断言补 `argN` 且 TABLE 不进参数表、`$1` 绑的是 oid）；空目录报错；重载命中多行报错且**不再发第二条查询**；`runProcedurePostgres` 的语句/绑定/位置配对；`narrowPostgresOutParams` 的缺列补 NULL；无 OUT 时走主结果；PG 过程在菜单里有执行项（**这条以前断的是"不该有"**，V1 那一版钉的是"PG 还没接"，现在反过来钉"必须接上"）。`execProcObjectName` 那条表驱动也补了 PG 一行。
+
+**变异 9 颗，逐条真跑、各归其位**：P1 实参不带 `::类型` ⇒ 红 2；P2 OUT 位照 IN 处理（占号＋绑定）⇒ 红 3；P3 OUT 位参与占号（`slot += 2`）⇒ 红 2；**P4 布尔发裸 `1` ⇒ 只红脚本那一条**（执行走绑定、根本不经过字面量那颗函数——我在期望里多写了绑定那条，实跑纠正）；P5 `'b'` 翻成 IN ⇒ 红 2；P6 TABLE 列当实参 ⇒ 红 2；P7 重载挑第一个 ⇒ 红 1；P8 OUT 回读按列名配 ⇒ 红 1；P9 切换表里去掉 PG ⇒ 红菜单那条。**P2 的第一次写法不算变异**：我把 `pgScript` 的 OUT 分支改成 `if false`，实跑**全绿**——因为 OUT 行的值在夹具里是空的，走 OUT 分支与走 IN 分支产出的都是 `NULL::类型`，两种写法**逐字节相同**。这不是漏覆盖，是夹具给不出差分：于是给脚本闸门补了一条「OUT 行填了值也必须发 NULL」，再改到 `pgBoundCall` 上才成为真变异（这条记进 §6.8 那条「恒相等价变异」的清单）。
+
+**§8.3 全量实跑（2026-09-28，Go 1.20.14）**：`gofmt -l internal cmd` 无输出、`go vet` amd64＋386 零告警、`go test ./... -count=1 -v` **15 个包全绿、0 FAIL**，top-level **PASS 988 ＋ SKIP 8 ＝ 996**（上一批 979＋7：**+9 条闸门、+1 条 SKIP**——SKIP 多的那一条就是本批新写的 PG 实机探针，按凭据规矩默认跳过）、一级 291 ＋ 二级 24 ＝ 嵌套 **315**（不变）、`sql_query` **PASS 401→410 ＋ SKIP 6→7**、`ok 85.594s`；`themecheck` **116 项 PASS / 0 FAIL / 22 图**（弹窗布局一个字没动，PG 只是多了一档数据来源）。
+
+**订正一条旧结论**：§6.12.3 的 V2 段里写着「PG 11+ 的 `PROCEDURE` 用 `CALL` 却**拿不回 OUT 值**」——**这句是错的，两处都错**：手册（11 与 18 两版都查了）明写有 OUT 形参时 `CALL` 会返回一行；而**过程能带 OUT 形参这件事本身是 PG 14 才有的**（11～13 上根本建不出带 OUT 的过程）。原句大概是把这个"14 才支持"记成了"拿不回"。本节的实现按手册口径走（CALL ＋ 返回行）。
+
+**未闭合（三条）**：① **实机**——探针写好了但按凭据规矩默认跳过，PG 的目录查询与 CALL 回读**一次真库都没连过**，见 §10.3 第 ㉕ 组（其中带 OUT 那一例**只在 PG ≥ 14 的服务器上成立**，低于 14 的按未验记）；② **函数**（`SchemaFunction`）没有执行入口，本批不动（见「三处不能照搬」第 3 条）；③ **VARIADIC 形参**按 IN 处理（实参写数组字面量），界面没有专门的输入形态——真机上如果常用 `VARIADIC`，要单独拍一档。
+
+**版本号未动**（仍 `1.19.0+ui`，下一档交付才是 `1.20.0+ui`）。**本批不 commit**。
+
+#### 6.20.19 #10 查询历史接线：history.db 从「有库无接线」到一处真值落盘（2026-09-28，方案与落地同节）
+
+**范围与口径**：§6.20 表第 10 行剩下的那半（片段那半早在 §6.19 落地）。`internal/db/history.go` 那份 SQLite 引擎在树里放了很久——第二节技术栈表写着「有库无接线」、§6.15 的「没在关的东西」把它记成死代码（"由进程退出兜底，本批不动"）。这一批把它接上，只做一件最小的实事：**每次在查询页签里执行完一条脚本，落一行**；再加一个弹窗能看、能载回编辑器、能清空。SQL 侧**收藏**仍不做（那是另一件，见「未闭合」）。
+
+**三条口径先写在脸上**：
+
+1. **落的是编辑器里那段脚本原文**（选区或全文），**不是**把参数值填进去之后的 SQL。参数化的值按 §6.20.14 的隐私口径只活在页签内存里、一次都不落盘——历史库与它同一条规矩。闸门里有两条钉它：一条在存储层（写进去的语句逐字节等于编辑器原文），一条端到端（真跑一次 `startQueryRun`，断言落库文本里没有那个值，且连接串也没漏进去）。
+2. **写失败不打断执行**：查询成功就是成功。历史写不进去（磁盘满、库被另一个实例锁住）只记 `diagnostics` 并把原话留给弹窗顶上那行显示，不把一次成功的查询报成失败。
+3. **退出时关库**：接上之后它必须进 `View.Shutdown`（§6.15 那条链的最后一步）。不关的后果在 Windows 上是实打实的：留一个开着 `history.db` 的句柄，下一份产物或部署脚本就删不掉这个文件——本批在闸门里先撞上了一次（见下面「一条自找的坑」）。
+
+**落地（三个新文件 + 六处接线）**：
+
+- **`internal/modules/sql_query/history.go`**（新）：`historyFileName = "history.db"`、`queryHistoryLimit = 200`（弹窗一次读回的条数）、`queryHistoryStatementLimit = 4000`（超长脚本截断并留 `…（已截断）` 标记）、进程内单例 `queryHistoryStore`（**懒打开**：一次查询都没跑过、也没点开过弹窗的会话不碰这个文件）、`openQueryHistory`／`recordQueryHistory`／`queryHistoryEntries`／`clearQueryHistory`／`closeQueryHistory`，以及纯函数 `truncateHistoryStatement`／`historyStatementPreview`（第一条非空行、按 rune 截断）／`historyStatusLabel`／`historyDurationLabel`／`historyRowsLabel`／`historyTimeLabel`／`queryHistoryConnection`（资产名优先、作用域兜底、都没有就留空——不编假名字）／`queryHistoryRunStatus`（成功写「成功」、失败写错误原文，截 200 rune）。
+- **`internal/modules/sql_query/history_dialog.go`**（新）：工具栏那颗入口的弹窗。列表六列（时间／连接／状态／行数／耗时／语句预览），失败那一格是**红墨**；点一行 → **开成新页签**（不覆盖当前页签，用户正在写的东西不该因为点了一下历史就没了），连接跟那条历史走；Esc 关；「清空历史」是**两段式**（第一下只改口成「再点一次确认清空」，第二下才真删——历史删了找不回来，而这个按钮就在列表顶上）。
+- **`internal/ui/components/...` 与图标集**：新增 `icons.IconHistory`（lucide "history"，两段 SVG 圆弧按 F.6.5 转成绝对坐标三次贝塞尔，控制点用 k=0.5523r 那一档——与 `IconMoon` 同一套做法；转换脚本与逐点校验留在 §6.20.19 这一段的口径里）。
+- **接线六处**：`startQueryRun` 的**执行协程**里落库（SQLite 写一行几毫秒，放 UI 线程上就是白掉一帧）；`openHistoryDialog` 的读取也在协程里、经 `historyLoads` channel 回投（与导出、搜索那股同一形状）；`View.Layout` 每帧 drain + 弹窗路由 + `modalVisible` 加一档；工具栏左组第 6 颗（`History` 按钮）；`Shutdown` 末尾 `closeQueryHistory()`；`internal/db/history.go` 加 `Clear(kind)`（按类型整段删，返回条数；`RowsAffected` 取不到时**不**把一次成功的清空报成失败）。
+- **DSN 带 `busy_timeout(5000)`**：两份产物（x64/x86）共用同一个 `history.db`（第〇节那条红线），SQLite 的默认忙等时间是 **0**，一边在写、另一边正好也写就会立刻拿到 `SQLITE_BUSY`。5 秒足够让"偶尔同时写一行"退化成一次可忽略的停顿。
+
+**闸门 10 条（新文件 `history_test.go`，另扩两条既有闸门）**：纯函数 2（各格文案与截断：预览按 rune 切、超长脚本留标记、零耗时写 `<1 ms`、零值时间写 `—`）；真 SQLite 2（写读往返 + 清空真的清掉；**参数值不落盘**）；失败降级 1（把 APPDATA 指到一个**文件**上 ⇒ 库打不开，但事实留在模块状态里给弹窗显示，不静默）；**端到端接线 1**（真走 `startQueryRun`：页签、会话、执行协程、回投全在，断言落库的是编辑器原文与页签连的资产名）；跨帧点击 3（工具栏那颗开弹窗＋读回来的那条点开成新页签且**当前页签文本没被动到**、Esc 关、两段式清空）；退出 1（`Shutdown` 之后句柄为 nil，且**重新打开还能读到老数据**——关的是这一次的句柄不是把功能关掉）。既有闸门扩两条：工具栏那条「六颗都在一行、两档宽度坐标逐点相同」把新按钮算进去（第 6 颗）；`closeLoggersForTest` 顺手关历史库句柄（见下面那条坑）。
+
+**变异 8 颗，逐条真跑、各归其位**：H1 执行完不落历史 ⇒ 只红端到端那条；H2 落库语句写成空串 ⇒ 红 4；H3 超长不截断 ⇒ 红 1；H4 状态格不截断 ⇒ 红 1；H5 点行不开页签 ⇒ 红 1；H6 Esc 不关 ⇒ 红 1；H7 清空变一下点就删 ⇒ 红 1；H8 退出不关库 ⇒ 红 1。**期望表里 H1 一开始多写了一格**（我写了"工具栏那条也红"），实跑纠正——那条的种子是直接调 `recordQueryHistory` 写的，与执行路径无关。
+
+**一条自找的坑（值得单记）**：接上历史库之后，全量跑第一次出现四条**与断言无关的**失败——`TempDir RemoveAll cleanup: ... history.db: The process cannot access the file because it is being used by another process`。根因是"跑过查询的用例会在自己的 APPDATA 里留下一个开着的 `history.db`"，而 `t.TempDir` 的清理删不掉被占用的文件（Windows）。处置写在 `closeLoggersForTest` 里（它本来就是"释放句柄让 temp 能删掉"那个 helper）：构造夹具时关一次、`t.Cleanup` 再关一次。**还有一条顺序纪律**：种子数据必须写在夹具构造**之后**——夹具构造里的那次关闭会把先前写的库换成一个空库，症状是"弹窗里读到 0 条历史"，而那看起来像功能坏了。
+
+**§8.3 全量实跑（2026-09-28，Go 1.20.14）**：`gofmt -l internal cmd` 无输出、`go vet` amd64＋386 零告警、`go test ./... -count=1 -v` **15 个包全绿、0 FAIL**，top-level **PASS 997 ＋ SKIP 8 ＝ 1005**（上一批 988＋8，净增 9 ＝ 本批新写的 9 条闸门函数）、一级 291 ＋ 二级 24 ＝ 嵌套 **315**（不变）、`sql_query` `ok 158.285s`（**这一档明显高于前面几轮的 73～85 秒，是本机负载，不是回归**——同一份代码在轻载下重跑过 62 秒）、`themecheck` **116 项 PASS / 0 FAIL / 22 图**（弹窗是新界面但其实体不在离屏夹具的空态里 ⇒ 无像素面）。
+
+**未闭合（三条）**：① **SQL 侧收藏**仍没有（只有 HTTP 那份 `api_client/favorites.go`）——本批只做历史；② **两份产物同时写 `history.db`**：DSN 带了 5 秒忙等，但"真的同时写"没有实机验过（见 §10.3 第 ㉖ 组）；③ 历史**只记查询页签的执行**，存储过程弹窗的执行与执行计划没有落库（要接是同一个调用点的邻居，留给下一笔）。
+
+**2026-09-28 同日订正（写入侧改成开合）**：落地之后的全量跑里 `TestDialogConfirmDispatchesTheRun` 报过 `TempDir RemoveAll cleanup: … history.db: being used by another process`——根因是**执行协程还没结束**（那个用例只验「确认后派发了执行」，不等它跑完），而历史写入就在那个协程里：它可能在用例收尾之后才去开库，句柄留到临时目录清理时。处置：`recordQueryHistory` **写一行就 Open／Insert／Close**，读那一侧（弹窗）仍用单例、由 `Shutdown` 关。顺带收益：两份产物共用同一个 `history.db` 时，句柄开着的时间从「整个会话」缩到「一次写入」。（§6.21.20 记了同一条。）
+
+**顺带一处文档订正**：§6.15 那张「没在关的东西」表里原本列着「SQLite 历史库（`internal/db/history.go:117`，`OpenHistoryStore` 无调用者，死代码）」——本批之后它不再成立，已从那张表里删掉（见 §6.15.1）。
+
+**版本号未动**（仍 `1.19.0+ui`，下一档交付才是 `1.20.0+ui`）。**本批不 commit**。
 
 ### 6.21 对象树：稳定身份、层级扩展与只读操作面（2026-09-26，**方案已按建议档拍定，未动代码**）
 
@@ -6623,7 +6806,7 @@ PG 右键"支持面收口"当年收的是**查看源码**：`schemaSourceSupport
 
 **动作面现状（§6.21.7）**：菜单在 `view.go:4605-4633`（复制／重命名／导出表结构／查看源码／执行存储过程五项），过滤在 `:4639-4651`（未知 action 静默滤掉）；**没有「查看详情」这一类只读入口**；确认框今天印的是**短名**（`schema_actions.go:34`）⇒ 待拍 ⑥ 的「印完整限定名」要从这里改起。引号 helper 在 `postgres.go:14`、`schema_actions.go:769/773/1030`，通用拼名在 `view.go:5054-5080`；能力面在 `schema_actions.go:378-384`（**不含 PG**）。
 
-#### 6.21.11 一期第一切片落地记录：MSSQL 表下的列／索引／约束（2026-09-28，**代码已进副本、产物未出**）
+#### 6.21.11 一期第一切片落地记录：MSSQL 表下的列／索引／约束（2026-09-28，**随 `1.19.0+ui` 出产物**）
 
 **范围**：按 §6.21.9 一期那一行与 09-26 拍板的「**一家一家长**、先 MSSQL+PG」，这一笔只做 **MSSQL 的表下子层**，外加一期里三件与它绑定的只读件（身份键的真填、限定名、查看详情）。**没做的**：PG/MySQL/Oracle 的表下子层（下一家）、七态里的错误分类（见下）、索引/约束再往下展开（那是二期）。
 
@@ -6645,7 +6828,7 @@ PG 右键"支持面收口"当年收的是**查看源码**：`schemaSourceSupport
 
 **版本号未动**（仍 `1.18.0+ui`，下一档交付才是 `1.19.0+ui`）。**本批不 commit**。**基线同源、结构上搬不过去**：基线没有 `SchemaColumn/Index/Constraint` 三个 Kind、没有 `Table` 字段、也没有 §6.20 那五笔（会话/超时/事务/失败载体/参数化）——回补需另行授权。
 
-#### 6.21.12 一期第二切片落地记录：PostgreSQL 表下的列／索引／约束（2026-09-28，**代码已进副本、产物未出**）
+#### 6.21.12 一期第二切片落地记录：PostgreSQL 表下的列／索引／约束（2026-09-28，**随 `1.19.0+ui` 出产物**）
 
 **范围**：按「一家一家长」，第二家是 PG。形状与 §6.21.11 完全对齐（同一套分类文件夹、同一条 `startLoadNode` 通路、同一份身份键口径），所以这一节只记**两家不一样的地方**与新增的闸门族。
 
@@ -6672,7 +6855,7 @@ PG 右键"支持面收口"当年收的是**查看源码**：`schemaSourceSupport
 **版本号未动**（仍 `1.18.0+ui`，下一档交付才是 `1.19.0+ui`）。**本批不 commit**。
 
 
-#### 6.21.13 一期第三切片落地记录：MySQL 表下的列／索引／约束（2026-09-28，**代码已进副本、产物未出**）
+#### 6.21.13 一期第三切片落地记录：MySQL 表下的列／索引／约束（2026-09-28，**随 `1.19.0+ui` 出产物**）
 
 **范围**：第三家是 MySQL。结构与前两家同形（同一套分类文件夹、同一条 `startLoadNode` 通路、同一份身份键口径），这一节只记**这一家特有的三件事**与新增闸门。
 
@@ -6694,7 +6877,7 @@ PG 右键"支持面收口"当年收的是**查看源码**：`schemaSourceSupport
 **版本号未动**（仍 `1.18.0+ui`，下一档交付才是 `1.19.0+ui`）。**本批不 commit**。
 
 
-#### 6.21.14 一期第四切片落地记录：Oracle 表下的列／索引／约束（2026-09-28，**代码已进副本、产物未出**）⇒ **四家全齐**
+#### 6.21.14 一期第四切片落地记录：Oracle 表下的列／索引／约束（2026-09-28，**随 `1.19.0+ui` 出产物**）⇒ **四家全齐**
 
 **范围**：最后一家 Oracle。结构与前三家同形（同一套分类文件夹、同一条 `startLoadNode` 通路、同一份身份键口径与「查看详情」），这一节只记**这一家特有的四件事**与新增闸门。至此 §6.21 一期「列／索引／约束三类子节点（四家）」这一条**兑现**（MSSQL→PG→MySQL→Oracle，四条切片同日完成）。
 
@@ -6715,6 +6898,357 @@ PG 右键"支持面收口"当年收的是**查看源码**：`schemaSourceSupport
 
 **版本号未动**（仍 `1.18.0+ui`，下一档交付才是 `1.19.0+ui`）。**本批不 commit**。
 
+
+#### 6.21.15 二期方案：层级扩展、能力表按版本分档、缓存与单节点刷新（2026-09-28 立项；**A 档与能力表已落地：§6.21.19／§6.21.21**）
+
+**范围**：§6.21.9 那行「二」的全部三件——触发器/序列/物化视图/分区的**分类与指示器**、**能力表按版本分档**、**缓存 TTL 与单节点刷新**；外加一期留下的那一条：**七态显示里"权限不足/对象不存在"的错误分类**（四条切片都按 §6.21.10 的建议只做了四档）。
+
+**取证（2026-09-28 实测，带 path:line）**：
+
+1. **分类仍只有四档**：`categoryNodes`（`view.go:2645-2667`）对四家一律给「表／视图／函数／存储过程」四个文件夹；`SchemaKind` 五值（`schema_tree.go:11-18`）＋一期加的三类叶子（`schema_tree.go:19-21`）。
+2. **四家的目录查询位置**（二期要加新查询就得动这几处）：MSSQL 表 `view.go:2620`（`sys.tables` 自连接 `sys.schemas`，**只拉 `s.name + '.' + t.name`，不取 object_id**）；Oracle 表 `:2738`（`ALL_TABLES`）、Oracle 视图 `:2755`（`ALL_VIEWS`）；MySQL 表/视图 `:2872`/`:2893`（两处 `information_schema.TABLES`）；PG 关系在 `postgres.go:143-177`。
+3. **PG 的物化视图与分区表已经在数据里、只是看不出来**：`postgresRelationKindsView = {'v','m'}`、`postgresRelationKindsTable = {'r','p','f'}`（`postgres.go:139-140`），查询在 `:156` 用 `relkind IN (...)` ⇒ 树上它们分别并以「视图」「表」显示，**没有任何指示器**。这是这一期最便宜的一刀。
+4. **触发器／序列／分区这一族的 SQL 全仓一条都没有**：`grep -rn "sys.triggers\|sys.sequences\|sys.partition\|ALL_SEQUENCES\|ALL_TRIGGERS\|ALL_MVIEWS" --include=*.go internal/ | grep -v _test` **零命中**（本行即该命令的取证）。Oracle 的 MV 是真缺：`:2755` 只查 `ALL_VIEWS`。
+5. **没有服务端版本探测**：`grep -rn "server_version\|VERSION()\|@@version" --include=*.go internal/ | grep -v _test` 只命中 `query_params.go:404` 的一条注释（`@@version` 是全局函数，别当占位符）。今天的"支持面"只按 dialect 分：`schemaRenameSupportedDialect`（`schema_actions.go:388`）、`execProcedureSupportedDialect`（`exec_procedure.go:291`）、菜单过滤（`view.go:5022` 的调用点与 `:5033` 的定义）。
+6. **三条已知的版本敏感点**（都写在文档里但代码里没有判据）：PG 的 `prokind` 要 11+（`postgres.go:181-183` 的注释）、MySQL 的 `CHECK_CONSTRAINTS` 只有 8.0（`§6.21.13` 的兼容红线）、`OFFSET/FETCH` 要 MSSQL 2012+ / Oracle 12c+（`§6.20.17` 高亮词表那一条）。
+7. **失败仍是无分类 bool**：`startLoadNode` 失败那一支把 `node.Desc = "打开失败"`、`node.Online = false`（`view.go:1922-1926`），加载器返回 `([]*SchemaNode, bool)`（`loadNodeChildrenData:2367`）⇒ 界面上"没权限"与"对象不存在"同形。
+8. **缓存与刷新现状**：树侧代际 `schemaLoadEpoch`（`view.go:450`）；完成目录缓存 `completionCatalogs`（`view.go:441`，按 `completionCatalogKey(prof, db, schema)` 键）；元数据热池 `schemaDBs`（`view.go:449`，`view.go:1781` 那条注释说"留 2 个上限让列 schema 与列表复用"）；刷新只有**整棵树**一条路（`schema_refresh.go:105 startRefresh`，配 `:144 resumeSchemaReexpand` / `:183 dropReexpandUnder`）。**TTL 零命中**（`grep -rn "ttl\|TTL" --include=*.go internal/modules/sql_query | grep -v _test` 无输出）。
+
+**方案（四件，逐件给取舍）**：
+
+**① 指示器与分类：两种成本分开做，先做便宜的那一半。**
+
+- **A 档「只是标出来」**（零新查询）：PG 那条 SELECT（`postgres.go:156`）多回一列 `c.relkind`，`loadPostgresRelations` 按它给节点填一个新字段（`Desc` 或专门的 `RelationKind`），树上显示 `[物化视图]`／`[分区表]`／`[外部表]`。**建议二期先做这一档**：它兑现简报里"PG 那两个只是标出来"的原话，成本是一行 SQL ＋ 一颗纯函数 ＋ 一条闸门。
+- **B 档「新分类 + 新查询」**：四家各加一批分类文件夹，**按"现场常用度 × 可得性"分两小批**：
+  - **第一批：触发器 + 序列**。Oracle `ALL_TRIGGERS`（**按 `TABLE_NAME` 空值分流包体级触发器**，§6.21.4 第 1 条已写明）+ `ALL_SEQUENCES`；MSSQL `sys.triggers`（`parent_id = 0` 是服务器级/DDL 触发器，要分流）+ `sys.sequences`；MySQL `information_schema.TRIGGERS`（**没有原生序列 ⇒ 这一格明写"该引擎不支持"，不画空目录**——空目录正是 §6.21.5 要修的形状）；PG `pg_trigger`（配 `pg_get_triggerdef` 拿定义）+ 序列走 `pg_class.relkind='S'` 或 `pg_sequences`（**PG 10+**，所以它也进能力表）。
+  - **第二批：分区**（贵一档，单独一笔）。MSSQL `sys.partition_schemes` + `sys.partition_range_values`；Oracle `ALL_TAB_PARTITIONS`（`PARTITION_NAME`/`HIGH_VALUE`，HIGH_VALUE 是**长整型/日期字面量的内部形态**，要写一条纯函数翻译，翻不动就原样显示）；MySQL `information_schema.PARTITIONS`（`PARTITION_NAME IS NOT NULL`）；PG `pg_partitioned_table` + `pg_inherits` 两层，**且叶子分区本身可能又是分区表**（§6.21.4 第 3 条）⇒ 这一档要树支持"分区再分区"，而一期给表下节点的定位字段只有一个 `Table string`（`schema_tree.go:41-47`）⇒ **分区这一档必须先把身份键扩成"路径元组"**，这就是它单独一笔的理由。
+- **不做**（§6.21.4 已经点过名的）：同义词／类型／包／包体／事件；索引视图（`sys.indexes.type=2`）留到"有人问起"再说。
+
+**② 能力表按版本分档：三级分开，第三级仍走被动顶。**
+
+- 新增一级 `ServerInfo{Family ProfileType, Major int}`（`Major == 0` 表示**未知**），**按资产缓存**（进程内，不进 TTL——服务端大版本不会中途变；连接资产被改/删时清）。
+- 探测语句四家各一条：MSSQL `SELECT SERVERPROPERTY('ProductMajorVersion')`；MySQL `SELECT VERSION()`（**MariaDB 也走这条**，返回串里有 `MariaDB` ⇒ 解析要认，不能把 10.x 当 MySQL 10）；PG `SHOW server_version_num`（**已在一期探针里用过**，`postgres_live_test.go` 的版本闸门同款）；Oracle 优先 `SELECT version FROM v$instance`，**权限不足时退 `DBMS_DB_VERSION.VERSION`**（`v$instance` 要额外授权，低权限账号上直接报错）。
+- **探测失败不许当"不支持"**：落回"未知版本"档，界面上给一句"无法识别服务端版本，已按最保守档显示"，而不是把入口全藏掉——这条与 §6.20 那句"点了要说出为什么"同向，见待拍 ②。
+- 落成**一张表 + 一颗纯函数**：`capabilityFor(dialect, major, action) Capability`，表里每一行写明"哪一家从哪一版起、为什么"（例：MySQL `CHECK_CONSTRAINTS` 8.0；PG `prokind` 11；PG `pg_sequences` 10；MSSQL `OFFSET/FETCH` 11；Oracle `OFFSET/FETCH` 12）。`schemaMenuActionSupported`（`view.go:5033`；过滤调用点 `:5022`）与三张"支持面"表（`schema_actions.go:388`、`exec_procedure.go:291`、`schema_table_children.go:28`）**全部改读这一颗**，不再各自 switch dialect。
+- **第三级（权限）仍按 §6.21.9 已拍的两段式**：二期**不主动探权限**，只把失败路径分类做对（见 ④）。
+
+**③ 缓存 TTL 与单节点刷新：TTL 只做在"元数据缓存"上，不做在树上。**
+
+- **树上不做 TTL**（理由要写进代码注释）：树节点承载的是**用户的展开状态**，让节点自己过期等于替他折叠/重开一次——那正是 D5（`§6.3.6`）修过的形状。树的"过期"用**刷新**表达（已有整树 `startRefresh`，二期补**单节点刷新**）。
+- **要做 TTL 的是这两处**：完成目录缓存 `completionCatalogs`（`view.go:441`，建议 10 分钟或"页签换库即失效"）与版本/能力缓存（不过期，见 ②）。
+- **单节点刷新**：分类文件夹与表节点右键加「刷新这一层」。今天 `startLoadNode`（`view.go:1868`）对已 `Loaded` 的节点直接返回 ⇒ 加一个 `force` 变体：清该节点的 `Children`/`Loaded`、**只重发这一层那几条查询**、收尾复用 `dropReexpandUnder`（`schema_refresh.go:183`）那条"下面不可能恢复的路径一并丢弃"。闸门与 §6.21.8 第 2 条同形：脚本化 driver 断"只发了这一层的 N 条、没碰兄弟"。
+
+**④ 七态里的错误分类（一期欠账）：按四家错误码分档，落成一颗纯函数。**
+
+- 形状：加载器现在只交 `bool`（`loadNodeChildrenData:2367`）⇒ 改成交 `(children, error)`，错误经一颗**纯函数** `schemaLoadFailureKind(err, dialect) SchemaLoadState` 翻成 `{权限不足, 对象不存在, 连接不可用, 未知}` 四档（"加载中／已加载／空结果／未加载"三档已经准了）。
+- **判据按四家错误码**，且都从驱动/服务端本体拿：MSSQL `18456`（登录）/`229`（权限）/`208`（对象不存在）；Oracle `ORA-00942`（表或视图不存在，**权限不足也报这一条** ⇒ 这一档 Oracle 分不开，如实写成"对象不存在或权限不足"）/`ORA-01031`；PG SQLSTATE `42501`（权限）/`42P01`（不存在）/`08006`（连接）；MySQL `1142`/`1044`（权限）/`1146`（不存在）。**取不到码时的兜底**：落到"未知"而不是猜一档。
+- 与执行路径**共用一份错误码知识**：`statementFailure`（`exec_error.go:25-48`）已经在做同一件事（§6.20.10/§6.20.11），二期把两者的"码→人话"收成一处，别再各写一份。
+
+**闸门计划（二期）**：① 每个新目录查询一条脚本化 driver 闸门（记 SQL 与绑定值；先例 `schema_table_children_*_test.go`）；② 接线闸门扩族（新 NodeType 进 `schemaNodeTypeLoadable:2359` 与分发 switch，先例 `TestTableChildrenDispatchIsWired`）；③ **权限不足 ≠ 空目录**（§6.21.8 第 4 条）落地：脚本化 driver 让一条查询报权限错、其余成功，断两个叶子文案不同；④ 能力表：表驱动三档（版本 0／低／高）＋负对照（把判据改成恒 true ⇒ 必须红）；⑤ 单节点刷新只发本层查询；⑥ 分区若做：身份键的路径元组纯函数表驱动（含"叶子又是分区表"两层）；⑦ §8.3 全量 + themecheck 记账（新分类文件夹与指示器是像素面）。
+
+#### 6.21.16 三期方案：PostgreSQL 的 DDL 导出与重命名（2026-09-28 立项，**已按建议档落地，见 §6.21.20**）
+
+**范围**：§6.21.9 那行「三」里除 PG 过程 V2（**已在 #9 落地，见 §6.20.18**）之外的两件——PG 的 **DDL 导出**与**重命名**。
+
+**取证（2026-09-28）**：`generateTableDDL`（`schema_actions.go:827`）的 switch 只有 MSSQL（`:869`）／Oracle（`:974`）／MySQL（`SHOW CREATE TABLE`），**default 报「不支持的数据库类型」**；`schemaRenameSupportedDialect`（`:388`）三家不含 PG；`schemaRenameSQL`（`:656`）的 default 同样报错；菜单据此把 PG 的这两项过滤掉（`view.go:4995-5022`／支持面定义 `:5033`）。PG 的「查看源码」是好的（`pg_get_functiondef`/`pg_get_viewdef`，§6.12.8 提前落地）。
+
+**方案**：
+
+- **DDL 导出**：PG 没有 `SHOW CREATE TABLE`（§6.12.3 的 V3 已写"要手拼，量级同 MSSQL 那个 generator"）。落点：`generatePostgresTableDDL(ctx, conn, schema, object)`，与 `generateMSSQLTableDDL`（`schema_actions.go:869`）同形，取数六段——
+  1. 列与类型：`pg_attribute` + `format_type`（**不写 `attisdropped` 的列**）；
+  2. 默认值：`pg_attrdef` + `pg_get_expr`；
+  3. 约束：`pg_constraint` + `pg_get_constraintdef`（主键/唯一/外键/检查一次拿全，**这是 PG 比 MSSQL 省事的地方**）；
+  4. 非约束索引：`pg_index` + `pg_get_indexdef`（`indisprimary`/`indisunique` 对应的那些**已经在约束里**，别写两遍——§6.21.4 第 3 条那条口径在这里兑现）；
+  5. 序列：`pg_get_serial_sequence` 判 `serial`，或按 `attidentity`（PG 10+）区分 identity；
+  6. 注释与表空间：`obj_description`／`col_description`（表空间默认 `DEFAULT` 就不写）。
+- **重命名**：`schemaRenameSQL` 加 PG 分支，四条语句：表 `ALTER TABLE "s"."t" RENAME TO "new"`；视图 `ALTER VIEW …`；列 `ALTER TABLE "s"."t" RENAME COLUMN "a" TO "b"`；**过程/函数 `ALTER PROCEDURE|FUNCTION "s"."name"(签名) RENAME TO "new"`**（PG 的重载要求带签名 ⇒ 用节点上的 `RoutineSignature`（`schema_tree.go` 那三个字段）——**这是 PG 独有的一格，别家没有**）。同时更新 `schemaRenameSupportedDialect`（`:388`）与 `schemaRenamedNodeName`（PG 折小写，与 Oracle 折大写相反——一期 `execProcObjectName` 已经处理过同一条，参照它）。
+- **同批做**的理由与 §6.21.7 已写的一致：两者共用"PG 的元数据查询"这一层，拆开做等于把同一批 SQL 写两遍。
+
+**待拍（两条）**：① DDL 里的 `varchar(n)`／`numeric(p,s)` **原样照抄 `format_type` 的输出**（`character varying(50)` 而不是 `varchar(50)`，好处是永不失真，坏处是与手写 DDL 的写法不同）——建议照抄；② `serial` 要不要**还原成 `serial`** 还是写成 `integer + nextval(...)`（建议还原：这也是 pg_dump 的做法，但要 `pg_get_serial_sequence` 一次额外查询）。
+
+**闸门计划**：纯函数 1（六段拼装的形状，含"不写 dropped 列"与"约束里的索引不重复写"两个负对照）＋脚本化 driver 2（记录六条 SQL 与绑定值；`pg_get_constraintdef` 返回空串时不写那一段）＋重命名 1（四条语句逐字节 + 重载带签名）＋菜单一致性 1（`schemaRenameSupportedDialect` 转正后 PG 的「重命名/导出表结构」必须出现在菜单里——这条今天断的是"不该出现"，要翻转）。实机：一条真 PG 上导出 `serial` 表、分区表、带注释的表各一份，与原表比对。
+
+#### 6.21.17 四期方案：搜索范围选择器、服务端名字搜索、加载更多（2026-09-28 立项；**「加载更多」与「服务端名字搜索」已落地：§6.21.22／§6.21.23**；范围选择器的方案已按取证重写：§6.21.24，**未动代码**）
+
+**范围**：§6.20 表第 12 行剩下的三件（§6.21.9 的「四」）。限流那半（防抖＋在途取消＋单调序号取代判据）已在 §6.20.12 落地，**本方案不重开那一块**。
+
+**取证（2026-09-28）**：
+
+1. **搜索是纯客户端的**：`filterSchemaRows`（`schema_filter.go:9`）在**已物化**的树上做 `strings.Contains`（`branchMatches:37-50`），调用点 `view.go:4595`（读 `v.schemaSearch.Editor.Text()`）。
+2. **在途扇出只对"可加载且未加载"的分支**：`collectSchemaSearchTargets`（`view.go:2168`）＋ `schemaSearchLoadable`（`:2160`，名单里**没有** `table`/`column`/`index`——这是 §6.21.11 刻意定的"搜索不下钻"）。
+3. **加载器签名不带名字**：`loadNodeChildrenData(parent, node, p)`（`view.go:2367`）→ 四家 loader 一律 `(ctx, db, node)` ⇒ 服务端搜索必须为四家各写"带名字条件"的变体（这是 §6.20.12 口径 5 明确"不加"的那件事）。
+4. **没有任何加载更多**：目录查询一律 `ORDER BY name`、**无 `LIMIT`**（MSSQL `view.go:2620`、Oracle `:2738`/`:2755`、MySQL `:2872`/`:2893`、PG `postgres.go:156`）⇒ 几千张表的库会一次全建行（内存与帧时间都吃在这里）。
+
+**方案**：
+
+- **加载更多**（建议**先做这件**，因为下面那件共用它的机制）：给四个分类文件夹（表/视图/函数/存储过程）加分页。
+  - **驱动层**：四家的写法不同 —— MSSQL `ORDER BY name OFFSET @p1 ROWS FETCH NEXT @p2 ROWS ONLY`（**2012+**）、Oracle `OFFSET :1 ROWS FETCH NEXT :2 ROWS ONLY`（**12c+**，旧版要 `ROWNUM` 两层子查询）、MySQL `LIMIT ?, ?`、PG `LIMIT $1 OFFSET $2`。**MSSQL 2012 与 Oracle 12c 这两档就是能力表的使用者**（二期做完了才能做这一件），旧版退化成"一次全取"并在状态栏说明。
+  - **树层**：文件夹名带进度（`表 (Tables - 1..200 / 5000)`，计数走已有的"文件夹名带计数"约定 `schema_tree.go:72-84`），末尾插一行 `加载更多…`（新 `NodeType: "more"`，点击只对**同一个父节点**追加下一页、**不改已展开状态**）。
+  - **上限口径**：单页 200 行；总数大于一页时状态栏给"还有 N 条未加载"。这个 200 与下面服务端搜索的命中上限**同一格常量**。
+- **服务端名字搜索**：搜索框旁加一格范围选择器（三档：`当前 Schema`（默认）／`当前库`／`连接内全部库`），并把匹配下推到服务端：
+  - 四家各一条"按名字过滤"的目录查询变体（`LIKE`/`ILIKE` + 绑定值），**只搜名字、不搜定义**（搜定义要全表扫，代价另说，见"不做"）。
+  - **范围决定起点**：`当前 Schema` 只对选中 schema 的分类文件夹发；`当前库` 对库里所有 schema 发；`连接内全部库` 对每个库各拨一次（PG 每库一份连接，`view.go:1781` 那条注释是同一条约束）。
+  - **结果并进树**（命中节点按父路径挂回去），**不替换**已加载的树；命中上限 500，超了在状态栏说"只显示前 500 条，请缩小范围"。
+  - **客户端过滤不许再叠一层**：服务端已经按名字筛过，`filterSchemaRows`（`schema_filter.go:9`）那条 `strings.Contains` 对"服务端搜索结果"这一支必须**跳过**，否则会出现"服务端找到了、客户端又滤掉"（判据：一条名字大小写不匹配但服务端 `ILIKE` 认的 PG 记录，必须出现在结果里）。
+- **顺序建议**：加载更多 → 服务端搜索（共用上限与 offset 机制）→ 范围选择器（它只是"从哪一层收 targets"，最后加不影响前两件的闸门）。
+
+**待拍（两条）**：① 单页 200 / 命中上限 500 这两个数（我按"一屏能读完、又不至于点太多次"给的建议值）；② 范围选择器默认档取 `当前 Schema`（**与今天的隐式行为一致**：今天 `collectSchemaSearchTargets` 从根收、只覆盖已展开的分支）——若要默认"当前库"，第一次搜索就会对库里所有 schema 发查询，那是一次明显变重的行为变更。
+
+**2026-09-28 订正（范围选择器开工前取证，只订正事实、不动方案）**：② 里那句「与今天的隐式行为一致：今天 `collectSchemaSearchTargets` 从根收、**只覆盖已展开的分支**」**说反了**。从根收确实是从根收，但收的是「**可加载且未加载**」的分支（`view.go:2255`，闸门 `TestCollectSchemaSearchTargetsSelectsUnloadedBranches` 钉着：未加载的库节点会被收下且**不下探**），而后台那趟递归会把刚取回来的孩子**继续展开到底**（`view.go:2171` 的 `fetch` 对每个新孩子再递归）。于是今天的搜索实际是**最宽**的一档：只要某个连接／库／schema 还没被展开过，它就会被一路展开到四个分类、按名字逐层查下去；已经加载的分支则由客户端过滤覆盖。**「连接内全部库」不需要新增能力——它就是今天的唯一行为，而且比它更宽：跨全部连接。** 于是范围选择器落地时是**收窄**而不是扩展，默认档选 `当前 Schema` 会削掉今天搜得到的范围（这是行为变更，需要明说）。另有一条 09-28 新出现的缺口记在 §6.21.23 的「未闭合」附近：**分页把「已加载」的语义弄松了**——一条 `Loaded=true` 但仍 `HasMore=true` 的分类（只装了第一页 200 条）**不在 targets 里**（`!node.Loaded` 那一格），它的第 201 条起在客户端过滤里也不存在 ⇒ 那部分对象**搜不到**（不报错、静默少）。修法二选一：搜索档把 `HasMore` 的分类也当目标发一次名字查询（结果与已加载的并集），或搜索档一律重查（代价是每次搜索都多发查询）。
+
+**闸门计划**：脚本化 driver 3（"第一页只读 200 行且 SQL 带 OFFSET/LIMIT"／"点加载更多只追加下一页、兄弟节点没动"／"服务端搜索的 SQL 带名字条件、绑定值就是用户输入"）；纯函数 2（文件夹进度文案、范围→targets 的映射表驱动）；负对照 1（把"跳过客户端过滤"那一支改回叠加 ⇒ 必须红）；跨帧 1（范围选择器切档后 targets 数量变化，不碰真库）；能力表依赖 1（MSSQL/Oracle 的旧版本走退化路径时状态栏有话说）。
+
+#### 6.21.18 二期／三期／四期的待拍板清单与实施顺序（2026-09-28）
+
+| # | 事项 | 我的建议 |
+|---|---|---|
+| ① | 二期的层级扩展怎么切 | **A 档（PG 指示器）先做**；B 档按「触发器＋序列」一批、**分区单独一笔**（分区要么递归（PG）要么要译 `HIGH_VALUE`（Oracle），且要先把身份键扩成路径元组） |
+| ② | 版本探测失败（权限不足/老驱动）怎么办 | **不藏入口**：按"未知版本"档显示，并在状态栏说"无法识别服务端版本"；**不是**静默退回"都不支持" |
+| ③ | 缓存 TTL 做在哪 | **只做在完成目录缓存与版本缓存上**；树上不做 TTL（用户展开状态不该自己过期），用刷新表达 |
+| ④ | PG DDL 的类型串与序列 | **照抄 `format_type` 输出**（`character varying(50)`）；`serial` **还原成 `serial`**（与 pg_dump 同向） |
+| ⑤ | 四期的两个上限 | 单页 **200** 行、服务端搜索命中上限 **500**；两处共用同一格常量<br>**2026-09-28 订正（只动了"共用"这半）**：单页那件已落地（§6.21.22），落地时**只立了 `schemaPageSize` 一格**、没有与 500 共用（500 那一件还没写）。建议改成两格独立常量：一个是取数窗口（手感）、一个是结果集上限（代价），耦合起来一个改另一个跟着变。等四期第二件落地时重议 |
+| ⑥ | 实施顺序（若这批一次做） | 二期A → 三期重命名 → 三期 DDL → **二期能力表（版本探测）** → 四期加载更多 → 四期服务端搜索 → 四期范围选择器 → 二期B（触发器/序列） → 分区。理由：能力表在"加载更多的旧版本退化"之前必须先有判据；分区最贵、放最后 |
+| ⑦ | 五期（危险操作） | 仍**单独授权**，不在本方案内（删除/截断/重建索引/改约束/改权限） |
+
+**明确不做**：搜**定义**（要全表扫）、MySQL 的序列节点（该引擎没有，界面明写不支持而不画空目录）、同义词/类型/包/包体/事件（§6.21.4 已划出）、索引视图（等人问起）。
+
+**本方案不含任何代码改动**（本节只有取证与设计）；落地时按仓库硬规矩：每条新目录查询一条脚本化 driver 闸门、每个新交互一条跨帧闸门、每条"不该发生"的断言配真负对照，实机项按 `DBOPS_LIVE` 约定补 §10.3。
+
+#### 6.21.19 二期 A 档落地记录：PostgreSQL 的类型徽标（物化视图／分区表／外部表）（2026-09-28，**未发版**）
+
+**范围**：§6.21.15 那条「A 档『只是标出来』」——二期里最便宜的一刀，先落地、先上眼睛。
+
+**改法（三处 ＋ 一颗纯函数）**：`SchemaNode` 加 `Badge` 字段（`schema_tree.go:46-49`）——**必须与 `Desc` 分开**：展开成功时那句 `Desc = schemaDescOnline` 会把状态写回同一格，徽标混进去会在用户点开它的那一刻消失；`loadPostgresRelations` 的 SELECT 多取一列 `c.relkind`（`postgres.go:171`），按新纯函数 `postgresRelationBadge`（`postgres.go:144-161`）填 `Badge`；行右端那一格由新纯函数 `schemaRowDesc`（`view.go:5558-5575`）决定，**优先级：失败/未打开 > 徽标 > 在线**（不合并成一句：9.5sp 的弱化灰在窄窗上先被裁掉的是后面那段，而「打不开」永远最该看见）。「在线」那句收成常量 `schemaDescOnline`（两处引用）。
+
+**翻译表**：`'r'`（普通表）与 `'v'`（视图）**留空**（它们显示成的那一类就是它们本身）；`'m'` → 物化视图、`'p'` → 分区表、`'f'` → 外部表；**没见过的字母也留空**（把生字母画到界面上比不标更坏）。
+
+**闸门 2 条新 ＋ 1 条既有扩**：`TestPostgresRelationBadgeMapping`（八格翻译表，含空白与未知字母）／`TestSchemaRowDescPriority`（八格取用顺序，含「失败压住徽标」与「nil 不炸」）／既有的 `TestPostgresRelationQueriesBindSchemaAndSplitRelkind` 扩成两列夹具并加一条**选择列**断言——`c.relkind` 在 WHERE 里本来就有一处 `relkind IN (...)`，只搜子串会把「没选它」判成绿（这正是本批第一条变异没红的原因，见下）。
+
+**变异 6 颗，逐条真跑、各归其位**：B1 翻译表永远空 ⇒ 红 2；B2 `'p'` 档丢 ⇒ 红 2；B3 选择列不取 `relkind` ⇒ 红 1（**第一版没红**：断言搜的是子串 `c.relkind`，而 WHERE 里有它 ⇒ 改成断 `SELECT c.relname, c.relkind` 才成真变异）；B4 加载器不填 `Badge` ⇒ 红 1；B5 行右端只认状态 ⇒ 红 1；B6 徽标压过失败文案 ⇒ 红 1（**第一版不编译**：把分支改成 `if false` 会让 `desc` 变量没人用 ⇒ 换成「在线当成空串」那种改法才编译得过并真红）。
+
+**§8.3 全量实跑（2026-09-28，Go 1.20.14）**：`gofmt -l internal cmd` 无输出、`go vet` amd64＋386 零告警、`go test ./... -count=1 -v` **15 个包全绿、0 FAIL**，top-level **PASS 999 ＋ SKIP 8 ＝ 1007**（上一批 997＋8，净增 2 ＝ 本批新闸门函数数）、一级 291 ＋ 二级 24 ＝ 嵌套 **315**（不变）、`sql_query` `ok 94.840s`；`themecheck` **116 项 PASS / 0 FAIL**（对象树面板不在离屏夹具里 ⇒ 无像素面；徽标沿用行右端那格既有排版，没有新控件）。
+
+**未闭合**：① **实机眼睛**——PG 上找个带物化视图或分区表的库展开看一眼（见 §10.3 第 ㉗ 组）；② B 档（触发器／序列／分区分类）、能力表、TTL、错误分类仍未做（§6.21.15 余下各条）。
+
+#### 6.21.20 三期落地记录：PostgreSQL 的重命名与建表脚本（2026-09-28，**未发版**）
+
+**范围**：§6.21.16 的两件（PG 过程 V2 已随 #9 落地，见 §6.20.18）。
+
+**一、重命名**（`schema_actions.go` 的 `schemaRenameSQL` 加 PG 分支，四句）：
+
+| 节点 | 语句 |
+|---|---|
+| 表 | `ALTER TABLE "s"."t" RENAME TO "new"` |
+| 视图 | `ALTER VIEW "s"."v" RENAME TO "new"` |
+| **物化视图** | `ALTER MATERIALIZED VIEW "s"."m" RENAME TO "new"` ← **靠徽标认出来**（§6.21.19 的连带收益）：树上它并进「视图」分类，而 PG 的 `ALTER VIEW` 改不了物化视图（回「… is not a view」） |
+| 过程／函数 | `ALTER PROCEDURE|FUNCTION "s"."f"(签名) RENAME TO "new"` ← **重载必须带签名**，签名从树上带下来（`RoutineSignature`），别的三家没有这一格 |
+
+- **不带末尾分号**：这一句由 `executeSchemaAction` 的 `ExecContext` 原样发出，而 PG 那条 `SET search_path`（`postgresSearchPathSQL`）同样不带——两处形状一致（Oracle 那条不带分号的理由见它自己的注释）。
+- **大小写不折叠**：我们的 ALTER 是**加引号**发的（`postgresRegClass`），引号里的名字原样保留 ⇒ 用户敲什么，服务器上就是什么，界面与库一致（与 Oracle 的 `ToUpper` 相反）。
+- **支持面拆成两个函数**：原先把「重命名」与「导出表结构」合用一个 `schemaRenameSupportedDialect`（历史上两处同三家成对出现）。PG 的重命名先落地，合成一个就会让「导出表结构」跟着亮、而 `generateTableDDL` 还没有 PG 分支——正是 §6.12.8 收掉过的「菜单可见、点了报不支持」。现在 `schemaRenameSupportedDialect` 与 `schemaDDLSupportedDialect` 各管一摊，菜单过滤按动作分开问（`view.go:5042-5045`）。
+
+**二、建表脚本**（新文件 `schema_ddl_postgres.go`，四段目录查询＋一层纯拼装）：
+
+1. **列**：`pg_attribute` + `format_type`（**跳过 dropped 列**：`NOT a.attisdropped` 与 `attnum > 0`）+ `pg_attrdef`/`pg_get_expr` 取默认值 + `attidentity`（PG 10+ 的 identity → `GENERATED ALWAYS/BY DEFAULT AS IDENTITY`）+ `pg_get_serial_sequence`（**服务器自己交回"这一列拥有哪个序列"**，不按名字猜）+ `col_description` 取列注释。
+2. **约束**：`pg_constraint` + `pg_get_constraintdef`，主键在前（`ORDER BY CASE contype WHEN 'p' THEN 0 …`）——贴回去时外键能引用到已建的键。
+3. **索引**：`pg_index` + `pg_get_indexdef`，**排除约束认领的索引**（`NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = i.indexrelid)`）——主键/唯一约束各自带一个索引，不排除就会先出一个 `CONSTRAINT … PRIMARY KEY` 再出一个同名的 `CREATE INDEX`（§6.21.4 第 3 条）。
+4. **表注释**：`obj_description(...::regclass, 'pg_class')`。
+5. **拼装**（纯函数 `assemblePostgresDDL`）：`CREATE TABLE`（列＋约束）→ 非约束索引 → `COMMENT ON TABLE/COLUMN`；没有注释时**不留空 COMMENT 行**（那种行贴回去是语法错）。
+
+**两条写进代码的取舍**：① **`serial` 家族只认三种整型**（`smallint`/`integer`/`bigint` ⇒ `smallserial`/`serial`/`bigserial`），判据是"类型是整型 **且** 服务器说这一列拥有序列"；**手写的 `nextval(...)` 不套关键字**——套上去等于把"引用了哪个序列"这条信息改掉。② 注释文本只翻单引号（`escapeSQLString` 那套），**不翻反斜杠**：PG 的 `standard_conforming_strings` 默认 on，替它翻反引号会把注释改样（§6.20.13 那条口径的镜像面）。
+
+**闸门 7 条新（本批共 +7：重命名 2 ＋ 建表脚本 5）**：`TestPostgresRenameSQLShapes`（五格语句逐字节 ＋ 引号翻倍 ＋ 列/文件夹两格不支持）／`TestPostgresRenamedNodeNameKeepsSignature`（例程标签保签名、表名不折大小写、**支持面两格**）／`TestSerialKeywordForMatchesCatalogTruth`（六格，含"手写 nextval 不算 serial"与"非整型上的序列不套关键字"）／`TestPostgresColumnDDLShapes`（六格：serial/identity 两档/普通默认值/`format_type` 原文/引号名）／`TestAssemblePostgresDDLLayout`（逐字节 ＋ 无注释不留空行）／`TestGeneratePostgresTableDDLUsesCatalogQueries`（脚本化驱动：四条查询各自的形状 ＋ 最终脚本逐字节）／`TestGeneratePostgresTableDDLRefusesEmptyColumnList`（读不到列时报错，不交空壳）。既有的 `TestSchemaMenuItemsHideUnsupportedActions` 两处翻转（PG 表菜单从「复制名称｜查看详情」→「复制名称｜查看详情｜重命名｜导出表结构」）。
+
+**变异 13 颗，逐条真跑、各归其位**：重命名 R1 物化视图也发 `ALTER VIEW` ⇒ 红 1；R2 例程不带签名 ⇒ 红 1；R3 限定名不过引号 ⇒ 红 1；R4 支持面摘掉 PG ⇒ 红 2（**期望表第一次多写了一格**：`TestPostgresRenameSQLShapes` 直接调 `schemaRenameSQL`，支持面摘不摘它都不变，实跑纠正）；R5 建表脚本支持面连 PG 一起开 ⇒ 红 2；R6 重命名后标签丢签名 ⇒ 红 1。建表脚本 D1 索引不排除约束索引 ⇒ 红 1；D2 serial 判据不看"拥有序列" ⇒ 红 1；D3 丢 `NOT NULL` ⇒ 红 3；D4 identity 当普通列 ⇒ 红 1；D5 丢表注释 ⇒ 红 2；D6 注释单引号不翻倍 ⇒ 红 1；D7 regclass 字面量不过引号 ⇒ 红 1。
+
+**§8.3 全量实跑（2026-09-28，Go 1.20.14）**：`gofmt -l internal cmd` 无输出、`go vet` amd64＋386 零告警、`go test ./... -count=1 -v` **15 个包全绿、0 FAIL**，top-level **PASS 1006 ＋ SKIP 8 ＝ 1014**（上一批 999＋8，净增 7 ＝ 本批新闸门函数数）、一级 291 ＋ 二级 24 ＝ 嵌套 **315**（不变）；`themecheck` **116 项 PASS / 0 FAIL**（重命名与建表脚本都不新增界面）。**连跑两遍都全绿**——第一遍曾红在别处（见下）。
+
+**一条顺带修掉的竞态（也是那第一遍红的根因）**：`TestDialogConfirmDispatchesTheRun` 报 `TempDir RemoveAll cleanup: … history.db: being used by another process`。根因是**执行协程还没结束**（那个用例只验"确认后派发了执行"，不等它跑完）而历史写入在协程里——它可能在用例收尾之后才打开库，句柄留到临时目录清理时。处置：**写入侧自带开合**（`recordQueryHistory` 写一行就 `Open`+`Insert`+`Close`，不再长期占着单例），读那一侧（弹窗）仍用单例、由 `Shutdown` 关。顺带收益：两份产物共用同一个 `history.db` 时，句柄开着的时间从"整个会话"缩到"一次写入"。
+
+**未闭合**：① **实机**——重命名与建表脚本都要一条真 PG（见 §10.3 第 ㉘ 组）；② **列重命名**没做（菜单里 `SchemaColumn` 本来就没有「重命名」项，四家都没有这条 SQL ⇒ 要单开一块，不在本批）；③ 三期的第三块（PG 索引节点）仍没做——它属于二期 B 档那一批。
+
+#### 6.21.21 二期能力表落地记录：服务端版本探测与 `capabilityFor`（2026-09-28，**未发版**）
+
+**范围**：§6.21.15 ②。三级来源里的前两级（`dialect` → `serverVersion`）；**第三级（权限）刻意不做**——按 §6.21.9 已拍的两段式，二期只走"查询失败 ⇒ 该节点标读不了"的被动路径。
+
+**落地（新文件 `schema_capability.go` ＋ 三处接线）**：
+
+- `ServerInfo{Family, Major}`，`Major == 0` 表示**未知**；
+- `serverVersionQueries(typ)` 四家各一条（**Oracle 两条候补**：`v$instance` 要额外授权，失败退 `product_component_version`）；
+- `parseServerMajor(typ, raw)` 纯函数：MSSQL 直接 `Atoi`；PG 的 `server_version_num` 按 `n/10000`（`150003→15`、`90603→9`）也认点分串；Oracle 取点分串第一段（`19.0.0.0.0→19`）；MySQL **要认 MariaDB 的兼容前缀**——`"5.5.5-10.4.11-MariaDB"` 拿第一段会读成 MySQL 5，所以串里出现 `MariaDB` 时取**最后一段**版本号。**认不出来返回 0**，不猜；
+- `detectServerInfo(ctx, conn, typ)` 逐条试探测语句，全失败回"未知"；
+- `capabilityFor(info, action)` **一张表**，三个动作：`capRoutineCategories`（PG 11 的 `prokind`）、`capLoadMore`（MSSQL 2012／Oracle 12c；MySQL 与 PG 一直有）、`capProcedureOutParams`（PG 14，§6.20.18 那条版本事实）。**未知（0）一律为真**——拍板 ②：探测不到不该让一台正常的服务器凭空少东西；
+- **缓存**：`View.serverInfos` 按「引擎＋资产名」键，`ensureServerInfo` 在**加载协程**里探一次（不是 UI 线程），已有结论就不再探；`serverMajorFor(p)` 给装载器读。服务端大版本不会中途变 ⇒ **不进 TTL**。
+
+**一处真实接线（这一批不是空壳）**：PG 的例程装载器分了两档 —— `loadPostgresRoutinesFor(ctx, db, node, procedures, major)`：PG ≤10 换 `(NOT p.proisagg AND NOT p.proiswindow)` 且**不选 `prokind` 列**（选了就是 42703），`RoutineKind` 交回空串；**PG 10 的「存储过程」连查询都不发**（那一档在 PG 10 上本来就是空的，不是"读不到"）。档位**只问能力表**（`legacy := !capabilityFor(...)`），装载器里不再另写一个 `major < 11` 的第二把尺。旧的 `loadPostgresFunctions/Procedures` 保留为 `major=0`（未知 ⇒ 现代写法）的薄包装，既有闸门不动。
+
+**闸门 5 条**：`TestParseServerMajorPerDialect`（14 格：四家 ＋ MariaDB 两种串 ＋ 未知引擎 ＋ 空串/垃圾串）／`TestCapabilityTableByVersion`（15 格：三档 × 三动作 ＋ "没写的动作按能做"）／`TestDetectServerInfoUsesDialectProbes`（四家探测语句 ＋ **Oracle 候补真走到第二条** ＋ 无结果不抛错）／`TestLoadPostgresRoutinesSwitchesSQLByVersion`（现代/低版本两条 SQL 的**互斥**：低版本查询里不许出现 `p.prokind`，现代查询里不许出现 `proisagg`；PG 10 的过程**零查询**；未知版本走现代档）／`TestEnsureServerInfoCachesPerProfile`（同资产只探一次 ＋ 没探过的资产读出来是 0）。
+
+**变异 7 颗，逐条真跑**：C1 PG 例程门槛写成 12 ⇒ 红 1（**期望表第一版多写了一格**：装载器闸门喂的是 15 与 9，门槛改成 12 两边结论不变 ⇒ 实跑纠正）；C2 未知当老版本 ⇒ 红 2；C3 `server_version_num` 不除 10000 ⇒ 红 3（解析表 ＋ 探测闸门 ＋ 缓存闸门全中，都是真后果）；C4 MariaDB 兼容前缀照第一段读 ⇒ 红 1；C5 低版本仍选 `prokind` ⇒ 红 1；C6 PG 10 的过程照旧发查询 ⇒ 红 1；C7 缓存失效（每次展开都探）⇒ 红 1。
+
+**一条落地时被自己的闸门抓到的错**：能力表第一版把 PG 的 `capLoadMore` 和 `capRoutineCategories` 并成一条 `>= 11`，于是 **PG 10 被判成"不能分页"**（PG 一直有 `LIMIT/OFFSET`）。`TestCapabilityTableByVersion` 里那一格当场红，改成分开两档。这条记在这里是因为它正是"能力表要有判据"的理由。
+
+**§8.3 全量实跑（2026-09-28，Go 1.20.14）**：`gofmt -l internal cmd` 无输出、`go vet` amd64＋386 零告警、`go test ./... -count=1 -v` **15 个包全绿、0 FAIL**，top-level **PASS 1011 ＋ SKIP 8 ＝ 1019**（上一批 1006＋8，净增 5 ＝ 本批新闸门函数数）、一级 291 ＋ 二级 24 ＝ 嵌套 **315**（不变）、`sql_query` `ok 154.983s`（**本机负载**：同一天轻载轮次 62～95 秒）；`themecheck` **116 项 PASS / 0 FAIL**（探测与表都在进程内，无像素面）。
+
+**未闭合**：① **实机**——四家的探测语句各要在一台真服务器上跑一次，尤其 Oracle 的两条候补与 MariaDB 的串（见 §10.3 第 ㉙ 组）；② `capLoadMore` 与 `capProcedureOutParams` **今天还没有消费者**（分页在四期、PG 14 那格是给过程弹窗以后用的）——它们是**先立档**，不是已生效的开关；**同日订正：`capLoadMore` 当天就有消费者了**（§6.21.22 的分页按它分档：能力表为假 ⇒ 四个分类一次全取），`capProcedureOutParams` 仍空着；③ 权限那一级（第三级）仍走被动路径。
+
+#### 6.21.22 四期落地记录（第一件）：分类文件夹的「加载更多…」（2026-09-28，**未发版**）
+
+**范围**：§6.21.17 三件里的第一件（顺序按 §6.21.18 ⑥：能力表之后就是它）。要除的病是**静默截断**——四个分类文件夹原先一律 `ORDER BY name` 且**无 `LIMIT`**，几千张表的库一次把行全建出来（内存与帧时间都吃在这里），而"用户看到的是不是全部"在那条路上根本没有判据。
+
+**改法（新文件 `schema_paging.go` ＋ 14 个装载器分页化 ＋ 一处分发改造 ＋ 一处路由）**：
+
+- `schemaPage{Offset, Limit}`，`Limit == 0` 表示**不分页**（老行为：能力表说这台服务器不能分页时走这一档）；
+- `pageClause(typ, p, firstArg)` 只负责"某家怎么拼窗口"，`firstArg` 是**下一个可用占位符编号**（MSSQL 与 Oracle 的编号要跟着已有参数走：schema 占了 `@p1`，分页就得是 `@p2/@p3`）；
+- `probe()` 交回"**多取一行**"的窗口，`trimSchemaPage` 把那一行收成 `hasMore` 判据。**刻意不在 SQL 里发 `COUNT`**：MySQL 5.7 没有窗口函数，`COUNT(*) OVER ()` 在那一家直接是语法错；多取一行的代价是驱动侧一次多余的行还是远小于一条 COUNT 往返；
+- `loadCategoryPageFor` 是四个分类 → 四个装载器的**唯一映射**（初次展开与加载更多共用它），`view.go` 里原先那 16 个逐方言 `case` 收成一处；
+- `withSchemaMoreRow` / `countSchemaObjects`：那一行由父文件夹复制出连接与作用域，**数对象时不算它**（它是下一页的 offset，多算一行每页都会跳过一条）；
+- `startSchemaLoadMore`：offset 从已加载条数续、结果是**追加**（不重载整层 ⇒ 用户已经展开的子节点一个都不动），世代校验与回执走 `startLoadNode` 那条链路；
+- `toggleSchemaNode` 里加 one-branch 路由：那一行不是可展开节点，点击落到**父文件夹**（节点上没有父指针）。
+
+**三条口径**：① 单页 **200**（`schemaPageSize`）。**这里与已拍板的一条有出**：§6.21.18 ⑤ 拍的是"单页 200、命中上限 500，**两处共用同一格常量**"，而落地时 500 那一件（服务端搜索）还没写，本批只立了 `schemaPageSize` 这一格。**我的判断是两处不该共用一格**——一个是"每次取多少行"（取数窗口，与手感有关）、一个是"最多显示多少条命中"（结果集上限，与代价有关），一个改另一个跟着变是耦合；等四期第二件落地时按这条重议，**不按已拍原文硬凑**。② 不能分页的服务器（`capLoadMore` 为假）**退化成一次全取**、不是静默少给——`capLoadMore` 至此有了第一个消费者；③ 那一行是**虚拟行**（`NodeType: "more"`）：不进 `Count`、不进补全实体、右键**不出菜单**（`schemaMenuItems` 按 `Kind` 认不出它 ⇒ 空菜单走 `layoutSchemaMenu` 的自动收起，不是留一个空浮层）。行右端的文案是"已加载 N 条"（走既有 `schemaRowDesc`，与徽标同一条取用链）。
+
+**闸门 8 条**（新文件 `schema_paging_test.go`）：纯函数 3（四家窗口片段与绑定值**同序**／裁剪探测四格：正好一页、多一行、不满一页、不分页不做任何裁剪／那一行的构造与计数）+ 驱动 2（四家装载器各一条：分页片段真进 SQL 且绑定值对得上；**扫描闸门**：14 处 `pageClause` 调用点逐一要求 `probe()`）+ 白盒 3（首页/次页窗口随能力表分档／追加语义：offset 从已加载条数续、兄弟节点一个不动、翻到头那一行消失／那一行的行路径路由与计数）。PG 的 `LIMIT $2 OFFSET $3` 绑的是 (limit, offset) 而 MySQL 的 `LIMIT ?, ?` 是 (offset, limit)——这是本批最容易写错的一格，两条驱动闸门都专门用**不同的两个数**取窗口。
+
+**三条被自己的闸门抓出来的缺陷**（都出在本批新写的代码里；落记录时已修，各有一条闸门钉住）：
+
+1. **那一行永远不消失、还会越翻越多**：`withSchemaMoreRow` 原来只做 `append`，而追加路径把 `folder.Children`（里面已经带着上一轮那一行）原样递回来 ⇒ 翻到头也去不掉。修法：重建时**先滤掉**来的 `schemaNodeMore` 行，并按滤完的条数写"已加载 N 条"。
+2. **点那一行是死路**：回查父文件夹用了 `schemaNodeAtPath`——它是**刷新那套路径口径**（`/库/表`，前导斜杠、不含 `root` 段），而点击拿到的是**渲染器那套行路径**（`root/连接/库/表`）。两套口径只差前缀，但一条也匹配不上 ⇒ `parent == nil`、点击毫无反应（且不报错）。修法：新 `schemaNodeByRowPath`（口径与 `flattenSchemaChildren` + `schemaPathSegment` 一致）并把这层差别写进注释——**这是"回查"类代码最容易踩的坑，两套口径在全仓各有一批使用者**。
+3. **只有第一页能看见**：装载器把 `page` 原样交给 `pageClause`，没有 +1 探测 ⇒ `trimSchemaPage` 永远判 `hasMore=false`，那一行**根本不出现**（用户看到的是被静默截断的 200 行）。修法：`page.probe()` 落到 14 处调用点，并补一条**扫描闸门**把每一处都钉住——四家的驱动闸门只走得到 4 处，漏掉剩下 10 处同样是静默。
+
+**变异 4 颗，逐条真跑、各归其位**：M1 不滤旧的那一行 ⇒ 红 2（纯函数那条 ＋ 追加那条）；M2 回查改回 `schemaNodeAtPath` ⇒ 红 1（正是缺陷 2）；M3 只拆掉 MSSQL 表装载器的 `probe()` ⇒ 红 2（扫描闸门点名 `view.go:2669`、驱动闸门报 `[dbo 200 200] want [dbo 200 201]`）；M4 追加改成替换 ⇒ 红 1（"第一页那 200 条一条都不能少"）。脚本 `finally` 还原后八条闸门复跑全绿。
+
+**§8.3 全量实跑（2026-09-28，Go 1.20.14）**：`gofmt -l internal cmd` 无输出、`go vet` amd64＋386 零告警、`go test ./... -count=1 -v` **15 个包全绿、0 FAIL**，top-level **PASS 1019 ＋ SKIP 8 ＝ 1027**（上一批 1011＋8，净增 8 ＝ 7 条分页闸门 ＋ 1 条扫描闸门）、一级 291 ＋ 二级 24 ＝ 嵌套 **315**（不变）、`sql_query` **PASS 441 ＋ SKIP 7**、`ok 134.215s`；`themecheck` **116 项 PASS / 0 FAIL / 22 图**（本批一个新控件都没加：那一行与既有文件夹行同构，且对象树面板不在离屏夹具里 ⇒ 无像素面）。
+
+**未闭合（四条）**：① **实机**——四家的分页片段一次真库都没跑过（尤其 MSSQL 2012 与 Oracle 12c 这两档的语法边界、以及低版本服务器退化成"一次全取"时状态栏怎么说），见 §10.3 第 ㉚ 组；② §6.21.17 方案里那句"总数大于一页时状态栏给**还有 N 条未加载**"**没做**——要那个总数就得再发一条 COUNT，与本批"多取一行比 COUNT 便宜"的口径直接冲突，**记在这里以免被当成漏做**（真要做，建议改成"再点一次才知道还有没有"，或者把总数缓存在文件夹上）；③ 文件夹名带进度（`表 (Tables - 1..200 / 5000)`）那档文案**同因未做**，行右端只写"已加载 N 条"；④ 四期的后两件（服务端名字搜索、范围选择器）仍没动代码。
+
+#### 6.21.23 四期落地记录（第二件）：服务端名字搜索（2026-09-28，**未发版**）
+
+**范围**：§6.21.17 三件里的第二件（顺序按 §6.21.18 ⑥：它排在「加载更多」之后、范围选择器之前）。要除的病是**为一个名字把几千个名字搬回来**：那条路是反过来的——搜索框一有字就把**所有**可加载分支整枝取回来，再在客户端用 `strings.Contains` 过滤（`schema_filter.go`）。
+
+**改法（新文件 `schema_search.go` ＋ `schemaPage.NamePattern` ＋ 14 个装载器各加一句 ＋ 搜索路径三处）**：
+
+- `schemaSearchPattern(raw)`：trim、两端加 `%`、把 `!`／`%`／`_` 三个字符**按字面量转义**（用户输入的名字里 `_` 是常态，当通配符会静默多出一堆 `ICD10XCODE`）；
+- `nameSearchCondition(typ, column, pattern, firstArg)`：**PG 用 `ILIKE`，其余三家统一 `LOWER(列) LIKE LOWER(值)`**——不是审美：MySQL 与 MSSQL 的大小写敏感性跟着 collation 走、Oracle 默认敏感，写 `LOWER()` 是把语义钉在语句里，而不是钉在"那台服务器碰巧怎么配的"上。四家都带 `ESCAPE '!'`：不用反斜杠是因为它在 MySQL 的字符串字面量里还要再翻一倍，而且随 `NO_BACKSLASH_ESCAPES` 变义；
+- `schemaSearchPage(query)`：offset 0、上限 `schemaSearchHitLimit`（500）、带上模式；装载器里 `page.probe()` 照旧多取一行，用来判"这一路是否已被截断"；
+- 14 个装载器各加一句 `appendNameSearch(...)`（两个 MSSQL 装载器的 WHERE 是可选的，它们自己判 `WHERE`/`AND`）；PG 例程的**两档查询**（现代／低版本）共同尾巴 `loadPostgresRoutineRows` 里加，两档不会各拼一份；
+- `loadCategoryPageFor`（分类的**唯一**分发入口）在搜索档给命中行打 `NameMatch`——**打标只在这一处**，装载器不管这件事；
+- `branchMatches` 认这一格：服务端判定的命中**不许**再过一次客户端的 `Contains`（口径原文：一条名字大小写不匹配、但服务端 `ILIKE` 认的记录必须出现在结果里）；
+- 搜索路径三处：取页用 `schemaSearchPage(v.schemaSearchLast)`；回投带 `searching`（标 `SearchFilled`）与 `truncated`（状态栏）；`dropSearchFilledBranches` 在**清空搜索框**与**换搜索词**两条路上把命中子集退回未加载。
+
+**三条口径**：① **只搜名字，不搜定义**（搜定义要全表扫，§6.21.17 已明确不做）；② **命中上限是总数**：单条查询 500（+1 探测）**再**在合并处按总数裁 500——树是按 schema 分叉的，四个分类 × 很多个 schema，每一路都能各自回满 500 条，只靠单条查询的上限挡不住；超限状态栏说"搜索命中超过 500 条，只显示前 500 条，请缩小范围"；③ 为什么必须有 `SearchFilled`：搜索只把**命中行**挂进分类文件夹，而那个文件夹会被标成 `Loaded`——不退的话，用户清掉搜索框之后看到的是一个"加载完了但只有几条"的表分类，而且再展开也不会补（`Loaded` 为真就不重取）。
+
+**闸门 9 条**（新文件 `schema_search_server_test.go`）：纯函数 4（模式的转义与 trim／四家条件片段与绑定值同序／总数裁剪四格／`NameMatch` 双向：**同一条名字不含查询词的节点，只有这一格能把它判成命中**）+ 驱动 1（四家各挑一条分类装载器 + PG 低版本那一档，走 `loadCategoryPageFor` 而不是裸装载器——**打标在那一处做，绕开它就等于闸门只验自己搭的半条路**；另配一条负对照断"非搜索档的 SQL 里不许出现 LIKE、也不许打标"）+ 白盒 3（`SearchFilled` 只标分类、撞上限时状态栏有话说／`dropSearchFilledBranches` 只退被搜过的那几支／**清空与换词这两条路上真的调了它**——纯函数闸门验不到"没人调"）+ 接线 1（源码扫描：全局搜索那一处必须把搜索页交给装载器，且不许再退回 `schemaPage{}` 整份取）。
+
+**变异 6 颗，逐条真跑、各归其位**：M1 下划线不转义 ⇒ 红 1；M2 PG 退回 `LIKE` ⇒ 红 2（条件表 ＋ 驱动）；M3 总数不裁 ⇒ 红 1；M4 客户端不认命中标 ⇒ 红 1；M5 分发入口漏掉打标 ⇒ 红 1；M6 清空搜索框不退回 ⇒ 红 1（只红"清空"那条子用例——换词那条路上还有一处调用，变异只拆了一处，红得对）。脚本 `finally` 还原后九条闸门复跑全绿。
+
+**§8.3 全量实跑（2026-09-28，Go 1.20.14）**：`gofmt -l internal cmd` 无输出、`go vet` amd64＋386 零告警、`go test ./... -count=1 -v` **15 个包全绿、0 FAIL**，top-level **PASS 1028 ＋ SKIP 8 ＝ 1036**（上一批 1019＋8，净增 9 ＝ 本批新闸门函数数）、一级 293 ＋ 二级 24 ＝ 嵌套 **317**（＋2 是本批那条带两个子用例的调用点闸门）、`sql_query` `ok 124.613s`；`themecheck` **116 项 PASS / 0 FAIL / 22 图**（没有新控件，搜索框与行表都是既有的）。
+
+**未闭合（四条）**：① **实机**——四家的 `LOWER()/ILIKE + ESCAPE '!'` 组合一次真库都没跑过（尤其 MSSQL 在区分大小写 collation 的库上、Oracle 的 `ESCAPE` 语法、MySQL 5.7 的 `information_schema` 上 `LOWER()` 的表现），见 §10.3 第 ㉛ 组；② **范围选择器（第三件）没做**——所以今天的目标集仍是"**已物化树上未加载的分支**"：搜索能下推到服务端，但**只覆盖用户已经展开到的那几支**，"当前库／连接内全部库"那种起点要等第三件；③ 上限裁剪按**遍历顺序**取前 500 条：同一个词在同一棵树上两次搜结果稳定，但换一棵树（或换一次展开顺序）留下的可能是另一批 500 条，界面上的"前 500 条"不是"最相关的 500 条"（也没有相关性可言）；④ 搜索仍**不下钻**到列／索引（§6.21.11 的口径未变，`schemaSearchLoadable` 的名单一个字没改）。
+
+#### 6.21.24 四期第三件方案：搜索范围选择器（2026-09-28 立项；**已按建议档落地：§6.21.25**）
+
+**为什么要单独立一节**：§6.21.17 原来写的"默认档取 `当前 Schema`，与今天的隐式行为一致"这半句已被取证推翻（订正写在那一节里）：今天的搜索是**全部连接 × 全部库**——未加载的连接／库／schema 会被递归一路展开到底、逐个分类下发名字查询。所以第三件是**收窄**，不是扩展；它的价值在于"让默认范围可控、把跨库成本交到用户手上"。
+
+**一、落点与控件**
+
+- 位置：筛选框那一行现在只放一个输入框（`view.go:4595-4604`）。改成横向 Flex：`[档位选择器 | 输入框]`。
+- 控件：用现成的 `components.SelectBox`（有当前值、方向键/Home/End/回车、整窗收起，`select_box.go:23`），**不用** `ActionMenu`——那一份在注释里明确写着"与 SelectBox 的区别是它没有「当前值」"（`action_menu.go:28`），档位是"选了个值"，不是"做了一次动作"。
+- 宽度预算：面板宽 `v.schemaWidth` 夹在 160~480dp（`view.go:4555-4561`），输入框宽度现在是 `width - 20`（`:4564`）。改成分给选择器（建议 96dp）与间距之后，**160dp 档只剩约 36dp 给输入框**——不可用。窄档行为要定一条（建议：面板窄于 240dp 时选择器收成一颗只写"库／Schema"两三个字的紧凑按钮，或把选择器整体挪到输入框下一行）。**这一条只有实机判得**（见文末实机组）。
+- 状态：`View` 加两格（档位下标 + `SelectBox` 实例），与 `schemaSearch`（`:375` 字段、`:565` 占位与宽）并列；两格都只在 UI 线程读写，不需要锁。
+
+**二、"当前"的真值只有一处（不新建第三处）**
+
+- 直接读 `v.activeScope`（`view.go:82`）：单击树上任何一行都会经 `setActiveScope`（`:5565`）更新它，页签换资产/库时还会被整体清写（`:3186`／`:3207`／`:3254`）——于是"档位跟着用户最后点的那一处走"，与树上高亮天然一致。
+- `activeScope.Connection == ""` 时退回 `selectedProfile()`（`:865`）：只拿得到连接，库/Schema 留空 ⇒ 一、二档此时**不可用**（选项禁灰 + 状态栏说一句"先在树上选一个库或 Schema"），三档仍可用。
+- **不**去读页签的 `page.Database/page.Schema`：那是"这条语句往哪跑"的作用域（§6.14.1 ②），与"在哪儿找对象"是两件事；把它当搜索范围的真值会让"切页签顺手换掉搜索范围"。
+
+**三、三档在四家的落地（按方言裁剪选项）**
+
+| 档 | MSSQL | PostgreSQL | MySQL | Oracle |
+|---|---|---|---|---|
+| ① 当前 Schema | schema 下四个分类 | 同 | **无 schema 层** ⇒ 与 ② 同义 | schema(=用户) 下四个分类 |
+| ② 当前库 | 库下所有 schema | 同（每库一条连接） | 库下四个分类 | **无库层** ⇒ 与 ③ 同义 |
+| ③ 连接内全部库 | 连接下所有库 | 同 | 同 | 文案改「连接内全部 **Schema**」 |
+
+建议按方言**裁剪**选项而不是画一个选不动的档：Oracle 只出「当前 Schema／连接内全部 Schema」两项、第三档文案随方言变；MySQL 只出「当前库／连接内全部库」两项（库即 schema，两项之间的"当前 Schema"没有意义）。
+
+**四、范围怎么进到取数链路（本方案的核心，最小改动）**
+
+不新建"从某个库出发收 targets"的第二套遍历——给现有递归**加一条作用域谓词**：
+
+- `type schemaSearchScope struct{ Connection, Database, Schema string }`，**空字段＝不限制**；
+- 纯函数 `allows(n *SchemaNode) bool`：**节点该格为空就放行**（连接节点上没有库名、库节点上没有 schema 名——信息不全时不能凭空格把它判出局），非空则必须与档位相等；
+- 两处接上：`collectSchemaSearchTargets`（`:2255`）收 targets 时过滤；`collectSchemaSearchUpdates`（`:2171`）**下探孩子时也过滤**——后者才是省钱的那一步：连接节点被放行 → 取回库列表 → **只对命中的那个库下探**，其余库一条查询都不发（否则"当前库"只是把结果滤掉、钱照花）。
+- 三档就是三组字段：① `Connection+Database+Schema`；② `Connection+Database`；③ `Connection`。（与第三节的裁剪同源：Oracle 的 ②③ 同义、MySQL 的 ①② 同义。）
+
+**五、顺手修两处既有缺口（都在本件范围内）**
+
+1. **分页 × 搜索的静默漏搜**（§6.21.23 记的那条）：`Loaded=true` 但仍 `HasMore=true` 的分类（只装了第一页 200 条）不在 targets 里（`collectSchemaSearchTargets` 的 `!node.Loaded` 那一格），它的第 201 条起既不在树里、也不会被查 ⇒ **搜不到，且不报错**。处置：搜索档把这类分类也当目标，条件从 `!Loaded` 放宽成 `!Loaded || (搜索档 && HasMore)`，**整支重查**（带名字条件）并替换 children、标 `SearchFilled`（清空搜索时与别的命中子集一起退回未加载）。代价写清：用户此前"加载更多"翻出来的页数，在搜索期间与清空之后都不保留（回到第一页）。
+2. **`dropSearchFilledBranches` 没清 `Expanded`**（schema_search.go）：清空搜索框后那些分类是"展开着但没有孩子"，要点两下才恢复加载。修法一行（连 `Expanded` 一起复位）。
+
+**六、被搜索物化出来的容器要不要退**
+
+- 现状：搜索会把沿途容器（库／schema／分类）物化并置 `Expanded=true`（`applySchemaSearchUpdates` 对每条 update 都这么写）。清空搜索后树上多出一堆摊开的节点——今天的全树搜索更严重，收窄后也还在（一次搜索至少把"当前连接"摊开）。
+- 建议：给容器加一格 `SearchOnly`（"这层是搜索物化的、用户没手动碰过"），清空搜索时与分类的命中子集一起退；用户在树上**手动点过**（`toggleSchemaNode`）的容器撤掉这一格。不做也能用，但"搜一次树全摊开"会被当成缺陷报回来。
+
+**七、PG 的多库成本与"一轮连接缓存"（建议做）**
+
+- 事实：跨库节点每次加载都现拨现关（`metadataNeedsScopedDial` `view.go:1797`／`metadataDBFor` `:1815`），一轮"连接内全部库"的搜索在 12 库 × 3 schema 的 PG 上 ≈ **156 次登录**（按代码推算：每库 1 次 schema 列表 + 每 schema 4 次分类，全都要各自拨号）。
+- 建议：搜索**这一轮之内**按库复用一条连接（同一轮里同库只登录一次），轮次收尾/取消时统一关。落点：给 `metadataDBFor` 加一个 `ctx` 形参（三个生产调用点 `view.go:2376`／`:2466`／`schema_paging.go:313` 都已经有 ctx），搜索轮把 `map[库]*sql.DB` 放进 ctx、`metadataDBFor` 见到就用。**不进热池**（内存红线不变：这份缓存只活一轮，收尾即关）。
+
+**八、闸门计划（落地时按仓库硬规矩逐条做）**
+
+- 纯函数：`allows` 表驱动（四家 × 三档 × "空字段放行"）／档位→选项裁剪表（Oracle 两项文案、MySQL 两项）／"当前"解析（activeScope 有值、空则退回资产）。
+- 白盒：三档各一条 targets 断言；**"连接未加载时只对命中的库下探"**（用计数闭包当 loader，断"发了哪些库的查询"——这条正是第四节那句"否则钱照花"的判据）；第五节 1 的 `HasMore` 分类进 targets；第六节的容器随清空一起退。
+- 跨帧：点选择器 → 选一档 → targets 变化（不碰真库，用计数闭包）；窄面板（160dp）下两款控件都还排得开（只到"不崩"级别，观感留给实机）。
+- 负对照：把"当前"换成"永远当前资产" ⇒ 应红；**只过滤收 targets、不下探过滤** ⇒ 应红（必须能让"当前库"那条红，否则这两条闸门分辨不出"滤结果"与"少发查询"）。
+- 接线：源码扫描（搜索入口用的是带谓词的那两颗，不是裸 `collectSchemaSearchTargets(root)`）。
+
+**明确不做**：搜定义、不下钻列／索引（§6.21.11 口径不变）；每档独立命中上限（仍是总数 500）；档位不落设置文件（见待拍 ⑦）；第三件**不做跨连接**（"连接内全部库"就是字面意思——一条连接之内；今天那种"跨全部连接"的宽范围随本件一并收掉）。
+
+**待拍（八条）**：
+
+| # | 事项 | 我的建议 |
+|---|---|---|
+| ① | 默认档取哪一档 | **连接内全部库（当前连接）**：最接近今天的命中范围（今天还多一层"跨连接"），换档位是优化不是修复；选"当前 Schema"会把用户已经习惯的"随便搜全服务器"削掉，属于行为变更，不建议当默认 |
+| ② | Oracle 的第二档 | 不出现（无库层），第三档文案改「连接内全部 Schema」 |
+| ③ | MySQL 的第一档 | 与第二档合并显示为「当前库」（库即 schema） |
+| ④ | 分页缺口的处置 | 整支重查（第五节 1），代价是"翻过的页数不保留" |
+| ⑤ | 一轮连接缓存 | 做（第七节：PG 多库从 N×5 次登录降到 N 次） |
+| ⑥ | 容器的 `SearchOnly` 退回 | 做（第六节），否则"搜一次树全摊开" |
+| ⑦ | 档位要不要记住 | 只在进程内记（不写设置文件，与"参数值不落盘"同一取向） |
+| ⑧ | "当前"的真值 | `activeScope` 优先、空则退回 `selectedProfile()`（第二节）；**不**读页签的库/Schema |
+
+**2026-09-28 拍板：下表八条全部取建议档**（动工前逐条确认过），落地记录见 **§6.21.25**。
+
+**实机项（落地时补 §10.3 第 ㉜ 组）**：① 三档各自"命中范围对不对"（选"当前库"时不该出别的库的对象；选"当前 Schema"时不该出别的 schema 的）；② 选择器在窄面板与 150%/175%/200% 缩放下的排布（这一条只能眼睛判，像素闸门够不着对象树面板）；③ Oracle 的档位文案与两档语义；④ PG 上"连接内全部库"一轮的观感（是否明显慢——它与第七节的缓存是否生效同一条判据）。
+
+**本方案不含任何代码改动**（本节只有取证与设计）；落地时按仓库硬规矩：每条新行为一条闸门、每条"不该发生"的断言配真负对照、实机项按 `DBOPS_LIVE` 约定补 §10.3。
+
+#### 6.21.25 四期落地记录（第三件）：搜索范围选择器（2026-09-28，**未发版**；待拍八条**全部按建议档拍定**）
+
+**范围**：§6.21.24 的方案。八条待拍在动工前逐条确认、全部取建议档（默认档＝连接内全部库；按方言裁剪档位；分页缺口整支重查；分页缺口以外两处顺手修；"当前"取 `activeScope`；PG 一轮连接缓存做；容器 `SearchOnly` 退回做；档位只在进程内记）。
+
+**落地（新文件 `schema_scope.go` ＋ 取数链路三处 ＋ 界面一处）**：
+
+- **作用域与谓词**：`schemaSearchScope{Connection, Database, Schema}`（空字段＝不限制）＋ `allows`——**节点该格为空就放行**（连接上没有库名，不能凭空格判它出局）。三档折成三格：第三档只钉 Connection、第二档再钉 Database、第一档再钉 Schema；方言不成立的那一格主动清空（Oracle 无库层、MySQL 无 Schema 层）。
+- **档位表按方言裁剪**（`schemaSearchScopeOptions`）：Oracle 两项（第三档文案改成「连接内全部 Schema」）、MySQL 两项（库即 schema，与第二档合并）、MSSQL/PG 三项；**还没在树上点过任何一行时只剩第三档**（一二档没有可钉的库/Schema）——这就是"置灰"在本仓的做法：不可用的档不出现在选项里，并在下拉打开时用状态栏说一句为什么。
+- **谓词进递归（两处都要）**：`collectSchemaSearchTargets(root, scope)` 收 targets 时过滤；`collectSchemaSearchUpdates(ctx, targets, load, allow)` **下探孩子时也过滤**——后者才是省钱那一步（连接放行 → 取回库列表 → 只对命中的库下探，其余库一条查询都不发）。
+- **"当前"只有一处真值**：`v.activeScope`（点连接/库/schema/对象都会更新它，`selectDatabaseNode` 也写），为空时退回 `selectedProfile()`（只给连接）。
+- **界面**：筛选框那一行改成 `[SelectBox | 输入框]`，选择器走 `components.SelectBox`（有"当前值"语义）；宽度取主题新令牌（`ScopeSelectorWidth 96`／`Compact 64`／`MinPanel 240`），**窄面板只换文案不换行**——行高不动，`listOriginY` 与右击菜单的纵向定位一个字都不用改。
+- **换档＝重搜**：`schemaScopeDirty` 让"同一查询串"也重新过一遍防抖窗口（`schemaSearchAdvance` 的判据从"值变了"扩成"值变了 ∨ 档位变了"），换档时旧结果作废（退回命中子集 + 作废在途那一轮）。
+- **顺手两修**（都在方案里点名）：① **分页 × 搜索的静默漏搜**——`Loaded && HasMore` 的分类也进 targets（数据不全 ⇒ 整支重查），否则第 201 条起搜不到且不报错；② `dropSearchBranches` 连 `Expanded` 一起复位（原先留下的"展开着但没有孩子"要点两下）。
+- **容器退回**：新标记 `SearchOnly`（搜索顺手物化、用户没手动碰过的连接/库/schema），清空搜索或换档时与分类的命中子集一起退；用户在树上手动 toggle 过的容器撤掉这一格（`toggleSchemaNode` 里清）。`isSchemaSearchContainerNode` 只管这三类——`table` 那一层搜索不下钻，真被物化也是用户自己展开的。
+- **PG 一轮连接缓存**：`metadataDBFor` 加 ctx 形参（3 个生产调用点都已有 ctx），轮次把 `map[库]*sql.DB`放进 ctx；同轮同库只登录一次、收尾（含被取代取消）统一关。**不进热池**（那份缓存只活一轮，内存红线不变）。
+
+**闸门 9 条新 ＋ 2 条既有扩**（新文件 `schema_scope_test.go`）：纯函数 3（谓词九格含"空字段放行"与 nil／档位表按方言裁剪六格／档位折叠五格）＋ 收集与下探 2（**范围外的库一条查询都不发**：判据是加载器被问到过哪些节点，配一条"无范围时 d1 会被问"的负对照；分页不全的分类进 targets、完整加载过的不进）＋ **端到端 1**（走 `maybeStartGlobalSchemaSearch` 整条路：防抖→收集→协程→回投，只把真拨号换成计数器——`View.schemaSearchLoadOverride` 注入点，先例 `ChooseSaveFile`）＋ 界面状态 2（档位表随方言与"有没有选中"重建、换档作废旧轮并标重搜／换档之后同一查询串在窗口到点时确实再发一轮）＋ 连接缓存 1（同轮同库复用、不跨库共用、收尾关掉、无缓存时现拨现关）＋ 既有两条扩（`dropSearchBranches` 两类标记与 `Expanded`；`applySchemaSearchUpdates` 的容器标 `SearchOnly`）＋ 接线扫描扩（三处新接线＋"不许再用不带范围的老入口"）。
+
+**变异 6 颗，逐条真跑**：M1 谓词去掉"空字段放行" ⇒ 红 2；M2 Oracle 不再裁剪第二档 ⇒ 红 1；M3 **把下探谓词写死成全放行** ⇒ 红 1（**这条只有端到端那条闸门抓得住**：直接在闸门里重组取数链路的写法对它是绿的——正是"闸门在自己家里重抄生产接线"那条老账，所以这一件特意留了注入点让闸门走生产入口）；M4 分页不全的分类不再当目标 ⇒ 红 1；M5 清空时不退容器 ⇒ 红 1；M6 一轮连接缓存不生效 ⇒ 红 1。脚本 `finally` 还原后全部闸门复跑全绿。
+
+**§8.3 全量实跑（2026-09-28，Go 1.20.14）**：`gofmt -l internal cmd` 无输出、`go vet` amd64＋386 零告警、`go test ./... -count=1 -v` **15 个包全绿、0 FAIL**，top-level **PASS 1037 ＋ SKIP 8 ＝ 1045**（上一批 1028＋8，净增 9 ＝ 本批新闸门函数数）、一级 293 ＋ 二级 24 ＝ 嵌套 **317**（不变）、`sql_query` `ok 149.021s`；`themecheck` **116 项 PASS / 0 FAIL / 22 图**（选择器在对象树面板里，而那块面板不在离屏夹具里 ⇒ 无像素面）。
+
+**未闭合（三条）**：① **实机**——三档各自的命中范围、选择器在窄面板与 150%/175%/200% 缩放下的排布、Oracle 的两档文案、PG 上"连接内全部库"一轮的观感（是否明显慢），见 §10.3 第 ㉜ 组；② **跨连接搜索没有了**（这是有意的收窄）：第三件落地后搜索只覆盖**当前连接**，今天那种"一个词搜遍所有资产"的宽范围随本件一并收掉——若现场反馈需要，做法是再加一档「所有连接」，但那要重新拍板（它等于恢复今天的行为）；③ **档位不落盘**（拍板 ⑦）：重启回到默认档，用户每次都要重选——如果现场嫌烦，改成"记在设置文件里"是另一笔（要连隐私口径一起看）。
 
 ### 6.22 共享配置的两道写入防护：原子改名与同机互斥（2026-09-26 追记，**代码早已落地，本节是覆盖核对而非方案**）
 
@@ -9140,7 +9674,7 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
   末行那句隐私说明（`:342`，`MaxLines = 2`）会不会把后半句"不写进设置文件"截掉。
   离屏夹具停在 `len(v.pages)==0`、SQL 工具栏整条不排版，themecheck 那 22 张图里没有这块画面（§6.20.14 里
   "净增 0 图／0 项"的那个理由）⇒ 这一项只有眼验。
-- **导出流式写出（§6.20.15，代码已进副本、产物未出，2026-09-28）实机两项＋一眼验，都不需要凭据**：
+- **导出流式写出（§6.20.15，随 `1.19.0+ui` 出产物，2026-09-28）实机两项＋一眼验，都不需要凭据**：
   4 条新闸门与 5 颗变异全在进程内（记录型 writer 数写次数、读回 xlsx 逐格比、拆 zip 看存储形式），
   **一次真库都没连过**；A/B 内存数字是在**进程内探针**里量的（同一夹具两臂），探针跑完即删。
   ① **真机大结果集导出的峰值**：选「不限」行数或 10000 行上限跑一条宽表查询，导出 XLSX 与 XLS（CSV 本来就是流式，
@@ -9152,7 +9686,7 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
   XLS 仍是「HTML 表格改名成 .xls」那条老路，Excel 打开时的安全提示与旧版一致。
   ③ **一眼验（不碰库）**：导出到小盘（`os.TempDir()` 所在盘只剩几百 MB）时，excelize 的临时文件会随导出体积长起来——
   失败时状态栏那句「导出失败: …」读不读得懂（本批没改文案）。
-- **对象树表下子层（§6.21.11，一期第一切片＝MSSQL 的列／索引／约束，代码已进副本、产物未出，2026-09-28）实机四项，都不需要新凭据**：
+- **对象树表下子层（§6.21.11，一期第一切片＝MSSQL 的列／索引／约束，随 `1.19.0+ui` 出产物，2026-09-28）实机四项，都不需要新凭据**：
   13 条新闸门（纯函数＋脚本化驱动＋跨帧点击）与 8 颗变异全在进程内，**一次真库都没连过**——
   「发出去的目录 SQL 与绑定值」被钉住了，但「真库回来的是什么」只有实机能验。
   ① **对着真 MSSQL 逐条看**：列的类型与可空（`nvarchar(50)`／`varchar(MAX)`／`decimal(18,2)` 这些是不是你认得的样子）、
@@ -9167,7 +9701,139 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
      原文先写"PG／MySQL／Oracle 三家"、再改成"MySQL／Oracle"、最后改成"只剩 Oracle"；**四家齐之后没有"不支持的方言"可当对照**，
      这个位置的负对照已经换成**「连接名查不到时不画箭头」**（`TestSchemaTableExpanderIgnoresUnresolvableConnection`，见 §6.21.14）——
      实机就照那条验：把某个资产的连接名改掉，树上那张表应当没有箭头、也不会报错。
-- **对象树表下子层（§6.21.12，一期第二切片＝PostgreSQL，代码已进副本、产物未出，2026-09-28）实机四项，不需要新凭据**：
+- **导出保存框与页脚进度（§6.20.16，2026-09-28 落地，未发版）实机五项，都不需要凭据**：
+  8 条新闸门与 7 颗变异全在进程内，**验的是「选中的路径被用在哪儿」与「页脚文本怎么算」**——
+  **原生框本身，进程内一条也验不到**（它在另一个进程里跑 `GetSaveFileNameW` 的模态循环），所以这一组只能人验。
+  ① **框弹得出来、不冻界面**：点「导出」，保存框出现的同时主窗口**仍能重绘**（这是走辅助进程的全部理由——
+     若冻住，说明哪天有人把它挪回 UI 线程了）；框的**初始目录**第一次是 `~/Downloads`（目录不存在时会先建），
+     之后是**上一次真正落盘的目录**，关掉程序重开则回到 `~/Downloads`（这条目录**刻意不落设置文件**）。
+  ② **预填名**：`query_<unix 秒>[.csv/.xls/.xlsx]`／多结果集时带 `_set2` 后缀；改不改名、存到别的目录都随你；
+     选一个**已存在的文件名**应当出现系统的覆盖确认（`OFN_OVERWRITEPROMPT`）。
+  ③ **取消**：在框里按取消 ⇒ **一个文件都不该出现**（尤其去看 `~/Downloads` 下有没有偷偷落一份），
+     页脚说「已取消导出」，并且**还能立刻再点一次导出**（`exportRunning` 已复位）。
+  ④ **页脚那一行读不读得懂**：大结果集导出时应当从「请选择保存位置…」走到「正在导出… N%（已写/总行）」
+     再走到「已导出（结果集 x/y）: 路径」；百分比要**单调不减**、最后一位是 100%。本条是本批唯一"手感"型判据：
+     若发现进度涨得比磁盘写满快（数字跳两下就到顶），或长时间停在某个数上不动，请带截图与当时的行数上限回来。
+  ⑤ **长路径与中文名**（这一格是 Win32 老账）：保存到**中文目录 / 带空格的目录 / 260 字符附近的长路径**，
+     确认落点正确、页脚印出来的路径与你在框里选的一致；`\\服务器\共享` 这类 UNC 路径也顺手试一次
+     （写失败时页脚应报「导出失败: …」而不是静默）。
+- **高亮关键字按引擎取词（§6.20.17，2026-09-28 落地，未发版）实机三项，都不需要凭据**：
+  5 条闸门与 5 颗变异全在进程内，验的是「交给样式的区间对不对」；**屏幕上的颜色与切页手感只有眼睛能判**。
+  ① **同一段脚本在两个引擎的页签上颜色不同**：把 `select top 10 * from t limit 1` 分别放进 MSSQL 与 MySQL 两个页签——
+     `TOP` 只在 MSSQL 页上是关键字色、`LIMIT` 只在 MySQL 页上是关键字色（不是关键字的那一页上应当是普通字色）；
+     `SELECT`／`FROM` 两边都亮。看一眼这个差别在深底色上读不读得出来（差一档就等于"没生效"）。
+  ② **切页立刻跟着变**：两个页签**文本一字不差**、引擎不同，来回切两次——颜色必须每次都跟着引擎走
+     （这正是"缓存键带上方言"那一格修的东西，肉眼形态就是"切了页颜色不变"）；顺便确认编辑器不闪、不卡。
+  ③ **没选资产的那一档**：新建一个不绑资产的页签（或把资产下拉置空），`TOP` 与 `LIMIT` 都应当亮
+     ——并集档是刻意的（不知道是哪家的脚本宁可涂宽）；若现场觉得"没选资产时不该这么多颜色"，
+     要改的是"并集 vs 空表"这一档，不是词表。
+- **PostgreSQL 过程弹窗（§6.20.18 = #9，2026-09-28 落地，未发版）实机四项**（**要一条真 PG 连接**；
+  探针 `TestLivePostgresProcedureRoundTrip` 已写好，跑法 `DBOPS_LIVE=postgresql go test ./internal/modules/sql_query -run TestLive -count=1 -v`，
+  按凭据规矩默认跳过）：10 条闸门（9 条进程内＋1 条探针）与 9 颗变异全在进程内，**一次真库都没连过**——
+  目录 SQL 与生成的 `CALL` 被脚本化驱动钉住了，但"真 PG 回来的是什么"只有实机验。
+  ① **服务器版本先看一眼**：`SELECT current_setting('server_version_num')` —— **过程带 OUT 形参是 PG 14 才允许的**，
+     低于 14 的服务器上带 OUT 的那个探针建不出来（探针里按版本跳过并留日志，**它不计入"已验"**）。
+  ② **带 OUT/INOUT 的过程**：`CALL` 交回的那一行里，OUT 与 INOUT 应当按**声明顺序**出现在「输出参数」表里
+     （`p_cnt`／`p_tag`／`p_note`），主结果区应当是空的——**这一条正是本批最要看的形状**：若看到 OUT 值跑进了主结果表，
+     说明有人把 `readProcedureBatch` 的启发式套到了 PG 上（那对 PG 是错的）。
+  ③ **值怎么进去**：`p_name` 传 `O'Neil 中文` 这类带单引号与中文的值，回读要逐字相同——PG 走的是**绑定**（`$n::text`），
+     语句文本一个字不该被改；顺手确认「复制脚本」出来的那一份把值写成了字面量、贴到 psql 里能跑（两条路形状一致、只有值的形式不同）。
+  ④ **目录读法与重载**：树上展开过程节点时，参数表应当自动列出形参名/类型/方向（`proargmodes` 的 `i/o/b`）；
+     若现场有**同名重载**，从树上点到具体那一个再执行（没有 oid 的节点会按名字定位，命中多个会**报错**而不是替你挑一个——
+     看一眼这句报错读不读得懂；VARIADIC 形参按 IN 处理，同批看一眼界面上填数组字面量顺不顺手）。
+- **查询历史（§6.20.19 = #10，2026-09-28 落地，未发版）实机四项，都不需要凭据**：
+  10 条闸门（含一条端到端走 `startQueryRun` 的接线闸门）与 8 颗变异全在进程内，用的是 t.TempDir 里的真 SQLite；
+  屏幕上那一份与"两个实例同时写"只有实机能验。
+  ① **观感**：执行几条查询后点工具栏第 6 颗（时钟图标），弹窗里六列读不读得清（时间／连接／状态／行数／耗时／语句预览）；
+     失败的那一行状态格应当是**红**的；长语句被截成一行带省略号，读得出是哪一条。
+  ② **点一行开新页签**：点历史里的一条 → 新页签带那段脚本、连接跟着历史走，**当前页签的文本一个字不动**
+     （这条是刻意的：不覆盖用户正在写的东西）；再点 Esc 关弹窗。
+  ③ **两段式清空**：点「清空历史」第一下只把按钮改成「再点一次确认清空」并把提示写在状态栏，第二下才真删——
+     顺手确认删完之后 `%APPDATA%\DBOpsStudio2026\history.db` 里确实空了（可以用任意 SQLite 工具看，本程序不留锁）。
+  ④ **两份产物同时写**（第〇节那条红线的现场版）：x64 与 x86 两份一起开、各自在查询页签里连着跑几条，
+     看两边是否都记上了（DSN 里带了 5 秒忙等；若出现「history write failed」的诊断或弹窗顶上那行提示，
+     把当时的操作顺序记下来——那是本批唯一没法在进程内验的部分）。
+- **对象树 PG 类型徽标（§6.21.19，2026-09-28 落地，未发版）实机一项，不需要新凭据**：
+  2 条新闸门＋1 条既有闸门扩族、6 颗变异全在进程内（脚本化 driver 记 SQL 与选择列），
+  **一次真库都没连过**：目录回的是 `relkind` 字母，真库上回来什么只有眼睛能看。
+  ① 连一个**真有物化视图或分区表**的 PG 库（`SELECT relkind, count(*) FROM pg_class
+  WHERE relnamespace = 'public'::regnamespace GROUP BY 1` 先看一眼有没有），展开「视图」分类：
+  物化视图那一行右端应当写「物化视图」、分区表写「分区表」（普通表与视图右端**什么都不写**）；
+  顺手看那一格在浅/深两板与 150%/175% 缩放下读不读得清、长表名时会不会把徽标挤掉。
+  ② **展开那张物化视图之后徽标还在不在**（这正是 `Badge` 与 `Desc` 分开的理由：
+  展开成功会把「在线」写回 Desc，若共用一个字段，徽标会在点开它的那一刻消失）。
+  ③ 找不到 MV/分区表时：临时建一张 `CREATE MATERIALIZED VIEW zz_probe_mv AS SELECT 1 AS n;`
+  与一张 `CREATE TABLE zz_probe_part (id int) PARTITION BY RANGE (id);` 看完再删（PG 10+ 才有分区语法）。
+- **服务端版本探测与能力表（§6.21.21，2026-09-28 落地，未发版）实机四项，要真服务器**：
+  5 条新闸门＋7 颗变异全在进程内（脚本化驱动喂版本串），**四家的探测语句一次真机都没跑过**。
+  ① **逐家看一眼状态里的数字**：展开任一台服务器后看诊断日志那一行
+     `server.version connection=… type=… major=…`（RuntimeLogPath 那个文件），数字应当等于该实例的大版本。
+     顺带确认**只探一次**（第二次展开不再出现那一行）。
+  ② **Oracle 的权限档**（这一格最要紧）：用**只有 SELECT_CATALOG_ROLE 之类受限授权**的账号登录，
+     看候补有没有走到第二条（日志里 major 不为 0 就说明走通了 `product_component_version`；
+     若两条都失败，major=0 也**不算缺陷**——那一档按"未知"处理，界面上不会少任何东西）。
+  ③ **MySQL/MariaDB 的版本串**：MySQL 8 与 MariaDB 10.11（若现场有）各连一次，确认 major 分别是 8 与 10
+     （MariaDB 那条串带 `5.5.5-` 兼容前缀时最容易读错，这正是本批专门处理的一格）。
+  ④ **PG 10/11 的例程分类**（若现场还有老 PG）：PG 11+ 上「函数／存储过程」两档照旧；
+     PG 10 上「存储过程」应当是**空档**（不是报错、不是转圈），函数照常列出来。
+     **这一条同时是"低版本 SQL 变体"的实机判据**——桌面只装了 PG 15 的话，这一格记「未验」。
+- **对象树「加载更多…」（§6.21.22，2026-09-28 落地，未发版）实机四项，前两项要一条能连上的库**：
+  8 条新闸门＋4 颗变异全在进程内（脚本化驱动记 SQL 与绑定值），**四家的分页片段一次真机都没跑过**——
+  `OFFSET … FETCH NEXT` 在 MSSQL 2012／Oracle 12c 上的语法边界、以及真库里"多取一行"回来的形状，只有实机认。
+  ① **找一个表多到需要翻页的库**（表数 > 200；没有就拿 `sys.tables` 或建一张几千行的生成表来数）：
+     展开「表」分类 ⇒ 行数应当停在 200 左右、末尾多一行「加载更多…」（右端写「已加载 200 条」）；
+     点它 ⇒ 行**追加**在下面（不是刷新、不是重排），已展开的那几个 schema 不塌。
+  ② **翻到头**：一直点到不再出现「加载更多…」为止，数一数总条数是否等于库里真实对象数
+     （`SELECT count(*) FROM …`）。**这一条是本批最该盯的**——三种缺陷（旧行不消失／点击死路／永远只有第一页）
+     中有两种的症状就是"只看到第一页"。**顺手确认点那一行时对象树右上角的转圈出现过**
+     （追加也走那条加载指示，只是那一层本来已加载完）。
+  ③ **低版本退化**（若现场有 MSSQL 2008/2008R2 或 Oracle 11g）：展开「表」分类应当**一次全取**
+     （没有「加载更多…」那一行），且**不是**报错；若配置了一台这样的服务器，把当时的行数与耗时记下来。
+  ④ **PG／MySQL 各看一眼**：PG 的 `LIMIT … OFFSET …` 与 MySQL 的 `LIMIT ?, ?` 都只在 SQL 里，
+     界面上只该看到"翻页正常"；**PG 上顺手验跨库**：同一个库名下的表在两份连接（不同 database）里各翻一次，
+     第二页不能串到另一个库去（PG 的目录是按连接库读的，offest 也必须落在同一个 `nspname` 里）。
+- **对象树服务端名字搜索（§6.21.23，2026-09-28 落地，未发版）实机四项，都要真服务器**：
+  9 条新闸门＋6 颗变异全在进程内（脚本化驱动记 SQL 与绑定值），**四家的 `LOWER()/ILIKE + ESCAPE '!'` 组合一次真库都没跑过**——
+  大小写语义、`ESCAPE` 的语法、`information_schema` 上的 `LOWER()` 表现，都只有实机认。
+  ① **大小写**（这一件最该盯）：在一台**区分大小写 collation** 的 MSSQL 库（或 MySQL 的 `_bin` 库）上搜一个全小写的词，
+     期望仍能搜到 `Orders` 这类混合大小写的对象——这就是 `LOWER()` 那一层要抵住的东西；若搜不到，说明那台服务器把 `LOWER()` 也照 collation 折叠了。
+  ② **通配符按字面量**：库里真有一张 `ICD10_CODE` 与一张 `ICD10XCODE` 时搜 `ICD10_CODE`——只该出前者；
+     再搜 `50%` 这类含 `%` 的片段，也不该把 `%` 当通配符。
+  ③ **上限那句文案**：找一个命中超过 500 条的词，确认状态栏出现「搜索命中超过 500 条，只显示前 500 条，请缩小范围」，
+     且树上**只挂前 500 条**；换一个窄词再搜，上一轮那批命中应当**整批消失**（这是 `dropSearchFilledBranches` 的现场判据）。
+  ④ **清空搜索框之后**：把搜索清空，之前被搜索填过的分类**必须退回未加载**（再展开时是全量那一份，而不是残留的命中子集）；
+     顺手确认四条方言各一条：MSSQL／Oracle／MySQL／PG 各搜一次，看结果对不对（PG 那一条顺带验 `ILIKE` 的中文大小写无影响）。
+
+- **对象树搜索范围选择器（§6.21.25，2026-09-28 落地，未发版）实机四项，都不需要凭据（第 ④ 项建议在 PG 上做）**：
+  9 条新闸门（纯函数 3／收集与下探 2／端到端 1／界面状态 2／连接缓存 1）＋2 条既有扩＋6 颗变异全在进程内，
+  **选择器在屏幕上长什么样、三档各自命中什么，进程内一条都验不到**（对象树面板不在离屏夹具里）。
+  ① **三档各自的命中范围**：在树上点一个库（`activeScope` 有了值 ⇒ 三档都出来），分别用「当前 Schema」「当前库」「连接内全部库」搜同一个词：
+     第二档**不该出别的库的对象**，第一档**不该出别的 Schema 的**；切回第三档应当能搜到本连接的其他库。
+  ② **窄面板与缩放**：把对象树面板拖到最窄（160dp 上下），确认选择器收成紧凑文案（「Schema」「库」「全部库」）、输入框仍在同一行、
+     两档都不重叠不截字；再在 150%/175%/200% 缩放下各看一眼（这一条只能眼睛判）。
+  ③ **清空与退树**：搜一次（默认档）之后清空搜索框——之前被搜索顺手摊开的库/Schema 与只装命中行的分类**都要收回未加载**
+     （树上不该留一堆摊开的节点，也不该留"展开着但没孩子"的分类）；再**手动点开**其中一个库，再清一次搜索，这一个**不该**被收回（用户碰过的算他的）。
+  ④ **PG 上"连接内全部库"一轮的观感**（若现场有多个库的 PG）：默认档搜一次，看是否明显慢于一秒；仍然慢就把当时库数与扇出记回来
+     （第七节的"一轮连接缓存"是这一档的降压措施，日志里有 `db.search_dial_open` 与 `db.search_dial_close` 两行可对账）。
+- **PostgreSQL 重命名与建表脚本（§6.21.20，2026-09-28 落地，未发版）实机六项，要一条真 PG 连接**：
+  7 条新闸门（重命名 2／建表脚本 5）＋13 颗变异全在进程内（脚本化驱动记四条目录查询的形状），
+  **一次真库都没连过**——目录回什么、贴回去跑不跑得起来，只有实机认。
+  ① **重命名四类各来一次**：表、视图、**物化视图**（`CREATE MATERIALIZED VIEW zz_probe_mv AS SELECT 1 AS n;`
+     建一个）、函数（**故意造两个同名重载**：`CREATE FUNCTION zz_probe_f(int)` 与 `zz_probe_f(text)`，
+     从树上点具体那一个再改名，确认改的是那一个、另一个原样还在）。
+  ② **名字大小写**：改成 `ZzMixed` 这种带大写的名字——我们的语句是加引号发的，服务器上应当存成
+     `ZzMixed` 而不是折成小写（树上的标签也要跟着显示成 `ZzMixed`）。
+  ③ **建表脚本逐字贴回去**：挑一张有主键＋外键＋检查约束＋自增 id＋非约束索引＋列注释＋表注释的普通表，
+     导出后**换一个 schema 建一次**（`CREATE SCHEMA zz_probe_clone; SET search_path = zz_probe_clone;` 再贴），
+     报错就是这一批要修的东西；建完比一比列/约束/索引/注释。
+  ④ **约束索引不重复**：上面那份脚本里 `CREATE INDEX` 的行数应当**不含**主键/唯一约束自己那个
+     （数一数：`\d` 出来的索引数 − 约束数 = 脚本里的 CREATE INDEX 数）。
+  ⑤ **自增那两档**：`serial` 表导出来要写 `serial`（不是 `DEFAULT nextval(...)`）；identity 列表
+     （`GENERATED BY DEFAULT AS IDENTITY`）要写 `GENERATED … AS IDENTITY`；**手写的** `nextval('自定义序列')`
+     必须原样写默认值、不许被套成 `serial`。
+  ⑥ **分区表与继承表**（PG 的 `relkind='p'`）：导出主表会**只有分区键那一列**、子分区不在脚本里——
+     这是本批的已知边界（§6.21.15 B 档"分区"那一笔才做子层），确认这个边界在界面上说不说得清。
+- **对象树表下子层（§6.21.12，一期第二切片＝PostgreSQL，随 `1.19.0+ui` 出产物，2026-09-28）实机四项，不需要新凭据**：
   7 条新闸门（PG 纯函数 2＋驱动 3＋接线 1，跨帧拆两族）与 6 颗变异全在进程内，**一次真库都没连过**；
   目录 SQL 与节点形状被驱动闸门钉住了，但「真 PG 回来的是什么」只有实机验。
   ① **逐条看服务端回来的原文**：列的类型串是 `format_type()` 的原文（`character varying(50)`／`numeric(18,2)`／
@@ -9177,7 +9843,7 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
   同一个 `public.users` 在两个库里要各是各的列；这正是"PG 没有 `USE`、用错库不报错只读错对象"那条老账的现场版。
   ③ **权限受限的账号**：`pg_attribute` 读不到时列表是空的（不是报错），判据是"看不出异常"还是"该给一句提示"。
   ④ **大小写**：PG 建表时没加引号的标识符会折成小写、加了引号才保留大写——树上显示与限定名对不对得上。
-- **对象树表下子层（§6.21.13，一期第三切片＝MySQL，代码已进副本、产物未出，2026-09-28）实机四项，不需要新凭据**：
+- **对象树表下子层（§6.21.13，一期第三切片＝MySQL，随 `1.19.0+ui` 出产物，2026-09-28）实机四项，不需要新凭据**：
   6 条新闸门（纯函数 2＋驱动 3＋接线 1）与 6 颗变异全在进程内，**一次真库都没连过**。
   ① **逐条看**：`COLUMN_TYPE` 的原文（`int(11) unsigned`／`enum('a','b')` 这些）、可空／自增／默认值三段拼得对不对、
   **多列索引的键列顺序**（`STATISTICS` 一行一列、加载器在 Go 里聚合）、外键那一行的 `GROUP_CONCAT` 详情
@@ -9188,7 +9854,7 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
   ③ **库名/表名折法**：Windows 上 MySQL 默认 `lower_case_table_names=1`（表名存成小写）——树上的名字与限定名对不对得上
   （本机是 Windows，验的是折过的这一档；Linux 上的敏感档只能靠部署现场）。
   ④ **权限受限的账号**：`information_schema` 只列出有权限的对象 ⇒ 列表**变少**而不是报错，判据是"看不出异常"还是"该给一句提示"。
-- **对象树表下子层（§6.21.14，一期第四切片＝Oracle，代码已进副本、产物未出，2026-09-28）实机四项，不需要新凭据**：
+- **对象树表下子层（§6.21.14，一期第四切片＝Oracle，随 `1.19.0+ui` 出产物，2026-09-28）实机四项，不需要新凭据**：
   7 条新闸门（纯函数 2＋驱动 3＋接线 1）与 6 颗变异全在进程内，**一次真库都没连过**。
   ① **逐条看**：列的 `NUMBER(10,2)`／`VARCHAR2(100)` 这些拼得对不对（Oracle 的长度精度散在四列里，只在客户端拼过）、
   **`VARCHAR2` 那一档用的是字符数不是字节数**（中文列上最容易看出：按字节会多出一倍）、可空与默认值两段、
@@ -9416,6 +10082,16 @@ go-mssqldb 的取值表里**，等于勾上之后每条 MSSQL 连接都连不上
 | 09-28 | **【副本】** 落地 **§6.21 一期第二切片：PostgreSQL 表下的列／索引／约束**（落地记录见 **§6.21.12**，**未发版**）。第二家与第一家同形（同一套分类文件夹与 `startLoadNode` 通路），差别只在目录查询与两条口径：类型串交给**服务端 `format_type()`** 打（不客户端重写第二份）／**PG 的索引不标「聚集」**（PG 不按存储聚簇，`CLUSTER` 只是一次性重排）；键列走 `unnest(i.indkey) WITH ORDINALITY`（按序、跳过表达式列），约束走 `pg_constraint`＋`pg_get_constraintdef`（六类 contype 翻人话），身份键＝`pg_class.oid`／`attnum`／索引关系 oid／`con.oid`。另加一条纪律：**定位三元组缺 Schema 时不发查询直接报错**（PG 目录按当前库＋Schema＋名字定位，少一段不报错、只读错同名表）。**新增第 14 条闸门族：源码扫描的接线闸门**（`loadNodeChildrenData` 先拨号再分发、离线点不着那四行，删掉一个 case 的症状只有真机能看出来；先例 `primary_ink_gate_test.go`，边界写在注释里）；跨帧闸门由一条拆成两条（支持的两家／负对照一家）。**7 条新闸门、6 颗 PG 变异全红**（含一颗专打接线闸门）。**两条夹具取证留档**：① 跨帧闸门的行 Y **不能用行高累加算**——展开/收起会动列表滚动状态、公式与屏幕会漂（第一版症状：点「PG 表」选中了 MS 表），改用仓库既有的**扫描定位**且扫描 x 取 4（在所有深度的箭头区之外）；② `scanRowY` 必须先走一帧，否则读到的是播种前的行表快照；三条家混一个夹具还会撞视口，故拆成两条测试。§8.3 实跑（Go 1.20.14）：15 包 0 FAIL、top-level **953＋7＝960**（净增 7）、嵌套 315 不变、`sql_query` `ok 131.496s`、themecheck **116/0/22 图**。**未做**：MySQL／Oracle 的表下子层、七态里的错误分类。**版本号未动**（仍 `1.18.0+ui`），未 commit。 |
 | 09-28 | **【副本】** 落地 **§6.21 一期第三切片：MySQL 表下的列／索引／约束**（落地记录见 **§6.21.13**，**未发版**）。第三家有三处结构差别：① **没有 Schema 层**（库就是 schema）⇒ 目录查询一律 `information_schema.*` ＋ `TABLE_SCHEMA = ? AND TABLE_NAME = ?` 两个参数（不把库名插进目录前缀、也就不需要反引号转义）；② **给不出数值对象 ID** ⇒ 表／索引／约束的 `ObjectID` 一律 0（详情弹窗在 0 时整行不画），列仍有 `ORDINAL_POSITION`；**展开表因此零查询**（前两家各要探一次 oid／object_id，闸门里专门钉了"展开时零查询"）；③ `STATISTICS` 是**一行一列**，索引在 Go 里按名字聚合（主键认"名字恒为 `PRIMARY`"这个既有约定）。**一条 5.7／8.0 兼容红线**：约束查询**不碰 `CHECK_CONSTRAINTS`**（8.0 才有的表，5.7 上直接报「表不存在」）——这条进了闸门文本，"SQL 里出现 `CHECK_CONSTRAINTS` 就是红的"。**6 条新闸门**（纯函数 2／驱动 3／接线 1，接线闸门扩到 MySQL 四对）、**6 颗 MySQL 变异全红**（Q2 打兼容红线、Q6 打接线闸门，各自命中）；跨帧闸门的**负对照从 MySQL 换成 Oracle**（MySQL 已转正）。§8.3 实跑（Go 1.20.14）：15 包 0 FAIL、top-level **959＋7＝966**（净增 6）、嵌套 315 不变、`sql_query` `ok 123.770s`、themecheck **116/0/22 图**。**未做**：Oracle 的表下子层、七态里的错误分类。**版本号未动**（仍 `1.18.0+ui`），未 commit。 |
 | 09-28 | **【副本】** 落地 **§6.21 一期第四切片：Oracle 表下的列／索引／约束**（落地记录见 **§6.21.14**，**未发版**）⇒ **一期「三类子节点（四家）」这一条兑现（四家全齐）**。Oracle 那一份四件不同：① **OWNER 就是 Schema**（占位符 `:1/:2`，既有 Oracle 装载器同款）；② **只走 `ALL_*` 视图**（按权限过滤；`DBA_*` 要额外授权，低权限账号会直接报错）；③ **类型要在客户端拼**（长度与精度散在 `DATA_LENGTH`／`CHAR_LENGTH`／`DATA_PRECISION`／`DATA_SCALE` 四列里）——新纯函数 `oracleColumnType` **字符类取 `CHAR_LENGTH` 字符语义而不是字节**、`NUMBER` 分三档；④ **索引与约束都是两查一拼**（`ALL_IND_COLUMNS`／`ALL_CONS_COLUMNS` 按键位聚合），**外键的被引用表靠 `ALL_CONSTRAINTS` 自连接**（`R_CONSTRAINT_NAME` 指回同视图）——那一条 JOIN 是这一家最容易写丢的地方，闸门专门钉了它。`OBJECT_ID` 照填但按 §6.21.2 **只作展示/加速**（Oracle 的 object_id 重建即变，不做身份）。**7 条新闸门**（纯函数 2／驱动 3／接线 1，接线闸门扩到**四家十六对**）、**6 颗 Oracle 变异全红**（含 R6 接线闸门自证）；跨帧闸门的**负对照从"不支持的方言"换成"连接名查不到"**（四家都支持后没有不支持的方言可当对照，而"资产被删/改名 ⇒ 不画箭头"是同一个位置的另一条真判据）。§8.3 实跑（Go 1.20.14）：15 包 0 FAIL、top-level **966＋7＝973**（净增 7）、嵌套 315 不变、`sql_query` `ok 119.901s`、themecheck **116/0/22 图**。**一期还剩**：七态里的错误分类（属二期能力表那批）。**版本号未动**（仍 `1.18.0+ui`），未 commit。 |
+| 09-28 | **【副本】** 落地 **#7 的保存框与逐行进度**（§6.20 表第 7 行最后两件＝§6.20.15 结尾点名"未闭合"的 ①②，方案与落地记录同在 **§6.20.16**，**未发版**：`1.19.0+ui` 已出过产物，下一档才是 `1.20.0+ui`）。**平台侧**走仓里既有的**辅助进程**先例（Gio 没有文件对话框，`GetSaveFileNameW` 是模态消息循环、在 UI 线程上等会冻住窗口）：`local_folder.go` 新增 `--dbops-save-picker` 模式与 `--dbops-save-dir`／`--dbops-save-name` 两格参数（`localSavePickerCommandArgs:14`／`localSavePickerRequest:29`／`IsLocalSavePickerProcess:105`／`ChooseLocalSaveFile:117`）、`local_folder_windows.go:65` 加 `getSaveFileNameW`（与 open 那条**共用 `OPENFILENAMEW`**，flags 取 `ofnOverwritePrompt\|ofnPathMustExist\|ofnExplorer`）、`cmd/studio/main.go:74` 加早退分支、非 Windows 给桩（桩走"起不来"那一支 ⇒ 非 Windows 上导出照旧可用）。**导出侧**：`View.ChooseSaveFile:377`（`NewView` 默认注入，测试改这一个字段即可）、三个原子量 `exportWritten/exportTotal/exportPicking` 与 `exportTarget`、`exportProgressText:3174`、`lastExportDir/setLastExportDir:3296`（目录**只活在进程内存**，不落设置文件）；`exportResult:3187` 改为**在协程里弹框**（模态框不能压 UI 线程）⇒ 三条写出函数各带一份 `progress` 回调 ⇒ 回执经 `exportResults` 回 UI 线程；`View.Layout:3729` 轮询原子量刷页脚。**三条口径**：取消 ⇒ **一个文件都不写**（不偷偷换地方写）／选择器起不来 ⇒ **退回老的 `~/Downloads`**（而非报错）／导出目录只在内存里记。**闸门 8 条**（`sql_query` 7 ＋ `ssh_terminal` 1：预填名与后缀往返、六格进度读数、三格式每行回调、保存框选中哪儿写哪儿＋目录被记住、取消零文件且旗标复位、起不来落兜底、页脚文本跟读数、**保存框命令行不能被 folder picker 认领**）。**变异 7 颗全红且各归其位**（M1 起不来当取消、M2 取消当没取消、M3 丢 set 后缀、M4 命令行不带预填名、M5 CSV 不回调、M6 页脚不改口、M7 页脚读数写死 0——每颗**只红它那一条、余 7 绿**）。§8.3 实跑（Go 1.20.14）：`gofmt -l` 无输出、vet amd64＋386 零告警、15 包 0 FAIL、top-level **974＋7＝981**（净增 8＝新闸门函数数：`sql_query` 389→396、`ssh_terminal` 121→122）、嵌套 315 不变、`sql_query` `ok 84.714s`、themecheck **116/0/22 图**（保存框是操作系统的窗、页脚是既有状态栏 ⇒ 无像素面）。**未做**：写出阶段的"取消导出"、那两刀仍未授权的削峰。实机五项见 §10.3 第 ㉓ 组（**原生框本身进程内一条也验不到**）。**版本号未动**（仍 `1.19.0+ui`），未 commit。 |
+| 09-28 | **【副本】** 落地 **#11 收尾：高亮关键字表的方言轴**（§6.20 表第 11 行最后一件＝补全／格式化之后剩下的「高亮」那一档，方案与落地记录同在 **§6.20.17**，**未发版**）。口径与 §6.20.4 同一条：**generic＝并集**（没选资产时宁可涂宽），**选了资产按本家取词**。取证落点是三件：`hlKeywords` 全副本只有一处读者（`sql_highlight.go:107` 的 `flushWord`）⇒ 难点不在词表而在**谁在什么时机算它**；per-View 的 token 缓存原先是 `if text != v.hlText`（`gvcode_styles.go:25-30`＋`sql_highlight.go:303-306` 各一份）**只按文本做键**⇒ 两个页签文本一字不差、引擎不同时切页会沿用上一家的词表（MSSQL 页上的 `LIMIT` 照旧是关键字色，正是本项要纠正的那件事）；两条执行路径（活的 gvcode 那条 `view.go:6291`、以及旧覆盖层那条）共读这份缓存 ⇒ 一起收到同一颗 helper 上。**落地**：`hlKeywords` 拆 `hlKeywordsBase:79`（四家都认）＋`hlKeywordsExtra:102`（`TOP`／`GO`＝MSSQL、`LIMIT`／`USE`＝MySQL、`USE`／`RETURNING` 等按各家手册）、`hlKeywordsGeneric` 由 `unionHLKeywords:115` **算出来**（单一出处）、`hlKeywordSetOf:130` 对**未知方言退回并集而不是空表**（空表会把整篇脚本涂成普通标识符）；新增 `View.hlDialect`（缓存键第二格）、`View.hlTokensFor:366`、`View.pageHighlightDialect:357`（走补全那颗**同一个** `sqlDialectOf`，候选与高亮不可能各说一家）；`OFFSET`／`MERGE` 这类"某家某版本才有"的词**刻意留在 base**（那是版本能力表的事）。**闸门 5 条**（新文件 `highlight_dialect_test.go`）：generic 与加轴前那张表的**字面快照**双向比、分家档**双向**断（只断"本家有"会把"全家都有"判绿）、逐引擎覆盖（开头先自证尺子能分辨）、分词器真按方言分（`TOP`／`LIMIT` 类别翻转＋`SELECT` 正对照）、**缓存键含方言**（两页同文本不同引擎、切页与切回都要对，走真 `gvcodeStyles`＋真配置缓存）。**变异 5 颗全红且各归其位**（都交回并集⇒红 4；MSSQL 档丢 `TOP`⇒红 4，含快照那条——并集是算出来的，extra 变它跟着变，属该有的连带；缓存键退回只按文本⇒**只红缓存那条**；generic 只交回 base⇒红 2；分词器拿到方言仍按并集⇒红 2）。**一条顺带发现记账不动手**：旧的覆盖层着色链路（`paintSyntaxHighlights` 一族＋`visLines`＋行号栏那串）**已无生产调用者**（全仓 grep 只命中定义与 `studio.exe`；`gutterBaselines` 仅两条测试在调），gvcode 迁移后行号与着色都归了 gvcode；删它是独立一笔，本批只留证据。§8.3 实跑（Go 1.20.14）：`gofmt -l` 无输出、vet amd64＋386 零告警、15 包 0 FAIL、top-level **979＋7＝986**（净增 5＝新闸门函数数：`sql_query` 396→401）、嵌套 315 不变、`sql_query` `ok 73.427s`、themecheck **116/0/22 图**（改的是已有文字的颜色、不是新控件 ⇒ 无像素面）。实机三项见 §10.3 第 ㉔ 组。**版本号未动**（仍 `1.19.0+ui`），未 commit。 |
+| 09-28 | **【副本】** 落地 **#9 PostgreSQL 过程弹窗（第四种 OUT 形态）**（§6.20 表第 9 行＝§6.12.3 单列的 V2 档，方案与落地记录同在 **§6.20.18**，**未发版**）。**范围先收口**：做的是**过程**（执行弹窗入口只对 `SchemaProcedure` 开），函数不进本档（函数的 OUT 走 `SELECT * FROM f(...)`，要另开菜单入口）。**三处不能照搬**：① **回读不走 `readProcedureBatch`**（那条"最后一个行集是我们补的 SELECT"的启发式对 PG 是错的：CALL 只产生一个行集、而它就是 OUT 表）⇒ `runProcedurePostgres` 按位置把返回行的列配回 OUT 形参（仍是"参数/值"两列）；② **OUT 位写 `NULL::类型`**（手册建议；绑定到 OUT 的实参不求值），用户填在 OUT 行上的值刻意忽略；③ **函数/过程的调用形态差别（CALL vs SELECT）不在本档**。**取证**：手册两版都查了——`CALL` 有 OUT 时返回一行；**过程能带 OUT 形参是 PG 14 才允许的**（14 release notes），11～13 上根本建不出；`pg_proc` 三个数组的 NULL 语义与 `proargtypes` **0 起下标**（差一是这家最容易写错的一格）。**落地**：新文件 `exec_procedure_postgres.go`（`readPostgresProcedureParameters`／`resolvePostgresRoutineOID`（**重载命中多行报错而不挑一个**）／`postgresParamDirection`／`postgresParamIsArgument`（`'t'` 不是实参）／`pgProcLiteral`（**布尔要带引号**，裸 `1` 在 PG 里是整数字面量）／`pgScript`／`pgBoundCall`／`runProcedurePostgres`／`narrowPostgresOutParams`）＋接线五处（`script()`／`execProcedureSupportedDialect`／`readProcedureParameters`／`runProcedureCall`／`execProcObjectName` 的 PG 分支，最后那处以前落 default 会被包成 `[方括号]`）。**闸门 10 条**（9 条进程内＋1 条实机探针，探针默认 SKIP）：脚本逐字节＋**OUT 行填了值也不许发出去**、绑定语句与参数（`$n` 连续编号、OUT 不占号、两路形状逐位置比对）、`proargmodes` 五字母、目录读取（未命名形参补 `argN`、TABLE 列不进表、`$1` 绑 oid）、空目录报错、重载报错且不再发第二条、执行语句/绑定/位置配对、缺列补 NULL、无 OUT 走主结果、**菜单必须有执行项**（这条以前断的是"不该有"）。**变异 9 颗各归其位**；**P2 第一版不算变异**（把 `pgScript` 的 OUT 分支改成 `if false` 实跑全绿——空值下两种写法逐字节相同），补了"OUT 行填值"那条断言并改到 `pgBoundCall` 上才成真变异。§8.3 实跑（Go 1.20.14）：`gofmt -l` 无输出、vet amd64＋386 零告警、15 包 0 FAIL、top-level **988＋8＝996**（+9 闸门、+1 SKIP＝新探针：`sql_query` 401→410／SKIP 6→7）、嵌套 315 不变、`sql_query` `ok 85.594s`、themecheck **116/0/22 图**。**订正**：§6.12.3 里"PG 11+ 的 PROCEDURE 用 CALL 却拿不回 OUT 值"**两处都错**（手册明写返回一行；过程带 OUT 是 14 才允许）。实机四项见 §10.3 第 ㉕ 组（**要一条真 PG 连接**）。**版本号未动**（仍 `1.19.0+ui`），未 commit。 |
+| 09-28 | **【副本】** 落地 **#10 查询历史接线**（§6.20 表第 10 行剩下的那半，方案与落地记录同在 **§6.20.19**，**未发版**）⇒ `internal/db/history.go` 那份 SQLite 引擎从「有库无接线」（第二节技术栈表那句）变成一处真值落盘。**三条口径**：① 落的是**编辑器里那段脚本原文**，参数值按 §6.20.14 的隐私口径一次都不落盘；② 写失败只记诊断 + 在弹窗顶上显示原话，**不把一次成功的查询报成失败**；③ 接上之后它必须进 `View.Shutdown`（§6.15 那张「没在关的东西」表里原本记着它是死代码，本批删掉那一行）。**落地**：新文件 `history.go`（懒打开的进程内单例 + `recordQueryHistory`／`queryHistoryEntries`／`clearQueryHistory`／`closeQueryHistory` + 六颗纯函数）、`history_dialog.go`（六列列表、失败红墨、点一行**开成新页签**（不覆盖当前页签）、Esc 关、**两段式清空**）、`db/history.go` 加 `Clear(kind)` 与 DSN 的 `busy_timeout(5000)`（两份产物共用同一个库，默认忙等是 0⇒后来者立刻 SQLITE_BUSY）、新增 `icons.IconHistory`（lucide history 的两段弧按 F.6.5 转三次贝塞尔，与 IconMoon 同法）；接线六处（执行协程落库、读取也走协程 + channel 回投、Layout drain/路由/`modalVisible` 加一档、工具栏第 6 颗、Shutdown 关库、`Clear`）。**闸门 10 条**（纯函数 2／真 SQLite 2／失败降级 1／**端到端真走 `startQueryRun` 的接线闸门 1**／跨帧点击 3／退出 1）＋两条既有闸门扩（工具栏「六颗一行、两档坐标逐点相同」、`closeLoggersForTest` 顺手关库句柄）。**变异 8 颗全红且各归其位**（H1 不落历史⇒只红端到端那条；H2 写空串⇒红 4；H3/H4 不截断⇒各红 1；H5 点行不开页签；H6 Esc 不关；H7 清空变一下点就删；H8 退出不关库）。**一条自找的坑**：接上后全量跑出现四条与断言无关的失败——`TempDir RemoveAll cleanup: … history.db: being used by another process`（跑过查询的用例留下开着的句柄，Windows 删不掉），处置写进 `closeLoggersForTest`；**另有一条顺序纪律**：种子数据必须写在夹具构造之后（构造里那次关闭会把先前写的库换成空库，症状是"弹窗里读到 0 条"）。§8.3 实跑（Go 1.20.14）：`gofmt -l` 无输出、vet amd64＋386 零告警、15 包 0 FAIL、top-level **997＋8＝1005**（净增 9 ＝ 新闸门函数数）、嵌套 315 不变、`sql_query` `ok 158.285s`（**本机负载，不是回归**：轻载重跑同码 62 秒）、themecheck **116/0/22 图**。**未做**：SQL 侧收藏、过程弹窗/执行计划的历史、两份产物同时写的实机验证（§10.3 第 ㉖ 组）。**版本号未动**（仍 `1.19.0+ui`），未 commit。 |
+| 09-28 | **【副本】** 落地 **§6.21 二期 A 档：PostgreSQL 的类型徽标**（物化视图／分区表／外部表，落地记录见 **§6.21.19**，**未发版**）。这一笔先把"**已经有、但读不出来**"的那批对象标出来：PG 的 `relkind` 里 `'m'`／`'p'`／`'f'` 三类**已经加载在树上**（分别并进「视图」与「表」两个分类），只是光看名字看不出它不是普通表／普通视图。**关键结构决定**：`SchemaNode` 新增的 `Badge` **必须与 `Desc` 分开**——展开成功时那句 `Desc = "在线"` 会把状态写回同一格，徽标若混进去会在用户点开它那一刻消失（这条正是 §10.3 第 ㉗ 组实机项 ② 的判据）。取数侧 `loadPostgresRelations` 多取一列 `c.relkind`（`postgres.go:171`），翻译走新纯函数 `postgresRelationBadge`：`'r'`／`'v'` **留空**（它们显示成的那一类就是它们本身）、`'m'`／`'p'`／`'f'` 给中文名、**没见过的字母也留空**（把生字母画到界面上比不标更坏）；行右端那一格由新纯函数 `schemaRowDesc` 决定，**优先级：失败/未打开 > 徽标 > 在线**（不合并成一句：窄窗上先被裁掉的总是后面那段，而"打不开"永远最该看见）。**闸门 2 条新＋1 条既有扩**（八格翻译表／八格取用顺序／既有关系查询闸门扩成两列夹具并加**选择列**断言——`relkind` 在 WHERE 里本来就有一处，只搜子串会把"没选它"判成绿）。**变异 6 颗**（B3 第一版没红：断言搜的正是那个子串 ⇒ 改成断 `SELECT c.relname, c.relkind` 才成真变异；B6 第一版不编译 ⇒ 换成"在线当成空串"那种改法）。§8.3 实跑（Go 1.20.14）：15 包 0 FAIL、top-level **999＋8＝1007**（净增 2）、嵌套 315 不变、`sql_query` `ok 94.840s`、themecheck **116/0/22 图**（徽标沿用行右端既有排版，无新控件）。**未闭合**：实机眼睛（㉗ 组）、二期 B 档与 TTL、错误分类。**版本号未动**（仍 `1.19.0+ui`），未 commit。 |
+| 09-28 | **【副本】** 落地 **§6.21 三期：PostgreSQL 的重命名与建表脚本**（§6.21.16 的两件，PG 过程 V2 那半已随 #9 落地；落地记录见 **§6.21.20**，**未发版**）。**重命名**是 `schemaRenameSQL` 的第四个分支（表／视图／**物化视图**／函数各一句，物化视图那句 `ALTER MATERIALIZED VIEW` 靠二期 A 的徽标才认得出）；**建表脚本**是新文件 `schema_ddl_postgres.go`：四条目录查询（列／约束／索引／注释）＋ `pg_get_constraintdef` 原文，拼装走 `assemblePostgresDDL`，`serial` 按 pg_dump 同向**还原成 `serial`**（不是 `DEFAULT nextval(...)`），identity 列照样写 `GENERATED … AS IDENTITY`，**约束自带的索引不重复出 `CREATE INDEX`**（`pg_constraint.conindid`），字面量转义走单引号加倍。**菜单支持面收口**：`schemaRenameSupportedDialect`／`schemaDDLSupportedDialect` 从原函数里拆出来，菜单项与动作层同一条判据（留着入口却让动作层报"不支持"，等于把判断推给用户）。**闸门 7 条**（重命名 2／建表脚本 5）、**变异 13 颗**逐条真跑。§8.3 实跑（Go 1.20.14）：15 包 0 FAIL、top-level **1006＋8＝1014**（净增 7）、嵌套 315 不变、themecheck **116/0**（都不新增界面）；**连跑两遍都全绿**。**未闭合**：实机六项（㉘ 组，要一条真 PG）、列重命名没做（四家的菜单里都没有「SchemaColumn 重命名」这条 SQL）、PG 索引节点仍属二期 B 档。**版本号未动**（仍 `1.19.0+ui`），未 commit。 |
+| 09-28 | **【副本】** 落地 **§6.21 二期能力表：服务端版本探测与 `capabilityFor`**（§6.21.15 ②，落地记录见 **§6.21.21**，**未发版**）。三级来源只做前两级（引擎 → 服务端大版本），第三级（权限）按已拍的两段式走被动路径。新文件 `schema_capability.go`：`serverVersionQueries` 四家各一条（**Oracle 两条候补**：`v$instance` 要额外授权、失败退 `product_component_version`）、`parseServerMajor` 纯函数（PG 的 `server_version_num` 按 `n/10000`；**MariaDB 的 `5.5.5-` 兼容前缀取最后一段版本号**，照第一段读会读成 MySQL 5；认不出来返回 0 —— 不猜）、`capabilityFor` 一张表三个动作（PG 11 的 `prokind`／MSSQL 2012 与 Oracle 12c 的 `OFFSET…FETCH`／PG 14 的过程 OUT），**未知一律为真**（探测不到不该让一台正常的服务器凭空少东西）。探测在**加载协程**里做一次、按「引擎＋资产名」缓存，已有结论（哪怕结论是"未知"）不再探。**一处真实接线**：PG 例程装载器按能力表分两档（≤10 换 `proisagg/proiswindow` 且不选 `prokind`；PG 10 的「存储过程」零查询），**档位只问能力表**、装载器里不再写第二把尺。**闸门 5 条／变异 7 颗**；其中一条错是**自己的闸门抓的**：能力表第一版把 PG 的 `capLoadMore` 与 `capRoutineCategories` 并成一条 `>= 11`，于是 PG 10 被判成"不能分页"（PG 一直有 `LIMIT/OFFSET`）——那一格当场红，改成分开两档。§8.3 实跑（Go 1.20.14）：15 包 0 FAIL、top-level **1011＋8＝1019**（净增 5）、嵌套 315 不变、`sql_query` `ok 154.983s`（**本机负载**：同日轻载轮次 62～95 秒）、themecheck **116/0**。**未闭合**：实机四项（㉙ 组，要真服务器）、权限那一级、`capProcedureOutParams` 仍无消费者（`capLoadMore` 的消费者次日落地，见下一行）。**版本号未动**（仍 `1.19.0+ui`），未 commit。 |
+| 09-28 | **【副本】** 落地 **§6.21 四期第一件：分类文件夹的「加载更多…」**（§6.21.17 三件里的第一件，顺序按 §6.21.18 ⑥；落地记录见 **§6.21.22**，**未发版**）。要除的病是**静默截断**：四个分类文件夹原先一律 `ORDER BY name` 且无 `LIMIT`，几千张表的库一次把行全建出来。**落地**：新文件 `schema_paging.go`（`schemaPage{Offset,Limit}`／四家 `pageClause`／`trimSchemaPage` 裁剪／`probe()` 多取一行判"还有没有下一页"／`loadCategoryPageFor` 作为"分类→装载器"的**唯一**映射／`withSchemaMoreRow`＋`countSchemaObjects`／`startSchemaLoadMore` 追加链路），14 个装载器分页化（`load*Page`），`toggleSchemaNode` 加一条虚拟行路由。**三条被自己的闸门抓出来的缺陷（都已修、各有闸门钉住）**：① 那一行**永远不消失**（`withSchemaMoreRow` 只 append，而追加路径把已带旧行的切片递回来 ⇒ 改为重建时先滤掉）；② 点那一行是**死路**（回查父文件夹误用刷新那套路径口径 `schemaNodeAtPath`，而点击拿到的是渲染器那套 `root/…` 行路径 ⇒ 新 `schemaNodeByRowPath`）；③ **只有第一页能看见**（装载器没有 +1 探测 ⇒ `hasMore` 永假、那一行根本不出现 ⇒ `page.probe()` 落到 14 处调用点，并补一条**扫描闸门**逐一钉住——四家驱动闸门只走得到 4 处，漏掉剩下 10 处同样是静默）。**闸门 8 条／变异 4 颗**（M3 只拆 MSSQL 表那一处 `probe()` ⇒ 扫描闸门点名 `view.go:2669`、驱动闸门报 `[dbo 200 200] want [dbo 200 201]`）。**口径**：单页 200（与"服务端搜索命中 500"**不是同一格常量**）；`capLoadMore` 为假 ⇒ 一次全取（能力表有了第一个消费者）；那一行不进 `Count`、不进补全、右键不出菜单。§8.3 实跑（Go 1.20.14）：`gofmt -l` 无输出、vet amd64＋386 零告警、15 包 0 FAIL、top-level **1019＋8＝1027**（净增 8）、嵌套 315 不变、`sql_query` **PASS 441＋SKIP 7**、`ok 134.215s`、themecheck **116/0/22 图**。**未做**：§6.21.17 里"还有 N 条未加载"与"文件夹名带进度"那两句要总数（本批按"多取一行比 COUNT 便宜"没发 COUNT，记在 §6.21.22 以免被当成漏做）；服务端搜索与范围选择器仍未动。实机四项见 §10.3 第 ㉚ 组。**版本号未动**（仍 `1.19.0+ui`），未 commit。 |
+| 09-28 | **【副本】** 落地 **§6.21 四期第二件：服务端名字搜索**（§6.21.17 三件里的第二件；落地记录见 **§6.21.23**，**未发版**）。要除的病是**为一个名字把几千个名字搬回来**（搜索框一有字就把所有可加载分支整枝取回、再在客户端 `Contains` 过滤）。**落地**：新文件 `schema_search.go`（`schemaSearchPattern` 把 `!`/`%`/`_` 按字面量转义、两端加 `%`／`nameSearchCondition` 四家条件／`schemaSearchPage` 交回"不翻页 + 上限 500 + 带模式"的窗口／`clipSearchUpdates` 总数裁剪／`dropSearchFilledBranches`），`schemaPage` 加 `NamePattern`，14 个装载器各加一句（PG 例程两档共用一个尾巴，不在两处各拼一份），**打标只在 `loadCategoryPageFor` 这一处**（命中行 `NameMatch`），`branchMatches` 认这一格（客户端不许再叠一层过滤），搜索路径三处（取页／回投带 `searching`＋`truncated`／清空与换词时退回命中子集）。**口径三条**：PG 用 `ILIKE`、其余三家 `LOWER(列) LIKE LOWER(值)`（把大小写语义钉在语句里而不是钉在那台服务器的 collation 上）；四家都 `ESCAPE '!'`（反斜杠在 MySQL 字面量里要再翻一倍且随 `NO_BACKSLASH_ESCAPES` 变义）；命中上限是**总数**——单条查询 500 再在合并处按总数裁 500（四个分类 × 很多 schema，每一路都能各自回满）。**闸门 9 条／变异 6 颗**（M1 下划线不转义、M2 PG 退回 `LIKE`、M3 总数不裁、M4 客户端不认命中标、M5 分发入口漏打标、M6 清空不退回——各红在对应那条）。§8.3 实跑（Go 1.20.14）：`gofmt -l` 无输出、vet amd64＋386 零告警、15 包 0 FAIL、top-level **1028＋8＝1036**（净增 9）、嵌套 **317**（+2 子用例）、`sql_query` `ok 124.613s`、themecheck **116/0/22 图**。**未做**：范围选择器（第三件）——所以目标集仍是"已物化树上未加载的分支"，搜索能下推但只覆盖用户展开到的那几支；上限裁剪按遍历顺序，不承诺"最相关的 500 条"。实机四项见 §10.3 第 ㉛ 组。**版本号未动**（仍 `1.19.0+ui`），未 commit。 |
+| 09-28 | **【副本】** 落地 **§6.21 四期第三件：搜索范围选择器**（§6.21.17 三件的最后一件；方案 §6.21.24、落地记录 **§6.21.25**，**未发版**）。**前提先被取证推翻再重写**：今天的搜索本就是**全部连接 × 全部库**（未加载的容器一路展开到底），所以这一件是**收窄**而不是补覆盖——八条待拍动工前逐条确认、全部取建议档。**落地**：新文件 `schema_scope.go`（`schemaSearchScope{Connection,Database,Schema}`＋谓词 `allows`（**节点该格为空就放行**）／三档按方言裁剪的选项表（Oracle 两项＋第三档文案改「连接内全部 Schema」、MySQL 两项）／档位折叠／`schemaSearchDialCache` 一轮跨库连接缓存），`collectSchemaSearchTargets(root, scope)` 与 `collectSchemaSearchUpdates(…, allow)` **两处都过滤**（后者才是省钱那一步）；「当前」只取 `v.activeScope`；界面在筛选框同一行加一颗 `components.SelectBox`（三档主题令牌宽度、窄面板只换文案不换行 ⇒ `listOriginY` 不动）；换档＝旧结果作废＋同一查询串重过防抖（`schemaScopeDirty`）；**顺手两修**：分页 × 搜索的静默漏搜（`Loaded && HasMore` 的分类也进 targets、整支重查）与 `dropSearchBranches` 没清 `Expanded`；容器加 `SearchOnly`（清空搜索一起退，用户手动点过的不退）；`metadataDBFor` 加 ctx 形参挂轮次连接缓存（**不进热池**，只活一轮）。**闸门 9 条新＋2 条既有扩、变异 6 颗全红**——其中 M3（把下探谓词写死成全放行）**只有端到端那条抓得住**：直接在闸门里重组取数链路的写法对它是绿的（「闸门在自己家里重抄生产接线」那条老账），所以留了 `View.schemaSearchLoadOverride` 注入点让闸门走生产入口。§8.3 实跑（Go 1.20.14）：`gofmt -l` 无输出、vet amd64＋386 零告警、15 包 0 FAIL、top-level **1037＋8＝1045**（净增 9）、嵌套 317 不变、`sql_query` `ok 149.021s`、themecheck **116/0/22 图**。**有意收掉的**：跨连接搜索（第三件之后只覆盖当前连接）——若要恢复需重新拍板。实机四项见 §10.3 第 ㉜ 组。**版本号未动**（仍 `1.19.0+ui`），未 commit。 |
 
 ---
 
