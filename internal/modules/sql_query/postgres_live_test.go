@@ -176,7 +176,7 @@ func TestLivePostgresSessionAndSchemaTree(t *testing.T) {
 		schema := schemaNode.Name
 		// 分类节点由树里的 schema 节点派生，两格归属跟着走：这一层填错不会报错，
 		// 只会把另一个库/Schema 的同名对象列成本库的（§6.14.1 ③）。
-		for _, child := range categoryNodes(schemaNode) {
+		for _, child := range categoryNodes(schemaNode, config.ProfilePostgres) {
 			loader, ok := loads[child.NodeType]
 			if !ok {
 				t.Fatalf("分类节点 %q 不在预期列表里", child.NodeType)

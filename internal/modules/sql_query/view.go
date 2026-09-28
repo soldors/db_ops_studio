@@ -2302,7 +2302,7 @@ func (v *View) applySchemaSearchUpdates(seq uint64, root *SchemaNode, updates []
 // schemaSearchLoadable 报告某个节点类型是否「能靠 loadNodeChildrenData 往下展开一层」。
 func schemaSearchLoadable(nodeType string) bool {
 	switch nodeType {
-	case "connection", "database", "schema", "tables", "views", "functions", "procedures":
+	case "connection", "database", "schema", "tables", "views", "functions", "procedures", "triggers", "sequences":
 		return true
 	}
 	return false
@@ -2510,7 +2510,7 @@ ORDER BY TABLE_NAME, ORDINAL_POSITION`, database)
 // 是「点得开」还是「搜索也要收」。
 func schemaNodeTypeLoadable(nodeType string) bool {
 	switch nodeType {
-	case "connection", "database", "schema", "tables", "views", "functions", "procedures", "table":
+	case "connection", "database", "schema", "tables", "views", "functions", "procedures", "triggers", "sequences", "table":
 		return true
 	}
 	return schemaTableChildrenLoadable(nodeType)
@@ -2568,7 +2568,7 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 		case "database":
 			children, err = loadMSSQLSchemas(ctx, db, node)
 		case "schema":
-			children = categoryNodes(node)
+			children = categoryNodes(node, config.ProfileMSSQL)
 		case "table":
 			children, err = loadMSSQLTableChildren(ctx, db, node)
 		case schemaNodeColumns:
@@ -2588,7 +2588,7 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 			err = loadOracleSchemaList(ctx, db, &loaded)
 			children = loaded.Children
 		case "schema":
-			children = categoryNodes(node)
+			children = categoryNodes(node, config.ProfileOracle)
 		case "table":
 			children, err = loadOracleTableChildren(ctx, db, node)
 		case schemaNodeColumns:
@@ -2608,7 +2608,7 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 			err = loadMySQLDatabaseList(ctx, db, &loaded)
 			children = loaded.Children
 		case "database":
-			children = categoryNodes(node)
+			children = categoryNodes(node, config.ProfileMySQL)
 		case "table":
 			children, err = loadMySQLTableChildren(ctx, db, node)
 		case schemaNodeColumns:
@@ -2633,7 +2633,7 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 		case "database":
 			children, err = loadPostgresSchemaList(ctx, db, node)
 		case "schema":
-			children = categoryNodes(node)
+			children = categoryNodes(node, config.ProfilePostgres)
 		case "table":
 			children, err = loadPostgresTableChildren(ctx, db, node)
 		case schemaNodeColumns:
@@ -2788,7 +2788,7 @@ func loadMSSQLTablesPage(ctx context.Context, db *sql.DB, node *SchemaNode, page
 	return children, rows.Err()
 }
 
-func categoryNodes(node *SchemaNode) []*SchemaNode {
+func categoryNodes(node *SchemaNode, typ config.ProfileType) []*SchemaNode {
 	database, schema := node.Database, node.Schema
 	if database == "" && node.NodeType == "database" {
 		database = node.Payload
@@ -2800,12 +2800,22 @@ func categoryNodes(node *SchemaNode) []*SchemaNode {
 	if payload == "" {
 		payload = schema
 	}
-	return []*SchemaNode{
+	folders := []*SchemaNode{
 		{Name: "表", Kind: SchemaFolder, Loaded: false, NodeType: "tables", Payload: payload, Database: database, Schema: schema},
 		{Name: "视图", Kind: SchemaFolder, Loaded: false, NodeType: "views", Payload: payload, Database: database, Schema: schema},
 		{Name: "函数", Kind: SchemaFolder, Loaded: false, NodeType: "functions", Payload: payload, Database: database, Schema: schema},
 		{Name: "存储过程", Kind: SchemaFolder, Loaded: false, NodeType: "procedures", Payload: payload, Database: database, Schema: schema},
+		{Name: "触发器", Kind: SchemaFolder, Loaded: false, NodeType: "triggers", Payload: payload, Database: database, Schema: schema},
 	}
+	// MySQL 没有原生序列对象（§6.21.18「明确不做」）：**不画空目录**，缺的那一格本身
+	// 就是"这家没有这个对象"的说明。别的三家都画。
+	if typ != config.ProfileMySQL {
+		folders = append(folders, &SchemaNode{
+			Name: "序列", Kind: SchemaFolder, Loaded: false, NodeType: "sequences",
+			Payload: payload, Database: database, Schema: schema,
+		})
+	}
+	return folders
 }
 
 func loadMSSQLSchemas(ctx context.Context, db *sql.DB, node *SchemaNode) ([]*SchemaNode, error) {
@@ -5055,6 +5065,10 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 		icon = icons.IconZap
 	case SchemaConstraint:
 		icon = icons.IconServer
+	case SchemaTrigger:
+		icon = icons.IconZap
+	case SchemaSequence:
+		icon = icons.IconHistory
 	}
 	active := v.schemaPaintSelectedPath == path
 	// 表节点在一期只有 MSSQL 能展开（表下是列／索引／约束）。别的方言不画箭头：
@@ -5225,7 +5239,7 @@ func (v *View) schemaMenuItems() []schemaMenuItem {
 		// 「查看详情」排在复制之后：菜单第一项是既有闸门（view_test 的那条右键点击）
 		// 用来验证「首项命中区」的位置，换项会顺带削掉那条覆盖。
 		items = []schemaMenuItem{{"复制名称", "copy"}, {"查看详情", "details"}, {"重命名", "rename"}, {"导出表结构", "export_schema"}}
-	case SchemaColumn, SchemaIndex, SchemaConstraint:
+	case SchemaColumn, SchemaIndex, SchemaConstraint, SchemaTrigger, SchemaSequence:
 		items = []schemaMenuItem{{"复制名称", "copy"}, {"查看详情", "details"}}
 	case SchemaView:
 		items = []schemaMenuItem{{"复制名称", "copy"}, {"重命名", "rename"}, {"查看源码", "source"}}

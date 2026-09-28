@@ -1164,6 +1164,10 @@ func schemaKindLabel(kind SchemaKind) string {
 		return "索引"
 	case SchemaConstraint:
 		return "约束"
+	case SchemaTrigger:
+		return "触发器"
+	case SchemaSequence:
+		return "序列"
 	}
 	return "文件夹"
 }
@@ -1177,7 +1181,7 @@ func schemaObjectIDLabel(kind SchemaKind) string {
 		return "column_id（表内）"
 	case SchemaIndex:
 		return "index_id（表内）"
-	case SchemaTable, SchemaConstraint:
+	case SchemaTable, SchemaConstraint, SchemaTrigger, SchemaSequence:
 		return "object_id"
 	}
 	return ""

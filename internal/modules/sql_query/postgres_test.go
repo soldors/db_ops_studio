@@ -140,9 +140,9 @@ func TestPostgresCategoryNodesCarryDatabaseAndSchema(t *testing.T) {
 	// 连到资产自己的库；把库名错送进 Schema 那一格，PG 不报错、之后全查不到。
 	node := &SchemaNode{Name: "sales", Kind: SchemaFolder, NodeType: "schema",
 		Database: "lingshu", Schema: "sales", Payload: "lingshu"}
-	children := categoryNodes(node)
-	if len(children) != 4 {
-		t.Fatalf("分类数 = %d, want 4", len(children))
+	children := categoryNodes(node, config.ProfilePostgres)
+	if len(children) != 6 {
+		t.Fatalf("分类数 = %d, want 6", len(children))
 	}
 	for _, child := range children {
 		if child.Schema != "sales" {

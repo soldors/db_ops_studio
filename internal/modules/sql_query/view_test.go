@@ -891,9 +891,9 @@ func TestNewViewUsesPrototypeEditorResultRatio(t *testing.T) {
 
 func TestCategoryNodesPreserveDatabaseAndSchemaScope(t *testing.T) {
 	node := &SchemaNode{NodeType: "schema", Payload: "IcsHis6", Database: "IcsHis6", Schema: "dbo"}
-	children := categoryNodes(node)
-	if len(children) != 4 {
-		t.Fatalf("category count = %d, want 4", len(children))
+	children := categoryNodes(node, config.ProfileMSSQL)
+	if len(children) != 6 {
+		t.Fatalf("category count = %d, want 6", len(children))
 	}
 	for _, child := range children {
 		if child.Database != "IcsHis6" || child.Schema != "dbo" {

@@ -19,6 +19,10 @@ const (
 	SchemaColumn
 	SchemaIndex
 	SchemaConstraint
+	// 二期 B 档第一批的两个新分类下的叶子（§6.21.15 ①）：触发器与序列。
+	// 没有第三个——分区那一批单独做（要先把身份键扩成路径元组）。
+	SchemaTrigger
+	SchemaSequence
 )
 
 // SchemaNode 是 Navicat 风格的折叠式对象树节点。

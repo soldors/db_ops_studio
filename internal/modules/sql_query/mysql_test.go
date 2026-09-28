@@ -28,9 +28,10 @@ func TestMySQLDSNUsesDefaultPortAndUTF8(t *testing.T) {
 
 func TestMySQLSchemaTreeUsesDatabaseAsScope(t *testing.T) {
 	node := &SchemaNode{Name: "sales", NodeType: "database", Database: "sales", Payload: "sales"}
-	children := categoryNodes(node)
-	if len(children) != 4 {
-		t.Fatalf("category count = %d, want 4", len(children))
+	children := categoryNodes(node, config.ProfileMySQL)
+	// MySQL 五档：没有「序列」——该引擎没有原生序列对象，不画空目录（§6.21 二期 B 档）。
+	if len(children) != 5 {
+		t.Fatalf("category count = %d, want 5", len(children))
 	}
 	for _, child := range children {
 		if child.Database != "sales" || child.Schema != "" || child.Payload != "sales" {

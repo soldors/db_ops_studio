@@ -93,7 +93,7 @@ func trimSchemaPage(children []*SchemaNode, p schemaPage) ([]*SchemaNode, bool) 
 // isSchemaCategoryNode 报告某个 NodeType 是不是"分类文件夹"（四档，见 §6.21.1）。
 func isSchemaCategoryNode(nodeType string) bool {
 	switch nodeType {
-	case "tables", "views", "functions", "procedures":
+	case "tables", "views", "functions", "procedures", "triggers", "sequences":
 		return true
 	}
 	return false
@@ -123,6 +123,10 @@ func (v *View) loadCategoryPageFor(ctx context.Context, db *sql.DB, node *Schema
 			children, err = loadMSSQLFunctionsPage(ctx, db, node, page)
 		case "procedures":
 			children, err = loadMSSQLProceduresPage(ctx, db, node, page)
+		case "triggers":
+			children, err = loadMSSQLTriggersPage(ctx, db, node, page)
+		case "sequences":
+			children, err = loadMSSQLSequencesPage(ctx, db, node, page)
 		}
 	case config.ProfileOracle:
 		switch node.NodeType {
@@ -134,6 +138,10 @@ func (v *View) loadCategoryPageFor(ctx context.Context, db *sql.DB, node *Schema
 			children, err = loadOracleFunctionsPage(ctx, db, node, page)
 		case "procedures":
 			children, err = loadOracleProceduresPage(ctx, db, node, page)
+		case "triggers":
+			children, err = loadOracleTriggersPage(ctx, db, node, page)
+		case "sequences":
+			children, err = loadOracleSequencesPage(ctx, db, node, page)
 		}
 	case config.ProfileMySQL:
 		switch node.NodeType {
@@ -145,6 +153,9 @@ func (v *View) loadCategoryPageFor(ctx context.Context, db *sql.DB, node *Schema
 			children, err = loadMySQLFunctionsPage(ctx, db, node, page)
 		case "procedures":
 			children, err = loadMySQLProceduresPage(ctx, db, node, page)
+		case "triggers":
+			children, err = loadMySQLTriggersPage(ctx, db, node, page)
+			// MySQL 没有序列：连 case 都不给（目录也不画，见 categoryNodes）。
 		}
 	case config.ProfilePostgres:
 		switch node.NodeType {
@@ -156,6 +167,10 @@ func (v *View) loadCategoryPageFor(ctx context.Context, db *sql.DB, node *Schema
 			children, err = loadPostgresRoutinesFor(ctx, db, node, false, v.serverMajorFor(p), page)
 		case "procedures":
 			children, err = loadPostgresRoutinesFor(ctx, db, node, true, v.serverMajorFor(p), page)
+		case "triggers":
+			children, err = loadPostgresTriggersFor(ctx, db, node, page)
+		case "sequences":
+			children, err = loadPostgresSequencesFor(ctx, db, node, page)
 		}
 	}
 	if err != nil {
