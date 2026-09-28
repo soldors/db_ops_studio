@@ -262,7 +262,7 @@ func TestSearchLoadersSendNameConditionPerDialect(t *testing.T) {
 	drvPlain, dbPlain := openMetadataDB(t, []string{"n"}, []driver.Value{"dbo.Orders"})
 	vPlain, pPlain := newSearchView(config.ProfileMSSQL, "搜索闸门-plain")
 	plainChildren, _, err := vPlain.loadCategoryPageFor(context.Background(), dbPlain,
-		&SchemaNode{Name: "表", NodeType: "tables", Payload: "lingshu", Schema: "dbo"}, pPlain, schemaPage{Limit: schemaPageSize})
+		&SchemaNode{Name: "表", NodeType: "tables", Payload: "lingshu", Schema: "dbo"}, pPlain, schemaPage{Limit: testSchemaPageSize})
 	if err != nil {
 		t.Fatal(err)
 	}

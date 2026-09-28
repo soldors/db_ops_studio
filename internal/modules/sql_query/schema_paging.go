@@ -18,7 +18,12 @@ import (
 // 单页 200 行：与四期后面"服务端搜索命中上限 500"同属一组手感参数（§6.21.18 ⑤），
 // 但**不是同一格常量**——这一个是取数窗口，那一个是结果集上限。
 
-const schemaPageSize = 200
+// schemaPageDefaultLimit 是「对象树每次加载」**没设置过**时的档位：0 ＝ 全部（不分页）。
+//
+// 这一格曾经是 200（§6.21.22 那一刀），后来按用户口径改成默认「全部」（§6.25）：
+// 分页只是可选降压，默认要与"点开就看到全部"的直觉一致。真正的档位在
+// `config.AppSettings.SchemaPageLimit`，由设置页下发（`View.SetSchemaPageLimit`）。
+const schemaPageDefaultLimit = config.SchemaPageLimitUnlimited
 
 // schemaPage 是一次取数的窗口。Limit==0 表示**不分页**（一次全取，老行为）：
 // 低版本服务器（能力表 capLoadMore 为假）与"函数/过程"这类小目录都走这一档。
@@ -168,27 +173,96 @@ func (v *View) loadCategoryPageFor(ctx context.Context, db *sql.DB, node *Schema
 	return trimmed, hasMore, nil
 }
 
-// schemaFirstPage 是初次展开时的窗口：能力表说这台服务器支持分页就取一页，
-// 否则一次全取（低版本退化）。**退化不是静默**：文件夹的说明里会写一句（见 folderNote）。
+// schemaFirstPage 是初次展开时的窗口：**档位没设成「全部」**且能力表说这台服务器支持
+// 分页就取一页，否则一次全取。两个"否则"是不同的（档位为全部是用户选的、能力表为假是
+// 服务器不支持），但取数形态相同——都是 `schemaPage{}`。
 func (v *View) schemaFirstPage(p *config.ConnectionProfile) schemaPage {
 	if p == nil {
 		return schemaPage{}
 	}
+	limit := v.schemaPageLimit()
+	if limit <= 0 {
+		return schemaPage{}
+	}
 	if capabilityFor(v.serverInfo(p), capLoadMore) {
-		return schemaPage{Limit: schemaPageSize}
+		return schemaPage{Limit: limit}
 	}
 	return schemaPage{}
 }
 
 // schemaMorePage 是「加载更多…」那一次点击的窗口：从已加载条数继续取一页。
+// 档位为「全部」时交回不分页——调用方（startSchemaLoadMore）按"没有下一页"处理，
+// 而那正是它该做的：默认档下本来就没有「加载更多」这一行。
 func (v *View) schemaMorePage(p *config.ConnectionProfile, loaded int) schemaPage {
 	if p == nil {
 		return schemaPage{}
 	}
+	limit := v.schemaPageLimit()
+	if limit <= 0 {
+		return schemaPage{}
+	}
 	if capabilityFor(v.serverInfo(p), capLoadMore) {
-		return schemaPage{Offset: loaded, Limit: schemaPageSize}
+		return schemaPage{Offset: loaded, Limit: limit}
 	}
 	return schemaPage{}
+}
+
+// schemaPageLimit 是一页取多少条（0 ＝ 全部）。字段由设置页经
+// `View.SetSchemaPageLimit` 下发，`NewView` 里从偏好初始化；零值 View（闸门直接构造）
+// 也是 0 ⇒ 与默认档一致——两边不可能各说一套。
+func (v *View) schemaPageLimit() int { return v.schemaPageLimitValue }
+
+// SetSchemaPageLimit 应用「对象树每次加载」的档位（0 ＝ 全部，负值当全部）。
+//
+// 两条口径（§6.25）：
+//  1. 只对**之后**的展开生效——已经装过一页的分类不重取；
+//  2. 但那些"只装了一页"的分类（`Loaded && HasMore`）要**退回未加载**：不处理的话，
+//     从 200 改成「全部」之后它们还挂着「加载更多」，点它会落到"该服务器不支持分页"
+//     那句假话上（档位为全部时 `page.active()` 为假）。
+//
+// 跑在 UI 线程（设置页回调那条路），所以直接改树、直接作废行表。
+func (v *View) SetSchemaPageLimit(limit int) {
+	if limit < 0 {
+		limit = 0
+	}
+	if v.schemaPageLimitValue == limit {
+		return
+	}
+	v.schemaPageLimitValue = limit
+	v.dropPartialPagedBranches()
+}
+
+// dropPartialPagedBranches 把「只装了一页」的分类退回未加载（改档时用）。
+// 完整加载过的分类不动：它们与档位无关，退了反而要用户重新展开。
+func (v *View) dropPartialPagedBranches() {
+	dropped := 0
+	var walk func(*SchemaNode)
+	walk = func(node *SchemaNode) {
+		if node == nil {
+			return
+		}
+		for _, child := range node.Children {
+			if child == nil {
+				continue
+			}
+			if isSchemaCategoryNode(child.NodeType) && child.Loaded && child.HasMore {
+				child.Children = nil
+				child.Loaded = false
+				child.Expanded = false
+				child.Count = 0
+				child.HasMore = false
+				dropped++
+				continue
+			}
+			walk(child)
+		}
+	}
+	walk(v.schemaRoot)
+	if dropped == 0 {
+		return
+	}
+	v.invalidateSchemaRows()
+	diagnostics.Schemaf("page.limit_reset dropped=%d limit=%d", dropped, v.schemaPageLimitValue)
 }
 
 // schemaNodeMore 是「加载更多…」那一行的 NodeType。它是个**虚拟行**：不是

@@ -348,6 +348,52 @@ func rowLimitValue(index int) int {
 	return queryRowLimitOptions[index].value
 }
 
+// schemaPageLimitOption 是「对象树每次加载」下拉的一档。
+type schemaPageLimitOption struct {
+	value int
+	label string
+}
+
+// schemaPageLimitOptions 是可选档位。默认档是「全部」——分页那一刀（§6.21.22）只是
+// 可选降压：库里几千张表时选小档能少搬行，但默认要与"点开就看到全部"的直觉一致。
+var schemaPageLimitOptions = []schemaPageLimitOption{
+	{config.SchemaPageLimitUnlimited, "全部"},
+	{200, "200 条"},
+	{500, "500 条"},
+	{1000, "1000 条"},
+	{5000, "5000 条"},
+}
+
+func schemaPageLimitLabels() []string {
+	labels := make([]string, 0, len(schemaPageLimitOptions))
+	for _, o := range schemaPageLimitOptions {
+		labels = append(labels, o.label)
+	}
+	return labels
+}
+
+func schemaPageLimitIndex(value int) int {
+	for i, o := range schemaPageLimitOptions {
+		if o.value == value {
+			return i
+		}
+	}
+	// 配置文件可能被手改成列表外的值：回到默认档位，下拉和文件不会各说各话。
+	for i, o := range schemaPageLimitOptions {
+		if o.value == config.DefaultSchemaPageLimit {
+			return i
+		}
+	}
+	return 0
+}
+
+func schemaPageLimitValue(index int) int {
+	if index < 0 || index >= len(schemaPageLimitOptions) {
+		return config.DefaultSchemaPageLimit
+	}
+	return schemaPageLimitOptions[index].value
+}
+
 // monitorIntervalOption 是设置项「监控采集间隔」下拉的一档，值存毫秒。
 type monitorIntervalOption struct {
 	value int
@@ -619,6 +665,9 @@ func (v *View) applyRuntimeSettings() {
 	if v.rowLimitSelect != nil {
 		v.rowLimitSelect.Selected = rowLimitIndex(v.settings.EffectiveQueryRowLimit())
 	}
+	if v.schemaPageSelect != nil {
+		v.schemaPageSelect.Selected = schemaPageLimitIndex(v.settings.EffectiveSchemaPageLimit())
+	}
 	if v.monitorIntervalSelect != nil {
 		v.monitorIntervalSelect.Selected = monitorIntervalIndex(v.settings.EffectiveMonitorIntervalMS())
 	}
@@ -655,6 +704,9 @@ func (v *View) notifyQuerySettings() {
 	}
 	if v.sessionIdleChanged != nil {
 		v.sessionIdleChanged(s.EffectiveSessionIdleSec())
+	}
+	if v.schemaPageLimitChanged != nil {
+		v.schemaPageLimitChanged(s.EffectiveSchemaPageLimit())
 	}
 }
 
@@ -1138,6 +1190,18 @@ func (v *View) layoutDatabaseSettings(gtx gio.Context, th *theme.Theme) gio.Dime
 		}),
 		gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSectionHeader(gtx, th, "对象树每次加载 (Object Browser Page)", "分类文件夹（表／视图／函数／存储过程）一次取回多少条；选「全部」一次取完。")
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.layoutSchemaPageLimit(gtx, th) }),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Caption(th.Theme, "改动即时生效：只装了一页的分类会退回未加载，下次展开按新档取。选「全部」时一次取完，几千张表的大库首次展开会明显变慢（旧版服务器没有分页语法，任何档位都是一次取完）。")
+			lbl.Color = theme.ColorOnSurfaceVariant
+			return lbl.Layout(gtx)
+		}),
+		gio.Rigid(gio.Spacer{Height: unit.Dp(14)}.Layout),
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			return v.layoutSectionHeader(gtx, th, "监控采集间隔 (Monitor Interval)", "SQL 跟踪与 Oracle 会话监控向服务器取数的频率。间隔越短，服务端读放大越高。")
 		}),
 		gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
@@ -1231,6 +1295,22 @@ func (v *View) layoutQueryRowLimit(gtx gio.Context, th *theme.Theme) gio.Dimensi
 		v.settings.QueryRowLimit = config.IntPtr(limit)
 		v.applyRuntimeSettings()
 		v.persistSettings("默认行数上限已更新，偏好已保存", "默认行数上限已修改，但保存偏好失败: ")
+	}
+	return dims
+}
+
+// layoutSchemaPageLimit 画「对象树每次加载」的档位下拉。与偏好比对而不是与上一帧的
+// 下标比对：档位由 schemaPageLimitIndex 从设置回灌，任何一侧变化都在这里收敛
+// （与 layoutQueryRowLimit 同形）。
+func (v *View) layoutSchemaPageLimit(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	if v.schemaPageSelect == nil {
+		return gio.Dimensions{}
+	}
+	dims := v.schemaPageSelect.Layout(gtx, th)
+	if limit := schemaPageLimitValue(v.schemaPageSelect.Selected); v.settings.SchemaPageLimit == nil || *v.settings.SchemaPageLimit != limit {
+		v.settings.SchemaPageLimit = config.IntPtr(limit)
+		v.applyRuntimeSettings()
+		v.persistSettings("对象树每次加载已更新，偏好已保存", "对象树每次加载已修改，但保存偏好失败: ")
 	}
 	return dims
 }

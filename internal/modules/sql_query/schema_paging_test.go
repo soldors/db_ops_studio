@@ -13,6 +13,10 @@ import (
 	"db_ops_studio/internal/config"
 )
 
+// testSchemaPageSize 是闸门里选定的档位。默认档现在是「全部」（§6.25），所以凡是走
+// 分页路径的用例都必须先 SetSchemaPageLimit 选一个具体档位——这本身就是新口径的一部分。
+const testSchemaPageSize = 200
+
 // §6.21.17 加载更多：纯函数两层（窗口片段、多取一行）、四家的装载器各一条（SQL 片段
 // 与绑定值）、能力表决定"要不要分页"、以及两条白盒：追加路径与「加载更多…」那一行的路由。
 
@@ -240,31 +244,110 @@ func TestEveryPageClauseCallSiteProbesOneRowBeyond(t *testing.T) {
 	}
 }
 
-// TestSchemaFirstPageFollowsCapability：分页窗口由能力表决定；低版本退化成"一次全取"
-// （Limit==0），未知版本照旧取一页（拍板 ②：探测不到不该改变行为）。
+// TestSchemaFirstPageFollowsCapability：分页窗口由**两件事**共同决定——档位（§6.25，
+// 默认「全部」）与能力表（低版本服务器没有分页语法）。任何一方为"不分页"，都退化成
+// 一次全取（Limit==0）。
 func TestSchemaFirstPageFollowsCapability(t *testing.T) {
 	v := newTestView()
 	ms := &config.ConnectionProfile{Type: config.ProfileMSSQL, Name: "ms"}
 	v.serverInfos = map[string]ServerInfo{
-		serverInfoCacheKey(ms): {Family: config.ProfileMSSQL, Major: 10},
+		serverInfoCacheKey(ms): {Family: config.ProfileMSSQL, Major: 16},
 	}
+
+	// 默认档就是「全部」：**即使服务器支持分页也不分页**（`NewView` 从偏好读到的默认值）。
 	if got := v.schemaFirstPage(ms); got.active() {
-		t.Fatalf("MSSQL 10 不该分页，得到 %+v", got)
+		t.Fatalf("默认档（全部）不该分页，得到 %+v", got)
 	}
-	v.serverInfos[serverInfoCacheKey(ms)] = ServerInfo{Family: config.ProfileMSSQL, Major: 16}
-	if got := v.schemaFirstPage(ms); !got.active() || got.Offset != 0 || got.Limit != schemaPageSize {
-		t.Fatalf("MSSQL 16 的首页窗口 = %+v", got)
+
+	// 选一个具体档位之后才按能力表分档。
+	v.SetSchemaPageLimit(testSchemaPageSize)
+	if got := v.schemaFirstPage(ms); !got.active() || got.Offset != 0 || got.Limit != testSchemaPageSize {
+		t.Fatalf("选 %d 条档之后 MSSQL 16 的首页窗口 = %+v", testSchemaPageSize, got)
+	}
+	v.serverInfos[serverInfoCacheKey(ms)] = ServerInfo{Family: config.ProfileMSSQL, Major: 10}
+	if got := v.schemaFirstPage(ms); got.active() {
+		t.Fatalf("MSSQL 10 没有分页语法，选了档位也应当一次全取，得到 %+v", got)
 	}
 	unknown := &config.ConnectionProfile{Type: config.ProfileMSSQL, Name: "unknown"}
-	if got := v.schemaFirstPage(unknown); !got.active() {
-		t.Fatalf("未知版本应当照旧取一页（探测不到不改变行为），得到 %+v", got)
+	if got := v.schemaFirstPage(unknown); !got.active() || got.Limit != testSchemaPageSize {
+		t.Fatalf("未知版本 + 选定档位应当照旧取一页（探测不到不改变行为），得到 %+v", got)
 	}
 	// 「加载更多」的窗口从已加载条数接着数。
-	if got := v.schemaMorePage(ms, 200); got.Offset != 200 || got.Limit != schemaPageSize {
+	v.serverInfos[serverInfoCacheKey(ms)] = ServerInfo{Family: config.ProfileMSSQL, Major: 16}
+	if got := v.schemaMorePage(ms, 200); got.Offset != 200 || got.Limit != testSchemaPageSize {
 		t.Fatalf("第二页窗口 = %+v", got)
 	}
 	if got := v.schemaMorePage(unknown, 200); !got.active() {
 		t.Fatalf("未知版本的第二页也要能翻：%+v", got)
+	}
+	// 换回「全部」：两档都回到不分页。
+	v.SetSchemaPageLimit(config.SchemaPageLimitUnlimited)
+	if got := v.schemaFirstPage(ms); got.active() {
+		t.Fatalf("换回全部档之后首页仍在分页：%+v", got)
+	}
+	if got := v.schemaMorePage(ms, 200); got.active() {
+		t.Fatalf("换回全部档之后「加载更多」仍在分页：%+v", got)
+	}
+}
+
+// TestSetSchemaPageLimitDropsPartialBranches：改档时只把「只装了一页」的分类退回未加载
+// （`Loaded && HasMore`），完整加载过的一支一个都不许碰（§6.25 拍板 ③ 的理由：不处理
+// 的话那些「加载更多」会挂着但点不动真事）。
+//
+// 注意闸门**不能**从默认档（全部，0）直接 set 成「全部」——那是空操作（同值早退），
+// 什么都证不到；所以两个方向都从"换一个真不同的档"走，中间夹一条同值的负对照。
+func TestSetSchemaPageLimitDropsPartialBranches(t *testing.T) {
+	buildTree := func(v *View) (partial, complete, unloaded *SchemaNode) {
+		partial = &SchemaNode{
+			Name: "表", NodeType: "tables", Loaded: true, Expanded: true, Count: testSchemaPageSize, HasMore: true,
+			Children: []*SchemaNode{{Name: "t1", NodeType: "table"}},
+		}
+		complete = &SchemaNode{
+			Name: "视图", NodeType: "views", Loaded: true, Expanded: true, Count: 3,
+			Children: []*SchemaNode{{Name: "v1", NodeType: "view"}, {Name: "v2", NodeType: "view"}, {Name: "v3", NodeType: "view"}},
+		}
+		unloaded = &SchemaNode{Name: "函数", NodeType: "functions"}
+		v.schemaRoot = schemaNodeFor("connection", true, partial, complete, unloaded)
+		v.schemaRowsCacheValid = true
+		return partial, complete, unloaded
+	}
+
+	v := newTestView()
+	partial, complete, unloaded := buildTree(v)
+
+	// 全部（默认）→ 200 条：真变化，退回只装一页的那一支。
+	v.SetSchemaPageLimit(testSchemaPageSize)
+
+	if partial.Loaded || partial.Expanded || partial.HasMore || partial.Count != 0 || len(partial.Children) != 0 {
+		t.Fatalf("只装了一页的分类没退回未加载：%+v", partial)
+	}
+	if !complete.Loaded || !complete.Expanded || complete.Count != 3 || len(complete.Children) != 3 {
+		t.Fatalf("完整加载过的分类被动了：%+v", complete)
+	}
+	if unloaded.Loaded || len(unloaded.Children) != 0 {
+		t.Fatalf("本来就没加载的分类被动了：%+v", unloaded)
+	}
+	if v.schemaRowsCacheValid {
+		t.Error("改了档位却没作废行表：界面上还挂着旧那一页")
+	}
+	if got := v.schemaPageLimit(); got != testSchemaPageSize {
+		t.Fatalf("档位没落到字段上：%d", got)
+	}
+
+	// 负对照：同一个档位再设一次是空操作，树上那支原样不动（下面那支 200→全部 才有对照价值）。
+	againPartial, _, _ := buildTree(v)
+	v.SetSchemaPageLimit(testSchemaPageSize)
+	if !againPartial.Loaded || !againPartial.HasMore {
+		t.Fatalf("设了同一个档位却动了树：%+v", againPartial)
+	}
+
+	// 200 条 → 全部：反方向也要退。
+	v.SetSchemaPageLimit(config.SchemaPageLimitUnlimited)
+	if againPartial.Loaded || againPartial.HasMore || len(againPartial.Children) != 0 {
+		t.Fatalf("换回全部档没退回只装一页的分类：%+v", againPartial)
+	}
+	if got := v.schemaPageLimit(); got != config.SchemaPageLimitUnlimited {
+		t.Fatalf("换回全部档没落到字段上：%d", got)
 	}
 }
 
@@ -322,6 +405,8 @@ func TestStartSchemaLoadMoreAppendsNextPage(t *testing.T) {
 
 	// 第二页只有 3 条（不满一页）⇒ 追加完这一行要消失。
 	v, _, drv := pagingHarness(t, [][]driver.Value{{"t201"}, {"t202"}, {"t203"}})
+	// 选一个具体档位：默认档是「全部」，不选就永远走不到分页那条路（§6.25）。
+	v.SetSchemaPageLimit(testSchemaPageSize)
 	v.schemaRoot = root
 
 	v.startSchemaLoadMore(folder, schemaPathParent(morePath))
@@ -370,11 +455,12 @@ func TestToggleMoreRowRoutesToItsFolder(t *testing.T) {
 	folderPath := schemaPathParent(morePath)
 
 	// 第二页取满一页（200+1 行）⇒ 那一行要留在树上，Desc 换成新的已加载条数。
-	content := make([][]driver.Value, 0, schemaPageSize+1)
-	for i := 0; i < schemaPageSize+1; i++ {
+	content := make([][]driver.Value, 0, testSchemaPageSize+1)
+	for i := 0; i < testSchemaPageSize+1; i++ {
 		content = append(content, []driver.Value{fmt.Sprintf("t%d", i+2)})
 	}
 	v, _, drv := pagingHarness(t, content)
+	v.SetSchemaPageLimit(testSchemaPageSize)
 	v.schemaRoot = root
 	more := folder.Children[len(folder.Children)-1]
 
@@ -387,8 +473,8 @@ func TestToggleMoreRowRoutesToItsFolder(t *testing.T) {
 		t.Fatal("「加载更多…」那一行被当成普通节点去加载了")
 	}
 	waitForSchemaLoad(t, v, func() bool { return !v.loading[folderPath] })
-	if got := countSchemaObjects(folder); got != 1+schemaPageSize {
-		t.Fatalf("追加后对象数 = %d, want %d（1 + 一页）", got, 1+schemaPageSize)
+	if got := countSchemaObjects(folder); got != 1+testSchemaPageSize {
+		t.Fatalf("追加后对象数 = %d, want %d（1 + 一页）", got, 1+testSchemaPageSize)
 	}
 	if !folder.HasMore {
 		t.Fatal("第二页取满一页，HasMore 应当仍为真")
@@ -397,13 +483,13 @@ func TestToggleMoreRowRoutesToItsFolder(t *testing.T) {
 	if last.NodeType != schemaNodeMore {
 		t.Fatalf("还有更多时那一行不该消失：末行 = %+v", last)
 	}
-	if !strings.Contains(last.Desc, fmt.Sprintf("%d", 1+schemaPageSize)) {
+	if !strings.Contains(last.Desc, fmt.Sprintf("%d", 1+testSchemaPageSize)) {
 		t.Fatalf("那一行的计数没跟着长：%q", last.Desc)
 	}
 	// offset 是"已加载 1 条"，不是页大小。
 	call := lastCall(t, drv)
-	if len(call.args) != 3 || call.args[1] != driver.Value(int64(1)) || call.args[2] != driver.Value(int64(schemaPageSize+1)) {
-		t.Fatalf("第二页的窗口 = %v, want [dbo 1 %d]", call.args, schemaPageSize+1)
+	if len(call.args) != 3 || call.args[1] != driver.Value(int64(1)) || call.args[2] != driver.Value(int64(testSchemaPageSize+1)) {
+		t.Fatalf("第二页的窗口 = %v, want [dbo 1 %d]", call.args, testSchemaPageSize+1)
 	}
 }
 

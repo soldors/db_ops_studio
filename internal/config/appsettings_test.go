@@ -64,6 +64,33 @@ func TestQueryRowLimitDistinguishesUnlimitedFromUnset(t *testing.T) {
 	}
 }
 
+// TestSchemaPageLimitDefaultsToUnlimited 记下这一项的默认档：**全部**（0，不分页）。
+// 与熔断行数那条的差别正在这里——那条的默认是 1000（有上限），这一条的默认没有上限，
+// 所以「没设置过」与「显式选全部」虽然都落到 0，但都必须能写进文件、读得回来。
+func TestSchemaPageLimitDefaultsToUnlimited(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+
+	if DefaultSchemaPageLimit != SchemaPageLimitUnlimited {
+		t.Fatalf("默认档 = %d，期望全部（0）", DefaultSchemaPageLimit)
+	}
+	if got := LoadAppSettings().WithDefaults().EffectiveSchemaPageLimit(); got != SchemaPageLimitUnlimited {
+		t.Fatalf("未设置时的档位 = %d，期望全部（0）", got)
+	}
+	if err := SaveAppSettings(AppSettings{SchemaPageLimit: IntPtr(200)}); err != nil {
+		t.Fatalf("SaveAppSettings: %v", err)
+	}
+	loaded := LoadAppSettings()
+	if loaded.SchemaPageLimit == nil {
+		t.Fatal("档位丢失：schema_page_limit 必须显式持久化")
+	}
+	if got := loaded.WithDefaults().EffectiveSchemaPageLimit(); got != 200 {
+		t.Fatalf("持久化后的档位 = %d，期望 200", got)
+	}
+	if got := (AppSettings{SchemaPageLimit: IntPtr(-1)}).EffectiveSchemaPageLimit(); got != DefaultSchemaPageLimit {
+		t.Fatalf("负数应回落到默认，got %d", got)
+	}
+}
+
 // TestCloseConnectionsOnExitDefaultsOn 记下这一项用 *bool 的理由：默认是**开**，
 // 而普通 bool 的零值 false 与「用户显式关掉」撞成同一个值，WithDefaults 无从分辨，
 // 结果是任何一次保存偏好都可能把退出清理静默改成 Off——那会留下服务器端的 XEvents 会话。

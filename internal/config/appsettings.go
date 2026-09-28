@@ -46,6 +46,10 @@ type AppSettings struct {
 	// QueryRowLimit 是 SQL 查询结果集的熔断行数。nil 表示沿用 DefaultQueryRowLimit，
 	// 显式 0 表示不限；两者都必须能存进文件，所以用指针而不是零值缺省。
 	QueryRowLimit *int `json:"query_row_limit,omitempty"`
+	// SchemaPageLimit 是对象树分类文件夹（表／视图／函数／存储过程）一次加载多少条。
+	// nil 表示沿用 DefaultSchemaPageLimit，显式 SchemaPageLimitUnlimited(0) 表示一次全取。
+	// 用指针与 QueryRowLimit 同因：「没设置过」与「显式选全部」都要能存进文件、读得回来。
+	SchemaPageLimit *int `json:"schema_page_limit,omitempty"`
 	// CloseConnectionsOnExit 控制退出时做不做优雅关闭（停监控并删 XEvents 会话、
 	// 断开 SSH/SFTP、关连接池）。默认开启。
 	//
@@ -149,6 +153,9 @@ func (s AppSettings) WithDefaults() AppSettings {
 	}
 	if s.QueryRowLimit == nil {
 		s.QueryRowLimit = IntPtr(DefaultQueryRowLimit)
+	}
+	if s.SchemaPageLimit == nil {
+		s.SchemaPageLimit = IntPtr(DefaultSchemaPageLimit)
 	}
 	if s.CloseConnectionsOnExit == nil {
 		s.CloseConnectionsOnExit = BoolPtr(true)
@@ -257,6 +264,15 @@ func (s AppSettings) EffectiveQueryRowLimit() int {
 		return DefaultQueryRowLimit
 	}
 	return *s.QueryRowLimit
+}
+
+// EffectiveSchemaPageLimit 返回当前应生效的对象树每次加载条数，0 表示全部（不分页）。
+// 负值（手改文件）回默认档，与上面那条熔断行数同形：越界值不该变成"取 0 行"。
+func (s AppSettings) EffectiveSchemaPageLimit() int {
+	if s.SchemaPageLimit == nil || *s.SchemaPageLimit < 0 {
+		return DefaultSchemaPageLimit
+	}
+	return *s.SchemaPageLimit
 }
 
 // EffectiveCloseConnectionsOnExit 返回退出时做不做优雅关闭。
@@ -410,6 +426,13 @@ const (
 	// QueryRowLimitUnlimited 是「不限行数」的显式取值，与「没设置过」的可区分，
 	// 所以设置项存成 *int。
 	QueryRowLimitUnlimited = 0
+
+	// SchemaPageLimitUnlimited 是「全部（不分页）」的显式取值，与「没设置过」的可区分，
+	// 所以设置项存成 *int。
+	SchemaPageLimitUnlimited = 0
+	// DefaultSchemaPageLimit 是对象树分类文件夹没设置过时的档位：**全部**（不分页）。
+	// 用户口径（§6.25）：默认查全部，想省取数的自己往下选小档；分页那一刀只是可选降压。
+	DefaultSchemaPageLimit = SchemaPageLimitUnlimited
 
 	// DefaultMonitorIntervalMS 是监控采集的默认间隔。它同时是两个引擎在
 	// `EngineConfig.Interval` 为 0 时的兜底值——「只有一个默认值」那条闸门钉的就是这一点。

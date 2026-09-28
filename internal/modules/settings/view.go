@@ -201,6 +201,7 @@ type View struct {
 	fontSelect                 *components.SelectBox
 	sshTerminalFontSelect      *components.SelectBox
 	rowLimitSelect             *components.SelectBox
+	schemaPageSelect           *components.SelectBox
 	monitorIntervalSelect      *components.SelectBox
 	queryTimeoutSelect         *components.SelectBox
 	sessionIdleSelect          *components.SelectBox
@@ -227,6 +228,7 @@ type View struct {
 	sshDownloadPathChanged     func(string)
 	sshTerminalSettingsChanged func(font string, size float32, background string, highlight bool)
 	queryRowLimitChanged       func(int)
+	schemaPageLimitChanged     func(int)
 	queryTimeoutChanged        func(int)
 	sessionIdleChanged         func(int)
 	monitorIntervalChanged     func(int)
@@ -360,6 +362,8 @@ func NewView() *View {
 	v.sshTerminalFontSelect.Width = unit.Dp(settingsDetailSelectWidth)
 	v.rowLimitSelect = components.NewSelectBox(queryRowLimitLabels(), "")
 	v.rowLimitSelect.Width = unit.Dp(settingsDetailSelectWidth)
+	v.schemaPageSelect = components.NewSelectBox(schemaPageLimitLabels(), "")
+	v.schemaPageSelect.Width = unit.Dp(settingsDetailSelectWidth)
 	v.monitorIntervalSelect = components.NewSelectBox(monitorIntervalLabels(), "")
 	v.monitorIntervalSelect.Width = unit.Dp(settingsDetailSelectWidth)
 	v.queryTimeoutSelect = components.NewSelectBox(queryTimeoutLabels(), "")
@@ -423,6 +427,15 @@ func (v *View) SetQueryRowLimitChanged(fn func(int)) {
 	v.queryRowLimitChanged = fn
 	if fn != nil {
 		fn(v.settings.WithDefaults().EffectiveQueryRowLimit())
+	}
+}
+
+// SetSchemaPageLimitChanged 在「对象树每次加载」变化后通知 SQL 查询模块（0 ＝ 全部）。
+// 注册回调时立即发送一次当前值，形状与上面那条相同。
+func (v *View) SetSchemaPageLimitChanged(fn func(int)) {
+	v.schemaPageLimitChanged = fn
+	if fn != nil {
+		fn(v.settings.WithDefaults().EffectiveSchemaPageLimit())
 	}
 }
 

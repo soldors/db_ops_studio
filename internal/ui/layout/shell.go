@@ -149,6 +149,7 @@ func NewShell() *Shell {
 	settingsView.SetSSHDownloadPathChanged(sshView.SetDownloadPath)
 	settingsView.SetSSHTerminalSettingsChanged(sshView.SetSSHTerminalSettings)
 	settingsView.SetQueryRowLimitChanged(queryView.SetQueryRowLimit)
+	settingsView.SetSchemaPageLimitChanged(queryView.SetSchemaPageLimit)
 	settingsView.SetQueryTimeoutChanged(queryView.SetQueryTimeoutSec)
 	settingsView.SetSessionIdleChanged(queryView.SetSessionIdleSec)
 	s := &Shell{

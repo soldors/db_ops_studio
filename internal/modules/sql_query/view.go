@@ -396,14 +396,17 @@ type View struct {
 	// schemaSearchLoadOverride 是搜索那一轮取数回调的注入点（生产为 nil）。先例见 ChooseSaveFile：
 	// 真拨号那一段离线点不着，闸门换成计数器就能把"旧轮作废""范围进没进下探"验到端到端。
 	schemaSearchLoadOverride schemaSearchLoader
-	treeClicks               map[string]*widget.Clickable
-	schemaRightClicks        map[string]*schemaRightClickTarget
-	schemaRowH               map[string]int // path → 最近一次渲染的行高（像素），菜单纵向定位用实测值
-	profileSig               string         // 资产列表指纹（名字+显示串），变化才重建对象浏览器
-	instanceReal             []string       // 与 Instance.Options 平行的真实资产名（菜单项带引擎类型后缀）
-	refreshing               bool
-	reexpand                 map[string]struct{} // 原地刷新要恢复的展开路径，见 schema_refresh.go
-	exportRunning            bool
+	// schemaPageLimitValue 是「对象树每次加载」的档位（0 ＝ 全部），由设置页经
+	// SetSchemaPageLimit 下发；-1 表示没下发过（闸门里直接构造的 View），按常量兜底。
+	schemaPageLimitValue int
+	treeClicks           map[string]*widget.Clickable
+	schemaRightClicks    map[string]*schemaRightClickTarget
+	schemaRowH           map[string]int // path → 最近一次渲染的行高（像素），菜单纵向定位用实测值
+	profileSig           string         // 资产列表指纹（名字+显示串），变化才重建对象浏览器
+	instanceReal         []string       // 与 Instance.Options 平行的真实资产名（菜单项带引擎类型后缀）
+	refreshing           bool
+	reexpand             map[string]struct{} // 原地刷新要恢复的展开路径，见 schema_refresh.go
+	exportRunning        bool
 	// 导出侧的三件事：保存框（可选注入，见 ChooseSaveFile）、逐行进度（协程写原子量、
 	// UI 线程读来刷状态栏）、上一次真正落盘的目录（只在进程内存里，作为下次的初始位置）。
 	ChooseSaveFile func(defaultDir, defaultName string) (string, error)
@@ -559,6 +562,8 @@ func NewView() *View {
 	v.ctx, v.cancel = context.WithCancel(context.Background())
 	// 用户可能从没打开过设置中心，熔断行数、超时档与空闲回收档也要在首次执行前就位。
 	v.queryRowLimit = config.LoadAppSettings().WithDefaults().EffectiveQueryRowLimit()
+	// 对象树每次加载（0 ＝ 全部）：与上行同源，设置页改动经 SetSchemaPageLimit 下发。
+	v.schemaPageLimitValue = config.LoadAppSettings().WithDefaults().EffectiveSchemaPageLimit()
 	v.queryTimeoutSec = config.LoadAppSettings().WithDefaults().EffectiveQueryTimeoutSec()
 	v.sessionIdleSec = config.LoadAppSettings().WithDefaults().EffectiveSessionIdleSec()
 	v.Instance.Highlight = true
