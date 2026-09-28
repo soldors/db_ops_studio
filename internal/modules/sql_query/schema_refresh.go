@@ -125,7 +125,10 @@ func (v *View) startRefresh() {
 	}
 	// A search worker also belongs to the old tree. Let the next frame start a
 	// fresh search against the replacement root.
+	// 这里作废的是**两轮**：pending 那一档还没发出去，在途那一档已经发出去的查询还在跑。
+	v.schemaSearchBumpGeneration()
 	v.schemaSearchLast = ""
+	v.schemaSearchPending = false
 	v.schemaSearchLoading = false
 	// refreshing 现在是**异步**的：逐层恢复期间一直为真，树右上角的加载指示
 	// （view.go 里 `v.refreshing || len(v.loading) > 0`）因此能覆盖层与层之间的空档。

@@ -1,6 +1,7 @@
 package sql_query
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -142,6 +143,36 @@ type QueryPage struct {
 	// 于是又长出第三个字段。分开之后回投只写这两个 bool，读侧（按钮与那一格）各取所需。
 	// 它存在的唯一理由是挡住重复点击——三次点「提交」会派出三条回滚/提交协程去抢同一条 Tx。
 	TxBusy bool
+	// ParamValues 是这一页填过的查询参数值，按占位符的键存（§6.20.14）。
+	//
+	// **只在内存里，且只在这一页活着的时候**：填进去的多半是病人标识、住院号、日期区间
+	// 这类，而设置文件是明文落盘的（§6.17 那条把隐私写在前面）。换页签、关页签都拿不到，
+	// 这是刻意的——上一条病人查出来的值不该出现在下一个人的查询里。
+	ParamValues map[string]queryParamValue
+}
+
+// paramValue 读这一页记得的一个参数值。没有记过就回 ok=false，让调用方留默认档而不是
+// 猜一个空串（空串是"用户填了空"，与"没填过"是两件事）。
+func (p *QueryPage) paramValue(key string) (queryParamValue, bool) {
+	if p == nil || p.ParamValues == nil {
+		return queryParamValue{}, false
+	}
+	value, ok := p.ParamValues[key]
+	return value, ok
+}
+
+// rememberParamValues 把这一次填的值记在页签上。键是占位符的 Key，值档一并记：
+// 只记文本不记档，下次打开就会把上次选的 NULL 显示成文本再绑成空串，那比不记更糟。
+func (p *QueryPage) rememberParamValues(values map[string]queryParamValue) {
+	if p == nil || len(values) == 0 {
+		return
+	}
+	if p.ParamValues == nil {
+		p.ParamValues = make(map[string]queryParamValue, len(values))
+	}
+	for key, value := range values {
+		p.ParamValues[key] = value
+	}
 }
 
 type queryResultView struct {
@@ -235,6 +266,12 @@ type View struct {
 	schemaRenameCancel   *components.Button
 	schemaRenameSave     *components.Button
 	schemaRenameModalTag int
+	// 对象详情（只读）：一期最小的「查看详情」，印的是完整限定名与身份字段。
+	schemaDetailOpen     bool
+	schemaDetailModal    components.ModalDialog
+	schemaDetailNode     *SchemaNode
+	schemaDetailClose    *components.Button
+	schemaDetailModalTag int
 	schemaDDLRunning     bool
 	schemaSourceRunning  bool
 
@@ -295,13 +332,36 @@ type View struct {
 	snippetCancel  *components.Button
 	snippetOK      *components.Button
 
-	tab                 *QueryTab
+	// 查询参数弹窗（§6.20.14）：req 是"点了执行、认出了占位符"那一击拍下的全部输入，
+	// 值填完之前它谁都不动（不置 Running、不取会话）。
+	queryParamsOpen        bool
+	queryParamsModal       components.ModalDialog
+	queryParamsReq         queryRunRequest
+	queryParamsRows        []*queryParamRow
+	queryParamsList        widget.List
+	queryParamsError       string
+	queryParamsFocus       bool
+	queryParamsCancel      *components.Button
+	queryParamsOK          *components.Button
+	queryParamsHeaderClose *components.IconButton
+
 	schemaRoot          *SchemaNode
 	schemaRefresh       *components.IconButton
 	schemaCollapse      *components.IconButton
 	schemaSearch        components.TextField
 	schemaSearchLast    string
 	schemaSearchLoading bool
+	// 下面四格是 §6.20.12 那一族的真值。schemaSearchLast 从今天起只是「上一次已交出去的
+	// 查询串」——用来发现"值变了"，**不再充当取代判据**：值相等判不了 A→B→A（改回同一个串时
+	// 第一条已被取代的协程会重新通过），取代一律按 schemaSearchSeq 这一格单调计数对账，
+	// 与 page.Epoch 同一形状。
+	schemaSearchSeq    uint64
+	schemaSearchCancel context.CancelFunc
+	schemaSearchDue    time.Time
+	schemaSearchClock  func() time.Time
+	// schemaSearchPending 是"值已变、窗口还没到"这一档：它既不在协程里、也不在结果里，
+	// 只有一份待交出去的查询串，所以排版循环必须靠它自己醒来。
+	schemaSearchPending bool
 	treeClicks          map[string]*widget.Clickable
 	schemaRightClicks   map[string]*schemaRightClickTarget
 	schemaRowH          map[string]int // path → 最近一次渲染的行高（像素），菜单纵向定位用实测值
@@ -571,6 +631,8 @@ func NewView() *View {
 	v.schemaRenameSave = components.NewButton("保存", icons.IconSave, components.ButtonFilled)
 	v.schemaRenameCancel.OnClick = v.closeSchemaRename
 	v.schemaRenameSave.OnClick = v.saveSchemaRename
+	v.schemaDetailClose = components.NewButton("关闭", icons.IconX, components.ButtonTonal)
+	v.schemaDetailClose.OnClick = v.closeSchemaDetails
 
 	v.execProcAdd = components.NewButton("添加参数", icons.IconPlus, components.ButtonText)
 	v.execProcRead = components.NewButton("读取参数", icons.IconRefresh, components.ButtonTonal)
@@ -606,6 +668,16 @@ func NewView() *View {
 	v.snippetCancel.OnClick = v.closeSnippetDialog
 	v.snippetOK.OnClick = v.saveSnippetFromForm
 	v.snippetList.Axis = gio.Vertical
+
+	// 查询参数弹窗（§6.20.14）：三颗控件常驻一份，行内的输入框与值档跟着格子现造。
+	v.queryParamsHeaderClose = components.NewIconButton(icons.IconX, "关闭 (Esc)")
+	v.queryParamsHeaderClose.Ghost = true
+	v.queryParamsCancel = components.NewButton("取消", icons.IconX, components.ButtonTonal)
+	v.queryParamsOK = components.NewButton("确认", icons.IconCheck, components.ButtonFilled)
+	v.queryParamsHeaderClose.OnClick = v.closeQueryParamDialog
+	v.queryParamsCancel.OnClick = v.closeQueryParamDialog
+	v.queryParamsOK.OnClick = v.confirmQueryParams
+	v.queryParamsList.Axis = gio.Vertical
 
 	v.schemaRoot = NewSchemaTree()
 	v.treeClicks = make(map[string]*widget.Clickable)
@@ -863,8 +935,10 @@ func (v *View) runQuery() {
 		v.setStatus("请先在设置中维护数据库资产")
 		return
 	}
-	sqlText := executionSQLText(page)
-	if sqlText == "" {
+	// 文本与"它在编辑器里的位置"一起拍下：行号要按全文数，而这一刻之后协程里
+	// 不许再碰 page.Editor（那是 UI 线程的对象）。
+	script := executionSQLScript(page)
+	if script.Text == "" {
 		v.setStatus("请输入 SQL 语句")
 		return
 	}
@@ -886,20 +960,89 @@ func (v *View) runQuery() {
 		v.setStatus(txGuardRefusal("执行查询"))
 		return
 	}
+	req := queryRunRequest{
+		page:    page,
+		profile: &queryProfile,
+		scope:   scope,
+		driver:  driver,
+		dsn:     dsn,
+		script:  script,
+	}
+	// §6.20.14：认一遍占位符。认得出格子就先问值、认不出就直接跑——这条分叉之所以
+	// 不需要设置项开关，是因为识别表只收"这一家今天必然跑不通"的记号（见 query_params.go
+	// 抬头那张表），所以它只可能把原本要报错的脚本变成能跑的脚本。
+	req.slots = detectQueryParams(script, queryProfile.Type)
+	if len(req.slots) > 0 {
+		// 弹窗排在 beginTabRun **之前**：参数没填就已经把页签标成执行中，用户取消之后
+		// 这一页就永远转圈了。要跑的输入全部留在这个结构体里等确认。
+		v.openQueryParamDialog(req)
+		return
+	}
+	v.startQueryRun(req)
+}
+
+// queryRunRequest 是一次过了全部守卫的「执行／取计划」点击：UI 线程拍下的输入打包带走。
+//
+// 为什么要打包而不是让弹窗去回读页签：弹窗要跨很多帧才关得掉，其间的输入、切页签、
+// 改目标都可能把页签上的编辑器换掉——点击那一刻没拍下来的东西，确认时读到的就是别的东西
+// （§6.20.11 那三字段快照同一个理由）。
+type queryRunRequest struct {
+	page    *QueryPage
+	profile *config.ConnectionProfile
+	scope   string
+	driver  string
+	dsn     string
+	script  sqlScript
+	// slots 是点击那一刻认出来的占位符；为空表示这一次不问值。
+	slots []queryParamSlot
+	// plan 非空表示这一点击的是「执行计划」：确认后走 startPlanRun 而不是 startQueryRun。
+	plan *planRequest
+	// args 是按语句排好的参数，由弹窗在确认时填；nil 就是不带参数的那条老路。
+	args queryArgs
+}
+
+// stmtCount 是要与参数对齐的语句条数。取计划那一档以算好的 Run 为准（planRequestFor 已按
+// 方言把每一条校过），执行那一档重问一次切分器——两者用的是同一个切分器、同一段文本，
+// 所以格子的 Stmt 序号在两条路上指的是同一条语句。
+func (r queryRunRequest) stmtCount() int {
+	if r.plan != nil {
+		return len(r.plan.Run)
+	}
+	if r.profile == nil {
+		return 0
+	}
+	return stmtCountOfQueryScript(r.script.Text, r.profile.Type)
+}
+
+// plannedRun 把「算好的计划语句序列」与「这一次备好的值」合成一份能下发的 planRequest。
+//
+// 单独成一颗函数只因为一个理由：这条对齐必须只有一处真值。闸门若在自己家里重抄一遍
+// `RunArgs = args`，生产那一行坏了闸门照绿——§6.20.14 变异 ⑨ 的第一版就是这个形状。
+func (r queryRunRequest) plannedRun() planRequest {
+	plan := *r.plan
+	// planRequestFor 与 detectQueryParams 问的是同一个切分器、同一段文本，所以 Run[i]
+	// 那一格要的就是 args 的第 i+1 条（EXPLAIN 前缀不改占位符）。
+	plan.RunArgs = [][]interface{}(r.args)
+	return plan
+}
+
+// startQueryRun 是 runQuery 剩下的那一半：占位符要么没认出来，要么已经在弹窗里填完值。
+func (v *View) startQueryRun(req queryRunRequest) {
+	page := req.page
 	run := v.beginTabRun(page, "查询执行中...")
 	start := time.Now()
 	// 读取发生在后台 goroutine，上限与超时档都在这里取一次快照，避免与设置回调竞态。
 	rowLimit := v.queryRowLimit
 	// 会话也在这里（UI 线程）按页签取好再把指针带进协程：page.sess 只许这一处写，
 	// 而档位快照、目标变更时关旧留新都跟着这一次点击定，与上面那两档同一条纪律。
-	sess := v.sessionFor(page, driver, dsn, &queryProfile, scope)
+	sess := v.sessionFor(page, req.driver, req.dsn, req.profile, req.scope)
 
 	go func(page *QueryPage, profile *config.ConnectionProfile, scope string, epoch uint64, sess *pageSession) {
 		// 谁创建谁释放：WithCancel 的子 ctx 会挂进 lifecycleContext 的 children 表，
 		// 只有「停止」按钮、超时看门狗和 Shutdown 会调这个 cancel，正常跑完的那些就永远
 		// 解不掉，每执行一条 SQL 净漏一个节点。finish() 顺手撤掉那条看门狗。
 		defer run.finish()
-		execution, summary, err := v.executeQuery(run.ctx, sess, driver, dsn, sqlText, profile, scope, rowLimit)
+		execution, summary, err := v.executeQuery(run.ctx, sess, req.driver, req.dsn, req.script, profile, scope, rowLimit, req.args)
 		duration := time.Since(start)
 		v.enqueueLoadResult(func() {
 			// 代际按页签对：关页签会把它 +1，所以回来的结果不会写进一个已被摘掉的页签。
@@ -916,7 +1059,7 @@ func (v *View) runQuery() {
 			// 工具栏画出的就是一格指向已结束会话的「未提交」。见 syncTxState。
 			v.syncTxState(page)
 			if err != nil {
-				v.setStatus("查询失败: " + err.Error())
+				v.setStatus(executionFailureText(err))
 				page.Status = v.status
 				return
 			}
@@ -930,7 +1073,7 @@ func (v *View) runQuery() {
 			}
 			page.Status = v.status
 		})
-	}(page, &queryProfile, scope, run.epoch, sess)
+	}(page, req.profile, req.scope, run.epoch, sess)
 }
 
 // cancelQuery 停的是**当前页签**那条执行。以前这里读的是一个共享槽 `v.queryCancel`，
@@ -1037,22 +1180,50 @@ func withScopedConn(ctx context.Context, driver, dsn string, p *config.Connectio
 // executeQuery 跑一次脚本。sess 是"哪一条页签会话在跑"——会话按页签存（§6.20 第 1 项），
 // 由 UI 线程在点下去那一刻取好带进来（见 sessionFor）；传 nil 就是"这一次不该留会话"，
 // 退回每次执行开一条、用完就丢的旧路（「不保持」档、没有页签归属的入口、测试夹具）。
-func (v *View) executeQuery(ctx context.Context, sess *pageSession, driver, dsn, sqlText string, p *config.ConnectionProfile, scope string, rowLimit int) (executionResult, executionSummary, error) {
+// script 同理是点击那一刻拍下的快照：协程里不许再去读页签上的编辑器。
+//
+// args 按**语句序号**对齐（args.forStmt(i+1)），不是全局一叠：切分器交出几条、这里就问几条。
+// 为什么不能把所有参数摊平成一份交给每一条语句——四家里只有 MySQL 会在客户端替你拦下这一错
+// （不带值时驱动直接 ErrSkip 改走 prepare，见 mysql/connection.go:375-377，于是 stdlib 的
+// 「sql: expected N arguments, got M」与 mysql 自己的「argument count mismatch」都生效：
+// database/sql/convert.go:200-204、mysql/packets.go:965-970）。另外三家都实现了 QueryerContext，
+// stdlib 那条检查传的是 ds=nil 因而 want=-1、根本不比数量（convert.go:115-123、sql.go:1782），
+// 多出来的值就一路带到服务器：PG 报「there is no parameter $3」，MSSQL 把 @p1..@pN 全塞进
+// sp_executesql 的参数串，Oracle 按名字绑、多余的那几个静默不生效。「多出来的被忽略」在四家里
+// 没有一家是保证，所以只能按条对齐。
+func (v *View) executeQuery(ctx context.Context, sess *pageSession, driver, dsn string, script sqlScript, p *config.ConnectionProfile, scope string, rowLimit int, args queryArgs) (executionResult, executionSummary, error) {
 	var (
 		execution executionResult
 		summary   executionSummary
 	)
 	err := withSessionConn(ctx, sess, driver, dsn, p, scope, func(conn sessionExecer) error {
-		statements := splitSQLStatementsForProfile(sqlText, p.Type)
+		statements := splitSQLStatementSpansForProfile(script.Text, p.Type)
 		if len(statements) == 0 {
 			return fmt.Errorf("未找到可执行的 SQL 语句")
 		}
 		dialect := sqlDialectForProfile(p.Type)
-		for i, stmt := range statements {
+		for i, span := range statements {
+			stmt := span.Text
 			kind := statementKindOfDialect(stmt, dialect)
-			results, affected, err := executeSQLStatementResultsDialect(ctx, conn, stmt, rowLimit, dialect)
+			results, affected, err := executeSQLStatementResultsDialect(ctx, conn, stmt, rowLimit, dialect, args.forStmt(i+1))
 			if err != nil {
-				return err
+				// 序号、总条数、已执行条数到这里为止**都已经算出来了**，只是原来这一行
+				// `return err` 把它们连着驱动原文一起丢回调用方（§6.20.10）。
+				// 行列要再问一次快照：偏移量是切分器交回来的（§6.20.11）。
+				line, column := script.lineCol(span.Start)
+				return &statementFailure{
+					ordinal:  i + 1,
+					total:    len(statements),
+					executed: summary.Statements,
+					preview:  statementPreview(stmt),
+					line:     line,
+					column:   column,
+					code:     databaseErrorCode(err),
+					// 事务开着时 executed 那几条还在事务里，读法与"已落盘"相反（口径 4）。
+					// txActive 只读原子、不抢那把正在拨号的锁，所以协程里可以直接问。
+					uncommitted: sess.txActive(),
+					err:         err,
+				}
 			}
 			summary.Statements++
 			if kind == sqlStatementDML {
@@ -1416,9 +1587,13 @@ func (v *View) formatSQL() {
 
 func (v *View) loadSchema() {
 	v.schemaLoadEpoch++
+	// 旧树要作废的是**两轮**：界面层的 pending（还没发出去的那一份）与协程层的在途那一份。
+	// 顺序也有关：先取消再关连接池，否则那条协程会拿着一个已经关掉的池继续发查询。
+	v.schemaSearchBumpGeneration()
 	v.closeSchemaDBs()
 	v.schemaRoot = v.newConnectionSchemaRoot()
 	v.schemaSearchLast = ""
+	v.schemaSearchPending = false
 	v.schemaSearchLoading = false
 	v.refreshing = false
 	v.reexpand = nil
@@ -1719,21 +1894,77 @@ type schemaSearchTarget struct {
 	profile config.ConnectionProfile
 }
 
-// maybeStartGlobalSchemaSearch eagerly indexes unloaded branches in the
-// background when the user starts filtering. The UI remains responsive and
-// the existing tree renderer still decides which matching branches to show.
-func (v *View) maybeStartGlobalSchemaSearch() {
+// schemaSearchDebounce 是"最后一个按键之后等这么久而没有新值才发查询"。取 150ms 与
+// ssh_terminal 那颗 `resizeDebounce`（ssh_terminal/view.go:38）同一档：仓里已有先例就照抄，
+// 不再挑一个数。排版循环在搜索在途时按 100ms 唤醒一次，所以实际发出时刻最晚比窗口多一个 tick。
+const schemaSearchDebounce = 150 * time.Millisecond
+
+// schemaSearchNow 交回"这一刻"。窗口判据要能在闸门里搬时间而不必睡墙钟，所以时钟可注入
+// （先例：ssh_terminal/view.go:318 的 nowFn）。生产里没有第二个时钟源。
+func (v *View) schemaSearchNow() time.Time {
+	if v.schemaSearchClock != nil {
+		return v.schemaSearchClock()
+	}
+	return time.Now()
+}
+
+// schemaSearchAdvance 定"这一刻要不要发新一轮"，并只管簿记：不起协程、不读树、不碰库。
+// 交回 ok=true 时调用方欠一轮搜索（代际已经推进、上一轮的取消闭包已经被调过）。
+//
+// 三条纪律都在这一格里：
+//   - **防抖**：值变了先把窗口挂上并立刻把转圈立起来，窗口没到就一直交回 false。
+//     转圈说的是"用户在等这一轮的结果"，不是"协程在跑"，所以窗口期也算在途。
+//   - **取代按代际，不按值**：A→B→A 时第一条协程回来时 `schemaSearchLast` 又等于 `"A"` 了，
+//     按值判就会把它重新接受下来（还会让它提前撤掉转圈）——这正是本轮取证抓到的那个缺陷。
+//   - **清空作废在途那一次**：交回 false，调用方什么都不发。
+//
+// 只在 UI 线程调（排版里），于是这几格都不需要锁。
+func (v *View) schemaSearchAdvance(now time.Time) bool {
 	query := strings.TrimSpace(v.schemaSearch.Editor.Text())
 	if query == "" {
+		v.schemaSearchBumpGeneration()
 		v.schemaSearchLast = ""
+		v.schemaSearchPending = false
 		v.schemaSearchLoading = false
+		return false
+	}
+	if query != v.schemaSearchLast {
+		v.schemaSearchLast = query
+		v.schemaSearchDue = now.Add(schemaSearchDebounce)
+		v.schemaSearchPending = true
+		v.schemaSearchLoading = true
+	}
+	if !v.schemaSearchPending {
+		return false
+	}
+	if now.Before(v.schemaSearchDue) {
+		return false
+	}
+	v.schemaSearchPending = false
+	v.schemaSearchBumpGeneration()
+	return true
+}
+
+// schemaSearchBumpGeneration 作废在途的那一轮搜索：代际 +1 让它已经发出去的结果在回投处
+// 不落地，cancel 让它还没发出去的查询一条都不再发。**两个动作必须一起做**——只 cancel
+// 不改判据，或只改判据不 cancel，都各留一半（§6.20.12 的两条口径）。
+func (v *View) schemaSearchBumpGeneration() {
+	v.schemaSearchSeq++
+	v.schemaSearchDue = time.Time{}
+	if v.schemaSearchCancel != nil {
+		// context.CancelFunc 幂等，所以协程尾部那一句「谁创建谁释放」不必与这里抢先后。
+		v.schemaSearchCancel()
+		v.schemaSearchCancel = nil
+	}
+}
+
+// maybeStartGlobalSchemaSearch 是对象树筛选框的入口，每帧从排版里调一次。发查询的时机、
+// 作废旧的那一轮、旧结果回不回投，分别落在 schemaSearchAdvance、schemaSearchBumpGeneration、
+// applySchemaSearchUpdates 三处，各自都有离线闸门（这一族原本一条都没有，见 §6.20.12 取证第 3 条）。
+func (v *View) maybeStartGlobalSchemaSearch() {
+	if !v.schemaSearchAdvance(v.schemaSearchNow()) {
 		return
 	}
-	if query == v.schemaSearchLast {
-		return
-	}
-	v.schemaSearchLast = query
-	v.schemaSearchLoading = true
 	root := v.schemaRoot
 	if root == nil {
 		v.schemaSearchLoading = false
@@ -1767,53 +1998,98 @@ func (v *View) maybeStartGlobalSchemaSearch() {
 		v.schemaSearchLoading = false
 		return
 	}
-	go func(query string, targets []schemaSearchTarget) {
-		updates := make([]schemaSearchUpdate, 0, 64)
-		var fetch func(*SchemaNode, *config.ConnectionProfile)
-		fetch = func(node *SchemaNode, profile *config.ConnectionProfile) {
-			if node == nil {
+	// 代际要到这一刻才再推进一次：schemaSearchAdvance 里那次作废的是**上一轮**，
+	// 若这里再作废，协程领到的 seq 就比判据慢一格，回投一定不落地。
+	v.schemaSearchSeq++
+	seq := v.schemaSearchSeq
+	ctx, cancel := context.WithCancel(v.lifecycleContext())
+	v.schemaSearchCancel = cancel
+	// query 只出现在注释里，协程与界面都不再按它对账：按的是 seq。取代判据从值换成代际，
+	// 就是为了让"A→B→A"里第一条协程一定落不了地——用同一个值当判据时那一条恰好通过。
+	go func(seq uint64, ctx context.Context, cancel context.CancelFunc, root *SchemaNode, targets []schemaSearchTarget) {
+		// 谁创建谁释放：WithCancel 挂进 lifecycleContext 的 children 表，只有 cancel 能解绑。
+		// 被取代那一路 schemaSearchBumpGeneration 已经调过，这里再调一次是幂等的。
+		defer cancel()
+		updates := collectSchemaSearchUpdates(ctx, targets, func(ctx context.Context, node *SchemaNode, profile *config.ConnectionProfile) ([]*SchemaNode, bool) {
+			children, ok := v.loadNodeChildrenData(ctx, node, profile)
+			if !ok {
+				return nil, false
+			}
+			assignSchemaConnection(children, profile.Name)
+			return children, true
+		})
+		v.enqueueLoadResult(func() { v.applySchemaSearchUpdates(seq, root, updates) })
+	}(seq, ctx, cancel, root, targets)
+}
+
+// schemaSearchLoader 拉一棵分支的直接子节点。生产里就是 loadNodeChildrenData（真拨号），
+// 闸门里换成计数器——「这一轮一共发了几条元数据查询」这条断言 otherwise 只能连真库才量得出。
+type schemaSearchLoader func(context.Context, *SchemaNode, *config.ConnectionProfile) ([]*SchemaNode, bool)
+
+// collectSchemaSearchUpdates 递归走完 targets，按取消信号早退。
+//
+// 每棵子树都查一次 ctx.Err()：被取代的那一轮剩下的分支一条查询都不该发出去。只看最外层
+// 循环不够——一次分支加载可能递归好几层，取消落在递归里才是"少发查询"，落在循环外只是"少收结果"。
+// load 返回 false（拨号失败、方言不支持这一档）时整棵子树让路，与改动前同一条语义。
+func collectSchemaSearchUpdates(ctx context.Context, targets []schemaSearchTarget, load schemaSearchLoader) []schemaSearchUpdate {
+	updates := make([]schemaSearchUpdate, 0, 64)
+	var fetch func(*SchemaNode, *config.ConnectionProfile)
+	fetch = func(node *SchemaNode, profile *config.ConnectionProfile) {
+		if node == nil || ctx.Err() != nil {
+			return
+		}
+		if schemaSearchLoadable(node.NodeType) && !node.Loaded {
+			children, ok := load(ctx, node, profile)
+			if !ok {
 				return
 			}
-			if schemaSearchLoadable(node.NodeType) && !node.Loaded {
-				children, ok := v.loadNodeChildrenData(v.lifecycleContext(), node, profile)
-				if !ok {
-					return
-				}
-				assignSchemaConnection(children, profile.Name)
-				updates = append(updates, schemaSearchUpdate{
-					node: node, children: children, profile: *profile,
-				})
-				for _, child := range children {
-					fetch(child, profile)
-				}
-				return
-			}
-			for _, child := range node.Children {
+			updates = append(updates, schemaSearchUpdate{node: node, children: children, profile: *profile})
+			for _, child := range children {
 				fetch(child, profile)
 			}
+			return
 		}
-		for i := range targets {
-			fetch(targets[i].node, &targets[i].profile)
+		for _, child := range node.Children {
+			fetch(child, profile)
 		}
-		v.enqueueLoadResult(func() {
-			if v.schemaRoot == root && v.schemaSearchLast == query {
-				for _, update := range updates {
-					if update.node == nil {
-						continue
-					}
-					update.node.Children = update.children
-					update.node.Loaded = true
-					update.node.Expanded = true
-					update.node.Count = len(update.children)
-					v.registerCompletionEntities(&update.profile, update.node, update.children)
-				}
-				v.invalidateSchemaRows()
-			}
-			if v.schemaSearchLast == query {
-				v.schemaSearchLoading = false
-			}
-		})
-	}(query, targets)
+	}
+	for i := range targets {
+		if ctx.Err() != nil {
+			return updates
+		}
+		fetch(targets[i].node, &targets[i].profile)
+	}
+	return updates
+}
+
+// applySchemaSearchUpdates 把一轮搜索的结果写回树。只在 UI 线程执行（经 enqueueLoadResult 投递）。
+//
+// 代际不对就整段让路，**连转圈都不许它撤**：撤早了界面就显示"搜完了"，而当前那一轮还在跑，
+// 读到的是一句假话。root 换了（树被整份替换过）时结果不落树，但转圈照撤——那一份协程
+// 确实已经结束，此时再留着 loading 就没人清了。
+func (v *View) applySchemaSearchUpdates(seq uint64, root *SchemaNode, updates []schemaSearchUpdate) {
+	if v.schemaSearchSeq != seq {
+		return
+	}
+	if v.schemaSearchCancel != nil {
+		v.schemaSearchCancel()
+		v.schemaSearchCancel = nil
+	}
+	v.schemaSearchLoading = false
+	if v.schemaRoot != root {
+		return
+	}
+	for _, update := range updates {
+		if update.node == nil {
+			continue
+		}
+		update.node.Children = update.children
+		update.node.Loaded = true
+		update.node.Expanded = true
+		update.node.Count = len(update.children)
+		v.registerCompletionEntities(&update.profile, update.node, update.children)
+	}
+	v.invalidateSchemaRows()
 }
 
 // schemaSearchLoadable 报告某个节点类型是否「能靠 loadNodeChildrenData 往下展开一层」。
@@ -2012,15 +2288,25 @@ ORDER BY TABLE_NAME, ORDINAL_POSITION`, database)
 	return columns, err
 }
 
+// schemaNodeTypeLoadable 报告某个 NodeType 能不能靠 loadNodeChildrenData 往下展开一层。
+// 它**不是** schemaSearchLoadable，两份名单刻意分开：全局搜索不下钻到列／索引，否则
+// 每搜一次都要给所有未加载的表发列查询（§6.21.10 障碍 ③）。加类型前先想清楚这一档
+// 是「点得开」还是「搜索也要收」。
+func schemaNodeTypeLoadable(nodeType string) bool {
+	switch nodeType {
+	case "connection", "database", "schema", "tables", "views", "functions", "procedures", "table":
+		return true
+	}
+	return schemaTableChildrenLoadable(nodeType)
+}
+
 func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p *config.ConnectionProfile) ([]*SchemaNode, bool) {
 	started := time.Now()
 	if node == nil || p == nil {
 		diagnostics.Schemaf("metadata.skip reason=missing_node_or_profile")
 		return nil, false
 	}
-	if node.NodeType != "connection" && node.NodeType != "database" && node.NodeType != "schema" &&
-		node.NodeType != "tables" && node.NodeType != "views" &&
-		node.NodeType != "functions" && node.NodeType != "procedures" {
+	if !schemaNodeTypeLoadable(node.NodeType) {
 		return nil, false
 	}
 
@@ -2059,6 +2345,16 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 			children, err = loadMSSQLFunctions(ctx, db, node)
 		case "procedures":
 			children, err = loadMSSQLProcedures(ctx, db, node)
+		case "table":
+			children, err = loadMSSQLTableChildren(ctx, db, node)
+		case schemaNodeColumns:
+			children, err = loadMSSQLTableColumns(ctx, db, node)
+		case schemaNodeIndexes:
+			children, err = loadMSSQLTableIndexes(ctx, db, node)
+		case schemaNodeConstraints:
+			children, err = loadMSSQLTableConstraints(ctx, db, node)
+		default:
+			err = fmt.Errorf("SQL Server 不支持展开 %s 节点", node.NodeType)
 		}
 	case config.ProfileOracle:
 		switch node.NodeType {
@@ -2077,6 +2373,16 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 			children, err = loadOracleFunctions(ctx, db, node)
 		case "procedures":
 			children, err = loadOracleProcedures(ctx, db, node)
+		case "table":
+			children, err = loadOracleTableChildren(ctx, db, node)
+		case schemaNodeColumns:
+			children, err = loadOracleTableColumns(ctx, db, node)
+		case schemaNodeIndexes:
+			children, err = loadOracleTableIndexes(ctx, db, node)
+		case schemaNodeConstraints:
+			children, err = loadOracleTableConstraints(ctx, db, node)
+		default:
+			err = fmt.Errorf("Oracle 不支持展开 %s 节点", node.NodeType)
 		}
 	case config.ProfileMySQL:
 		switch node.NodeType {
@@ -2095,6 +2401,16 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 			children, err = loadMySQLFunctions(ctx, db, node)
 		case "procedures":
 			children, err = loadMySQLProcedures(ctx, db, node)
+		case "table":
+			children, err = loadMySQLTableChildren(ctx, db, node)
+		case schemaNodeColumns:
+			children, err = loadMySQLTableColumns(ctx, db, node)
+		case schemaNodeIndexes:
+			children, err = loadMySQLTableIndexes(ctx, db, node)
+		case schemaNodeConstraints:
+			children, err = loadMySQLTableConstraints(ctx, db, node)
+		default:
+			err = fmt.Errorf("MySQL 不支持展开 %s 节点", node.NodeType)
 		}
 	case config.ProfilePostgres:
 		// PG 的对象层级：连接 → 数据库 → Schema → 分类 → 对象（§6.14.1 ①，与 MSSQL 同形）。
@@ -2118,6 +2434,14 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 			children, err = loadPostgresFunctions(ctx, db, node)
 		case "procedures":
 			children, err = loadPostgresProcedures(ctx, db, node)
+		case "table":
+			children, err = loadPostgresTableChildren(ctx, db, node)
+		case schemaNodeColumns:
+			children, err = loadPostgresTableColumns(ctx, db, node)
+		case schemaNodeIndexes:
+			children, err = loadPostgresTableIndexes(ctx, db, node)
+		case schemaNodeConstraints:
+			children, err = loadPostgresTableConstraints(ctx, db, node)
 		default:
 			err = fmt.Errorf("PostgreSQL 不支持展开 %s 节点", node.NodeType)
 		}
@@ -2905,19 +3229,55 @@ func snapshotExportPage(page *QueryPage) *QueryPage {
 	return snapshot
 }
 
+// exportResultXLSX 流式写出：行一条条进 excelize 的 StreamWriter，不再先在内存里
+// 攒出整张表。
+//
+// 旧实现是 `SetCellValue` 逐格写，两条代价都发生在内存里：工作表模型整份驻留，
+// 且每个字符串都进**共享字符串表**（`SetCellStr` ⇒ `t="s"`）。StreamWriter 写的是
+// 内联字符串（`setInlineStr` ⇒ `t="inlineStr"`），并在缓冲超过 `StreamChunkSize`
+// 时把它落到 os.TempDir 下的临时文件（excelize v2.8.1 `stream.go:703-760` 的
+// bufferedWriter）⇒ 用磁盘换内存。**单元格内容与类型不变**：两条路都经
+// `xlsxC.setCellValue`/`setCellStr` 的同一档截断（32767 rune）且都不把数字样文本
+// 强转成数字，差别只在存储形式。
+//
+// Flush 必须显式调用：worksheet 的收尾标签是它写的，漏掉就是一份读不开的 xlsx。
 func exportResultXLSX(path string, page *QueryPage) error {
 	f := excelize.NewFile()
 	defer f.Close()
 	sheet := "Sheet1"
-	for i, c := range page.Grid.Columns {
-		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
-		_ = f.SetCellValue(sheet, cell, c.Title)
+	sw, err := f.NewStreamWriter(sheet)
+	if err != nil {
+		return err
+	}
+	if len(page.Grid.Columns) > 0 {
+		header := make([]interface{}, len(page.Grid.Columns))
+		for i, c := range page.Grid.Columns {
+			header[i] = c.Title
+		}
+		if err := sw.SetRow("A1", header); err != nil {
+			return err
+		}
 	}
 	for r, row := range page.Grid.Rows {
-		for c, val := range row.Cells {
-			cell, _ := excelize.CoordinatesToCellName(c+1, r+2)
-			_ = f.SetCellValue(sheet, cell, val)
+		if len(row.Cells) == 0 {
+			// 空行不占位：旧实现这一行什么都不写，行号由下一个非空行自己的
+			// 引用决定，所以这里跳过也不会让后面的行整体上移。
+			continue
 		}
+		cells := make([]interface{}, len(row.Cells))
+		for i, val := range row.Cells {
+			cells[i] = val
+		}
+		cell, err := excelize.CoordinatesToCellName(1, r+2)
+		if err != nil {
+			return err
+		}
+		if err := sw.SetRow(cell, cells); err != nil {
+			return err
+		}
+	}
+	if err := sw.Flush(); err != nil {
+		return err
 	}
 	return f.SaveAs(path)
 }
@@ -2955,25 +3315,68 @@ func exportResultCSV(path string, page *QueryPage) error {
 // 单元格与列名必须转义：结果集里的文本是**数据库里的不可信输入**，一个含
 // `</td>` 或 `<script>` 的值在不转义时会破表、甚至往文件里注入标签。旧实现
 // 直接拼 `"<td>" + cell + "</td>"`，一行 `a</td><td>b` 就能把表格结构拆掉。
+//
+// 本函数只负责"往哪写"：内容由 writeResultXLSHTML 逐行写进缓冲区。旧实现先把整张
+// 表拼进一个 strings.Builder 再 os.WriteFile，导出期的峰值等于文件大小；现在
+// 64KB 一块地落盘。
 func exportResultXLS(path string, page *QueryPage) error {
-	var b strings.Builder
-	b.WriteString("<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\"></head><body><table border=\"1\">")
+	// 0600 是旧实现（os.WriteFile）的权限，改成 os.Create 会松成 0666&umask ⇒ 这份
+	// 文件里是数据库内容，权限不当顺手改动。
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := bufio.NewWriterSize(f, xlsWriteBufferSize)
+	if err := writeResultXLSHTML(w, page); err != nil {
+		return err
+	}
+	// Flush 不能 defer：defer 在 return 把值取走之后才跑，最后一整块缓冲
+	// （磁盘满、共享盘掉线）的写错误永远进不了返回值，界面照样报「已导出」，
+	// 操作员拿到的是缺尾甚至空的文件。与 CSV 那条同一条纪律。
+	return w.Flush()
+}
+
+// xlsWriteBufferSize 是 .xls 落盘的缓冲块大小：够大（64KB 一写，机械盘也不吃亏）
+// 又够小（峰值不随结果集大小走）。
+const xlsWriteBufferSize = 64 * 1024
+
+// writeResultXLSHTML 把结果集写成 HTML 表格，逐行写进 w，不在内存里攒整份。
+//
+// 交付内容与旧实现逐字节相同（同一段头尾、同一套 html.EscapeString），差别只在
+// 写出的时机；这一条由 TestExportXLSHTMLStreamsRowsAndEscapes 用字面量钉住。
+func writeResultXLSHTML(w io.Writer, page *QueryPage) error {
+	if _, err := io.WriteString(w, "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\"></head><body><table border=\"1\">"); err != nil {
+		return err
+	}
 	if len(page.Grid.Columns) > 0 {
-		b.WriteString("<tr>")
-		for _, c := range page.Grid.Columns {
-			b.WriteString("<th>" + html.EscapeString(c.Title) + "</th>")
+		if _, err := io.WriteString(w, "<tr>"); err != nil {
+			return err
 		}
-		b.WriteString("</tr>")
+		for _, c := range page.Grid.Columns {
+			if _, err := io.WriteString(w, "<th>"+html.EscapeString(c.Title)+"</th>"); err != nil {
+				return err
+			}
+		}
+		if _, err := io.WriteString(w, "</tr>"); err != nil {
+			return err
+		}
 	}
 	for _, row := range page.Grid.Rows {
-		b.WriteString("<tr>")
-		for _, cell := range row.Cells {
-			b.WriteString("<td>" + html.EscapeString(cell) + "</td>")
+		if _, err := io.WriteString(w, "<tr>"); err != nil {
+			return err
 		}
-		b.WriteString("</tr>")
+		for _, cell := range row.Cells {
+			if _, err := io.WriteString(w, "<td>"+html.EscapeString(cell)+"</td>"); err != nil {
+				return err
+			}
+		}
+		if _, err := io.WriteString(w, "</tr>"); err != nil {
+			return err
+		}
 	}
-	b.WriteString("</table></body></html>")
-	return os.WriteFile(path, []byte(b.String()), 0o600)
+	_, err := io.WriteString(w, "</table></body></html>")
+	return err
 }
 
 // exportTargetPath 在 dir 下按 `query_<unix>[后缀].<ext>` 起名，**重名时追加编号**。
@@ -3174,10 +3577,14 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.processButtons(gtx)
 	if v.snippetOpen {
 		v.processSnippetKeys(gtx)
+	} else if v.queryParamsOpen {
+		v.processQueryParamKeys(gtx)
 	} else if v.execProcOpen {
 		v.processExecProcKeys(gtx)
 	} else if v.schemaRenameOpen {
 		v.processSchemaRenameKeys(gtx)
+	} else if v.schemaDetailOpen {
+		v.processSchemaDetailKeys(gtx)
 	} else if !v.confirmClose {
 		v.processEditorShortcuts(gtx, v.currentPage())
 	}
@@ -3188,9 +3595,12 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// Keep the environment indicator bound to the active tab even when the
 	// object browser finishes loading metadata asynchronously.
 	v.syncDatabaseOptions()
-	modalVisible := v.confirmClose || v.schemaRenameOpen || v.execProcOpen || v.snippetOpen
+	modalVisible := v.confirmClose || v.schemaRenameOpen || v.schemaDetailOpen || v.execProcOpen || v.snippetOpen || v.queryParamsOpen
 	// 有异步加载任务时持续刷新，以便加载完成后立即显示结果并隐藏 loading。
-	if v.anyQueryRunning() || v.exportRunning || v.schemaDDLRunning || v.schemaSourceRunning || v.schemaRenameBusy || v.execProcReading || v.execProcBusy || len(v.loading) > 0 || v.schemaSearchLoading || v.completionWorkPending() {
+	// schemaSearchPending 那一格是防抖窗口：窗口里协程一条都没跑，只看这一句就永远醒不到
+	// 该发查询的那一刻（排版在上面的 Flex 里，比这一行晚，所以本帧设上的 pending 不会
+	// 让本帧排到点——必须自己排下一次唤醒）。
+	if v.anyQueryRunning() || v.exportRunning || v.schemaDDLRunning || v.schemaSourceRunning || v.schemaRenameBusy || v.execProcReading || v.execProcBusy || len(v.loading) > 0 || v.schemaSearchLoading || v.schemaSearchPending || v.completionWorkPending() {
 		gtx.Execute(op.InvalidateCmd{At: time.Now().Add(100 * time.Millisecond)})
 	}
 	dims := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
@@ -3228,6 +3638,13 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		})
 	}
 	v.schemaRenameModal.Visible = false
+	if v.schemaDetailOpen {
+		v.schemaDetailModal.Visible = true
+		return v.schemaDetailModal.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return v.layoutSchemaDetailsModal(gtx, th)
+		})
+	}
+	v.schemaDetailModal.Visible = false
 	if v.execProcOpen {
 		v.execProcModal.Visible = true
 		return v.execProcModal.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
@@ -3242,6 +3659,13 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		})
 	}
 	v.snippetModal.Visible = false
+	if v.queryParamsOpen {
+		v.queryParamsModal.Visible = true
+		return v.queryParamsModal.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return v.layoutQueryParamModal(gtx, th)
+		})
+	}
+	v.queryParamsModal.Visible = false
 	return dims
 }
 
@@ -4107,15 +4531,41 @@ func (v *View) schemaChildren(gtx gio.Context, th *theme.Theme, node *SchemaNode
 	var children []gio.FlexChild
 	for _, child := range node.Children {
 		child := child
-		childPath := path + "/" + child.Name
+		childPath := path + "/" + schemaPathSegment(child)
 		children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
 			return v.layoutSchemaNode(gtx, th, child, depth, childPath)
 		}))
-		if child.Kind == SchemaFolder && child.Expanded {
+		if schemaNodeHasChildren(child) && child.Expanded {
 			children = append(children, v.schemaChildren(gtx, th, child, depth+1, childPath)...)
 		}
 	}
 	return children
+}
+
+// schemaNodeHasChildren 报告这类节点在树上有没有「展开」这一说：分类文件夹，以及
+// 表节点（表下是列／索引／约束）。**这里只按种类判**——能不能真加载出来由引擎决定
+// （现在只有 MSSQL，见 schemaTableChildrenSupported），而 Expanded 只有加载成功才会
+// 被置上，所以纯函数那一侧按种类放行是安全的。
+func schemaNodeHasChildren(node *SchemaNode) bool {
+	if node == nil {
+		return false
+	}
+	return node.Kind == SchemaFolder || node.Kind == SchemaTable
+}
+
+// schemaPathSegment 交回该节点在行路径里的那一段。列与索引可以同名（同一张表下
+// 一个叫 `idx_a` 的列和一个叫 `idx_a` 的索引是常态），而 v.loading／treeClicks／
+// schemaRowH 全按路径做键 ⇒ 表下的三类叶子必须把节点种类算进路径段，否则两行会共用
+// 同一份点击与加载状态（§6.21.10 障碍 ④）。
+func schemaPathSegment(node *SchemaNode) string {
+	if node == nil {
+		return ""
+	}
+	switch node.Kind {
+	case SchemaColumn, SchemaIndex, SchemaConstraint:
+		return node.NodeType + ":" + node.Name
+	}
+	return node.Name
 }
 
 func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNode, depth int, path string) gio.Dimensions {
@@ -4182,19 +4632,44 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 		icon = icons.IconZap
 	case SchemaProcedure:
 		icon = icons.IconServer
+	case SchemaColumn:
+		icon = icons.IconTable
+	case SchemaIndex:
+		icon = icons.IconZap
+	case SchemaConstraint:
+		icon = icons.IconServer
 	}
 	active := v.schemaPaintSelectedPath == path
+	// 表节点在一期只有 MSSQL 能展开（表下是列／索引／约束）。别的方言不画箭头：
+	// 画了却点不开、点开又报「不支持展开」，比没有箭头更糟。
+	expandable := node.Kind == SchemaTable && v.schemaNodeTableExpandable(node)
 	if cl, ok := click.Update(gtx); ok {
 		v.closeSchemaMenu()
 		v.selectedTreePath = path
 		v.setActiveScope(node)
-		if v.schemaClickIsDouble(path, cl) && (node.Kind == SchemaTable || node.Kind == SchemaView) {
+		arrowClick := expandable && schemaExpanderClickPosition(cl.Position, depth)
+		doubleClick := v.schemaClickIsDouble(path, cl)
+		switch {
+		case arrowClick && !doubleClick:
+			diagnostics.Schemaf("schema.click path=%q area=expander clicks=%d double=%t x=%d y=%d action=toggle", path, cl.NumClicks, doubleClick, cl.Position.X, cl.Position.Y)
+			v.toggleSchemaNode(node, path)
+		case !arrowClick && doubleClick && (node.Kind == SchemaTable || node.Kind == SchemaView):
 			v.openSchemaTable(node)
 		}
 		click.ResetClickCount()
 	}
+	expander := ""
+	if expandable {
+		expander = "▸"
+		if node.Expanded {
+			expander = "▾"
+		}
+		if v.loading[path] {
+			expander = "↻"
+		}
+	}
 	dims := click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-		return v.schemaNode(gtx, th, "", icon, schemaNodeDisplayName(node), active, click.Hovered(), depth, node.Count, node.Desc, node.Online)
+		return v.schemaNode(gtx, th, expander, icon, schemaNodeDisplayName(node), active, click.Hovered(), depth, node.Count, node.Desc, node.Online)
 	})
 	v.recordSchemaRowHeight(path, dims.Size.Y)
 	v.handleSchemaSecondaryClick(gtx, node, path, dims.Size)
@@ -4330,7 +4805,11 @@ func (v *View) schemaMenuItems() []schemaMenuItem {
 	var items []schemaMenuItem
 	switch v.schemaMenuNode.Kind {
 	case SchemaTable:
-		items = []schemaMenuItem{{"复制名称", "copy"}, {"重命名", "rename"}, {"导出表结构", "export_schema"}}
+		// 「查看详情」排在复制之后：菜单第一项是既有闸门（view_test 的那条右键点击）
+		// 用来验证「首项命中区」的位置，换项会顺带削掉那条覆盖。
+		items = []schemaMenuItem{{"复制名称", "copy"}, {"查看详情", "details"}, {"重命名", "rename"}, {"导出表结构", "export_schema"}}
+	case SchemaColumn, SchemaIndex, SchemaConstraint:
+		items = []schemaMenuItem{{"复制名称", "copy"}, {"查看详情", "details"}}
 	case SchemaView:
 		items = []schemaMenuItem{{"复制名称", "copy"}, {"重命名", "rename"}, {"查看源码", "source"}}
 	case SchemaProcedure:
@@ -4360,6 +4839,9 @@ func (v *View) schemaMenuItems() []schemaMenuItem {
 func schemaMenuActionSupported(action string, typ config.ProfileType) bool {
 	switch action {
 	case "copy":
+		return true
+	case "details":
+		// 只读弹窗，印的是节点自己身上的字段，不发出任何 SQL ⇒ 不分方言。
 		return true
 	case "source":
 		return schemaSourceSupportedDialect(typ)
@@ -4610,6 +5092,10 @@ func (v *View) handleSchemaMenuAction(gtx gio.Context, action string, node *Sche
 	if action == "copy" {
 		gtx.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(node.Name))})
 		v.setStatus("已复制对象名称")
+		return
+	}
+	if action == "details" {
+		v.openSchemaDetails(gtx, node)
 		return
 	}
 }

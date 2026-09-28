@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"db_ops_studio/internal/config"
+	"db_ops_studio/internal/diagnostics"
 )
 
 // 参数方向。三家数据库都用同一组常量，方言差异只在字面量与回读通道上。
@@ -119,7 +120,13 @@ func procIsBitType(baseType string) bool {
 //
 // 空值一律按 NULL：填参界面没有第三种输入状态，「留空」除了 NULL 没有别的解释。
 // MSSQL 的宽文本用 N'…'，否则中文形参要在代码页上折一次。
-func execProcLiteral(profileType config.ProfileType, param *execProcParam) (string, error) {
+//
+// noBackslashEscapes 只有 MySQL 读：那家的字符串字面量默认让反斜杠转义下一字节，另外三家不是。
+func execProcLiteral(profileType config.ProfileType, param *execProcParam, noBackslashEscapes bool) (string, error) {
+	esc := escapeSQLString
+	if profileType == config.ProfileMySQL {
+		esc = func(value string) string { return escapeMySQLLiteral(value, noBackslashEscapes) }
+	}
 	if param == nil {
 		return "NULL", nil
 	}
@@ -160,9 +167,9 @@ func execProcLiteral(profileType config.ProfileType, param *execProcParam) (stri
 			}
 			return oracleTimeStampLiteral(value), nil
 		}
-		return "'" + escapeSQLString(value) + "'", nil
+		return "'" + esc(value) + "'", nil
 	default:
-		literal := "'" + escapeSQLString(value) + "'"
+		literal := "'" + esc(value) + "'"
 		if profileType == config.ProfileMSSQL && procWideTextTypes[baseType] {
 			literal = "N" + literal
 		}
@@ -221,7 +228,7 @@ func validateExecProcParams(profileType config.ProfileType, params []*execProcPa
 				return fmt.Sprintf("参数 %s 最长 %d 个字符，当前 %d 个", name, param.CharLen, n)
 			}
 		}
-		if _, err := execProcLiteral(profileType, param); err != nil {
+		if _, err := execProcLiteral(profileType, param, false); err != nil {
 			return err.Error()
 		}
 	}
@@ -296,7 +303,7 @@ func (call execProcedureCall) mssqlScript() (string, error) {
 	var declares []string
 	var arguments []string
 	for _, param := range call.Params {
-		literal, err := execProcLiteral(call.profileType(), param)
+		literal, err := execProcLiteral(call.profileType(), param, false)
 		if err != nil {
 			return "", err
 		}
@@ -350,7 +357,7 @@ func (call execProcedureCall) oracleBody(useBind bool) (decls []string, statemen
 	var arguments []string
 	slot := 0
 	for _, param := range call.Params {
-		literal, valueErr := execProcLiteral(call.profileType(), param)
+		literal, valueErr := execProcLiteral(call.profileType(), param, false)
 		if valueErr != nil {
 			return nil, "", nil, valueErr
 		}
@@ -442,7 +449,9 @@ func (call execProcedureCall) mysqlScript() (string, error) {
 	var lines []string
 	var arguments []string
 	for index, param := range call.Params {
-		literal, err := execProcLiteral(call.profileType(), param)
+		// 预览／复制／送进页签那一份按默认档，与切分器共用同一套字符串边界的假设（§6.20.13 口径 2）；
+		// 真执行那一条（runProcedureMySQL）才按会话自己的 @@sql_mode 分档。
+		literal, err := execProcLiteral(call.profileType(), param, false)
 		if err != nil {
 			return "", err
 		}
@@ -802,11 +811,27 @@ func readProcedureBatch(rows *sql.Rows, limit, outCount int) (execProcedureOutco
 	return outcome, nil
 }
 
+// mysqlSessionNoBackslash 读一次当前会话的 sql_mode，判它有没有开 NO_BACKSLASH_ESCAPES。
+// 按服务端真值分档这件事与驱动同形——go-sql-driver 给绑定参数选转义法时读的也是那一位。
+func mysqlSessionNoBackslash(ctx context.Context, conn *sql.Conn) (bool, error) {
+	var mode string
+	if err := conn.QueryRowContext(ctx, "SELECT @@sql_mode").Scan(&mode); err != nil {
+		return false, err
+	}
+	return mysqlNoBackslashFromMode(mode), nil
+}
+
 func runProcedureMySQL(ctx context.Context, conn *sql.Conn, call execProcedureCall, limit int) (execProcedureOutcome, error) {
 	var outcome execProcedureOutcome
+	// 档位读自**执行它的那条会话**：这里发的三条语句不经切分器，所以分档没有对手，读到什么就按什么转义。
+	// 读不到按默认档（MySQL 默认 sql_mode 不含 NO_BACKSLASH_ESCAPES），不把一次能跑的执行拖成错误。
+	noBackslash, modeErr := mysqlSessionNoBackslash(ctx, conn)
+	if modeErr != nil {
+		diagnostics.Schemaf("mysql.sql_mode_unavailable err=%v", modeErr)
+	}
 	var arguments []string
 	for index, param := range call.Params {
-		literal, err := execProcLiteral(call.profileType(), param)
+		literal, err := execProcLiteral(call.profileType(), param, noBackslash)
 		if err != nil {
 			return outcome, err
 		}

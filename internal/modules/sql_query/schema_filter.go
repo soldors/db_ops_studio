@@ -22,7 +22,7 @@ func filterSchemaRows(root *SchemaNode, query string) []schemaRow {
 			return
 		}
 		for _, child := range n.Children {
-			childPath := path + "/" + child.Name
+			childPath := path + "/" + schemaPathSegment(child)
 			if !branchMatches(child, query) {
 				continue
 			}
@@ -67,9 +67,9 @@ func flattenSchemaChildren(node *SchemaNode, depth int, path string) []schemaRow
 			return
 		}
 		for _, child := range n.Children {
-			childPath := path + "/" + child.Name
+			childPath := path + "/" + schemaPathSegment(child)
 			rows = append(rows, schemaRow{node: child, depth: depth, path: childPath})
-			if child.Kind == SchemaFolder && child.Expanded {
+			if schemaNodeHasChildren(child) && child.Expanded {
 				walk(child, depth+1, childPath)
 			}
 		}

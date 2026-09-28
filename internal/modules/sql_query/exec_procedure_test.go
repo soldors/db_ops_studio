@@ -143,23 +143,31 @@ func TestOracleProcedureScriptUsesLocalVarsButExecutesWithBinds(t *testing.T) {
 
 func TestExecProcLiteralByType(t *testing.T) {
 	tests := []struct {
-		name    string
-		profile config.ProfileType
-		param   *execProcParam
-		want    string
+		name        string
+		profile     config.ProfileType
+		noBackslash bool
+		param       *execProcParam
+		want        string
 	}{
-		{"空值按 NULL", config.ProfileMSSQL, &execProcParam{Name: "a", BaseType: "varchar"}, "NULL"},
-		{"宽文本加 N 前缀", config.ProfileMSSQL, &execProcParam{Name: "a", BaseType: "nvarchar", Value: "中文"}, "N'中文'"},
-		{"普通文本不加 N", config.ProfileMSSQL, &execProcParam{Name: "a", BaseType: "varchar", Value: "abc"}, "'abc'"},
-		{"单引号翻倍", config.ProfileMySQL, &execProcParam{Name: "a", BaseType: "varchar", Value: "it's"}, "'it''s'"},
-		{"日期字面量", config.ProfileOracle, &execProcParam{Name: "a", BaseType: "date", Value: "2024-01-31"}, "DATE '2024-01-31'"},
-		{"时间戳走 TO_DATE", config.ProfileOracle, &execProcParam{Name: "a", BaseType: "timestamp", Value: "2024-01-31 13:45:00"}, "TO_DATE('2024-01-31 13:45:00', 'YYYY-MM-DD HH24:MI:SS')"},
-		{"布尔用 TRUE", config.ProfileOracle, &execProcParam{Name: "a", BaseType: "boolean", Value: "1"}, "TRUE"},
-		{"布尔用 1", config.ProfileMSSQL, &execProcParam{Name: "a", BaseType: "bit", Value: "true"}, "1"},
+		{"空值按 NULL", config.ProfileMSSQL, false, &execProcParam{Name: "a", BaseType: "varchar"}, "NULL"},
+		{"宽文本加 N 前缀", config.ProfileMSSQL, false, &execProcParam{Name: "a", BaseType: "nvarchar", Value: "中文"}, "N'中文'"},
+		{"普通文本不加 N", config.ProfileMSSQL, false, &execProcParam{Name: "a", BaseType: "varchar", Value: "abc"}, "'abc'"},
+		{"单引号翻倍", config.ProfileMySQL, false, &execProcParam{Name: "a", BaseType: "varchar", Value: "it's"}, "'it''s'"},
+		// MySQL 默认档里反斜杠转义下一字节，所以必须翻倍；NO_BACKSLASH_ESCAPES 档反过来，
+		// 在那里翻倍就是往库里写两个。档位由执行它的那条会话的 @@sql_mode 定。
+		{"MySQL 默认档翻倍反斜杠", config.ProfileMySQL, false, &execProcParam{Name: "a", BaseType: "varchar", Value: `C:\new`}, `'C:\\new'`},
+		{"MySQL 特殊档原样留反斜杠", config.ProfileMySQL, true, &execProcParam{Name: "a", BaseType: "varchar", Value: `C:\new`}, `'C:\new'`},
+		// 另外三家的字符串字面量不吃反斜杠：改成"也翻倍"就是把对的写成错的（§6.20.13）。
+		{"MSSQL 不动反斜杠", config.ProfileMSSQL, false, &execProcParam{Name: "a", BaseType: "nvarchar", Value: `C:\new`}, `N'C:\new'`},
+		{"Oracle 不动反斜杠", config.ProfileOracle, false, &execProcParam{Name: "a", BaseType: "varchar2", Value: `C:\new`}, `'C:\new'`},
+		{"日期字面量", config.ProfileOracle, false, &execProcParam{Name: "a", BaseType: "date", Value: "2024-01-31"}, "DATE '2024-01-31'"},
+		{"时间戳走 TO_DATE", config.ProfileOracle, false, &execProcParam{Name: "a", BaseType: "timestamp", Value: "2024-01-31 13:45:00"}, "TO_DATE('2024-01-31 13:45:00', 'YYYY-MM-DD HH24:MI:SS')"},
+		{"布尔用 TRUE", config.ProfileOracle, false, &execProcParam{Name: "a", BaseType: "boolean", Value: "1"}, "TRUE"},
+		{"布尔用 1", config.ProfileMSSQL, false, &execProcParam{Name: "a", BaseType: "bit", Value: "true"}, "1"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := execProcLiteral(tc.profile, tc.param)
+			got, err := execProcLiteral(tc.profile, tc.param, tc.noBackslash)
 			if err != nil {
 				t.Fatal(err)
 			}

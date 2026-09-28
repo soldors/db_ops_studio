@@ -60,6 +60,19 @@ type planRequest struct {
 	// Run[i] 与 Origins[i] 一一对应：Run 是要发出去的语句，Origins 是用户写的那条。
 	Run     []string
 	Origins []string
+	// RunArgs[i] 是 Run[i] 那一格的绑定值（§6.20.14）。它**不**由 planRequestFor 填：
+	// 值要问用户，而 planRequestFor 是"这段文本要发哪几句"的纯映射。写它的只有
+	// `queryRunRequest.plannedRun` 一处。前缀 EXPLAIN 不改变占位符的数量与顺序，
+	// 所以按语句序号对齐就够，不需要为前缀另算一份偏移。
+	RunArgs [][]interface{}
+}
+
+// argFor 取第 i 条（0 基）要发的语句的参数。没有对齐的一格就回 nil，即"这一条不带参数"。
+func (r planRequest) argFor(i int) []interface{} {
+	if i < 0 || i >= len(r.RunArgs) {
+		return nil
+	}
+	return r.RunArgs[i]
 }
 
 // planModeOf 把方言映射成取计划的机制。
@@ -219,7 +232,10 @@ func (v *View) runPlan() {
 	target := resolveExecTarget(p, page)
 	queryProfile := target.Profile
 	scope := target.Scope
-	req, err := planRequestFor(&queryProfile, executionSQLText(page))
+	// 快照与执行路径同一个来源：行号要按编辑器全文数（§6.20.11），而参数弹窗那一格
+	// "占位符在第几行"报的也是同一把尺。
+	script := executionSQLScript(page)
+	planReq, err := planRequestFor(&queryProfile, script.Text)
 	if err != nil {
 		// 拒绝发生在 buildDSN 与拨号之前：Oracle 那一档不该为一个拿不到的计划
 		// 去开一条连接（现场可能是慢链路或被防火墙挡住的端口，点了转十几秒圈）。
@@ -237,13 +253,37 @@ func (v *View) runPlan() {
 		v.setStatus(txGuardRefusal("取执行计划"))
 		return
 	}
+	// 与 runQuery 同一条分叉：认得出占位符就先问值，且同样排在 beginTabRun 之前。
+	// 取计划这一路更要问——EXPLAIN 用的是**绑定值**去估选择率，不绑值的计划本来就是假的。
+	req := queryRunRequest{
+		page:    page,
+		profile: &queryProfile,
+		scope:   scope,
+		driver:  driver,
+		dsn:     dsn,
+		script:  script,
+		plan:    &planReq,
+	}
+	req.slots = detectQueryParams(script, queryProfile.Type)
+	if len(req.slots) > 0 {
+		v.openQueryParamDialog(req)
+		return
+	}
+	v.startPlanRun(req)
+}
+
+// startPlanRun 是 runPlan 剩下的那一半：计划语句序列已算好，参数要么没有要么已填完。
+func (v *View) startPlanRun(req queryRunRequest) {
+	page := req.page
+	// 值与计划语句的对齐只有一处真值（plannedRun），闸门调的就是这一颗，见 §6.20.14。
+	plan := req.plannedRun()
 	run := v.beginTabRun(page, "执行计划中...")
 	start := time.Now()
 	rowLimit := v.queryRowLimit
 	// 与 runQuery 同一条纪律：会话在 UI 线程按页签取好，再把指针带进协程。
 	// 「执行」与「执行计划」共用同一条页签会话，否则点一下计划就换一条连接，
 	// 而这一页刚 SET 过的会话状态（临时表、NLS_*）会莫名其妙地丢掉。
-	sess := v.sessionFor(page, driver, dsn, &queryProfile, scope)
+	sess := v.sessionFor(page, req.driver, req.dsn, req.profile, req.scope)
 
 	go func(page *QueryPage, profile *config.ConnectionProfile, scope string, epoch uint64, sess *pageSession) {
 		// 谁创建谁释放，与 runQuery 同一条纪律（子 ctx 挂在 lifecycleContext 的
@@ -251,7 +291,7 @@ func (v *View) runPlan() {
 		// 超时档也共用 beginTabRun：只给「执行」挂看门狗的话，这条路径就是
 		// 那句「点了计划、页签永远转圈」留下来的老路。
 		defer run.finish()
-		results, err := v.executePlan(run.ctx, sess, driver, dsn, req, profile, scope, rowLimit)
+		results, err := v.executePlan(run.ctx, sess, req.driver, req.dsn, plan, profile, scope, rowLimit)
 		duration := time.Since(start)
 		v.enqueueLoadResult(func() {
 			if epoch != page.Epoch {
@@ -269,13 +309,13 @@ func (v *View) runPlan() {
 				return
 			}
 			v.applyResults(page, results)
-			v.setStatus(planStatusText(req.Mode, len(req.Run), results, duration))
+			v.setStatus(planStatusText(plan.Mode, len(plan.Run), results, duration))
 			if executionHasTruncated(results) {
 				v.setStatus(v.status + planTruncatedText())
 			}
 			page.Status = v.status
 		})
-	}(page, &queryProfile, scope, run.epoch, sess)
+	}(page, req.profile, req.scope, run.epoch, sess)
 }
 
 // executePlan 在这一页的连接上按 req 的顺序把计划取回来。sess 传 nil 时退回一次性连接
@@ -300,7 +340,7 @@ func (v *View) executePlan(ctx context.Context, sess *pageSession, driver, dsn s
 			}
 		}()
 		for i, stmt := range req.Run {
-			rows, err := conn.QueryContext(ctx, stmt)
+			rows, err := conn.QueryContext(ctx, stmt, req.argFor(i)...)
 			if err != nil {
 				return fmt.Errorf("第 %d 条语句（%s）取计划失败: %w", i+1, statementPreview(req.Origins[i]), err)
 			}

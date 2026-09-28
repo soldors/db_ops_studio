@@ -255,7 +255,11 @@ func TestSchemaMenuItemsByObjectKind(t *testing.T) {
 		kind SchemaKind
 		want []string
 	}{
-		{SchemaTable, []string{"复制名称", "重命名", "导出表结构"}},
+		// 「查看详情」是 §6.21 一期加的那一项；它排在复制名称之后，首项语义不变。
+		{SchemaTable, []string{"复制名称", "查看详情", "重命名", "导出表结构"}},
+		{SchemaColumn, []string{"复制名称", "查看详情"}},
+		{SchemaIndex, []string{"复制名称", "查看详情"}},
+		{SchemaConstraint, []string{"复制名称", "查看详情"}},
 		{SchemaView, []string{"复制名称", "重命名", "查看源码"}},
 		{SchemaProcedure, []string{"执行存储过程", "查看源码", "复制名称", "重命名"}},
 		{SchemaFunction, []string{"查看源码", "复制名称", "重命名"}},
@@ -1295,5 +1299,244 @@ func TestSnapshotExportPageSharesCellSlices(t *testing.T) {
 	// 行结构本身必须按值拷两份：导出期间原页被换掉时，两边各看各的行数组。
 	if unsafe.SliceData(snap.Grid.Rows) == unsafe.SliceData(page.Grid.Rows) {
 		t.Fatal("行结构共用了同一条数组，原页改写会串到导出里")
+	}
+}
+
+// ---- 对象树表下子层的跨帧点击夹具（§6.21 一期） ----
+
+// schemaClickHarness 是对象树跨帧点击的最小夹具：一个 Router、一扇 1180×760 的窗、
+// 「点一下就走一帧」的 click，以及「扫出某一行真实 Y」的 scanRowY。
+//
+// 行 Y 必须**扫**出来、不能按行高累加算：展开/收起会动列表的滚动状态，公式算出的 Y
+// 与屏幕上的行会漂——第一版闸门就栽在这（点「PG 表」结果选中了 MS 表）。
+// 扫描固定用 x=4：所有深度的箭头命中区都从 x≥10 起（见 schemaExpanderClickPosition），
+// 所以扫到分类行也只会选中、不会把它折叠掉。
+type schemaClickHarness struct {
+	t      *testing.T
+	v      *View
+	th     *theme.Theme
+	gtx    gio.Context
+	router input.Router
+	ts     time.Duration
+}
+
+func newSchemaClickHarness(t *testing.T) *schemaClickHarness {
+	t.Helper()
+	t.Setenv("APPDATA", t.TempDir())
+	// 诊断日志器持有文件句柄，不关会让 t.TempDir 清理失败。
+	t.Cleanup(diagnostics.CloseEditorLogger)
+	t.Cleanup(diagnostics.CloseSchemaLogger)
+	h := &schemaClickHarness{t: t, v: newTestView(), th: theme.New(), ts: time.Second}
+	h.gtx = gio.Context{Ops: new(op.Ops), Source: h.router.Source(), Metric: unit.Metric{}}
+	// 首帧：让 syncProfiles 先落定；随后播种自己的树（资产列表没变，后续帧不会重建）。
+	h.frame()
+	return h
+}
+
+func (h *schemaClickHarness) frame() {
+	h.gtx.Reset()
+	h.gtx.Constraints = gio.Exact(image.Pt(1180, 760))
+	h.v.Layout(h.gtx, h.th)
+	h.router.Frame(h.gtx.Ops)
+}
+
+func (h *schemaClickHarness) click(x, y int) {
+	h.ts += time.Second
+	pt := f32.Pt(float32(x), float32(y))
+	h.router.Queue(
+		pointer.Event{Kind: pointer.Move, Time: h.ts, Position: pt, Source: pointer.Mouse},
+		pointer.Event{Kind: pointer.Press, Time: h.ts, Position: pt, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary},
+		pointer.Event{Kind: pointer.Release, Time: h.ts, Position: pt, Source: pointer.Mouse},
+	)
+	h.frame()
+}
+
+func (h *schemaClickHarness) rowPath(target *SchemaNode) string {
+	for _, row := range h.v.schemaRows {
+		if row.node == target {
+			return row.path
+		}
+	}
+	h.t.Fatalf("行表里找不到目标节点 %q：%v", target.Name, schemaPaths(h.v))
+	return ""
+}
+
+func (h *schemaClickHarness) scanRowY(target *SchemaNode) int {
+	// 先走一帧：行表是排版时刷新的，播种完树之后不排版就还是上一份快照。
+	h.frame()
+	want := h.rowPath(target)
+	for y := h.v.schemaListOriginY + 2; y <= h.v.schemaListOriginY+320; y += 2 {
+		h.v.selectedTreePath = ""
+		h.click(4, y)
+		if h.v.selectedTreePath == want {
+			return y
+		}
+	}
+	h.t.Fatalf("扫不到目标行 %q（%s）：%v", target.Name, want, schemaPaths(h.v))
+	return -1
+}
+
+// arrowX 按该行真实深度算箭头命中区的中心：命中区是 [10+depth*12, +18)。
+func (h *schemaClickHarness) arrowX(target *SchemaNode) int {
+	for _, row := range h.v.schemaRows {
+		if row.node == target {
+			return 10 + row.depth*12 + 4
+		}
+	}
+	h.t.Fatalf("行表里找不到目标节点 %q", target.Name)
+	return -1
+}
+
+func (h *schemaClickHarness) hasRowSuffix(suffix string) bool {
+	for _, row := range h.v.schemaRows {
+		if strings.HasSuffix(row.path, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// dialectChain 造一条 connection → 库/Schema 档 → 表 分类 → 表的链（表节点带三个分类
+// 文件夹，由生产构造函数 tableChildFolderNodes 造，夹具不手搭）。middleType 是中间那一档的
+// NodeType：MSSQL／PG／MySQL 是 "database"，Oracle 是 "schema"（它没有库这一层）。
+func dialectChain(conn, middleType string, table *SchemaNode) *SchemaNode {
+	category := &SchemaNode{Name: "表", Kind: SchemaFolder, Loaded: true, Expanded: true,
+		NodeType: "tables", Children: []*SchemaNode{table}}
+	middleName := table.Database
+	if middleName == "" {
+		middleName = table.Schema
+	}
+	middle := &SchemaNode{Name: middleName, Kind: SchemaFolder, Loaded: true, Expanded: true,
+		NodeType: middleType, Children: []*SchemaNode{category}}
+	return &SchemaNode{Name: conn, Kind: SchemaFolder, Loaded: true, Expanded: true,
+		NodeType: "connection", Connection: conn, Children: []*SchemaNode{middle}}
+}
+
+// TestSchemaTableExpanderTogglesForMSSQLAndPostgres 跨帧点击层：已落地的两家
+// （MSSQL、PG）在表行上点箭头要就地展开/收起，展开后「列」分类必须出现在行表里
+// ——这条同时钉住 flatten 的展开判据对表节点放行。
+func TestSchemaTableExpanderTogglesForMSSQLAndPostgres(t *testing.T) {
+	config.SetProfiles([]config.ConnectionProfile{
+		{Name: "ms", Type: config.ProfileMSSQL},
+		{Name: "pg", Type: config.ProfilePostgres},
+	})
+	t.Cleanup(func() { config.SetProfiles(nil) })
+	h := newSchemaClickHarness(t)
+
+	msTable := &SchemaNode{Name: "dbo.orders", Kind: SchemaTable, NodeType: "table", Loaded: true,
+		Database: "ERP", Schema: "dbo", Payload: "ERP", Connection: "ms", Table: "orders"}
+	msTable.Children = tableChildFolderNodes(msTable)
+	pgTable := &SchemaNode{Name: "users", Kind: SchemaTable, NodeType: "table", Loaded: true,
+		Database: "app", Schema: "public", Payload: "app", Connection: "pg", Table: "users"}
+	pgTable.Children = tableChildFolderNodes(pgTable)
+	h.v.schemaRoot = &SchemaNode{Name: "连接", Kind: SchemaFolder, Loaded: true, Expanded: true,
+		Children: []*SchemaNode{dialectChain("ms", "database", msTable), dialectChain("pg", "database", pgTable)}}
+
+	for _, tc := range []struct {
+		label string
+		table *SchemaNode
+	}{
+		{"MSSQL", msTable},
+		{"PostgreSQL", pgTable},
+	} {
+		if !h.v.schemaNodeTableExpandable(tc.table) {
+			t.Fatalf("前置：%s 表应当报可展开", tc.label)
+		}
+		y := h.scanRowY(tc.table)
+		x := h.arrowX(tc.table)
+		tc.table.Expanded = false
+		h.frame()
+		h.click(x, y)
+		if !tc.table.Expanded {
+			t.Fatalf("点 %s 表箭头没展开：行=%v", tc.label, schemaPaths(h.v))
+		}
+		if !h.hasRowSuffix("/" + tc.table.Name + "/列") {
+			t.Fatalf("%s 展开后行表里没有「列」分类：%v", tc.label, schemaPaths(h.v))
+		}
+		h.click(x, y)
+		if tc.table.Expanded {
+			t.Fatalf("%s 再点一次没收起：行=%v", tc.label, schemaPaths(h.v))
+		}
+		if h.hasRowSuffix("/" + tc.table.Name + "/列") {
+			t.Fatalf("%s 收起后「列」分类仍在行表里：%v", tc.label, schemaPaths(h.v))
+		}
+	}
+}
+
+// TestSchemaTableExpanderMySQLAndOracleNegative MySQL 已落地（第三切片）⇒ 点箭头同样
+// 展开；Oracle 还没做 ⇒ 当负对照：点箭头那个位置不该展开、点行区仍应选中。
+// TestSchemaTableExpanderTogglesForMySQLAndOracle MySQL 与 Oracle 都已落地（第三、四切片）
+// ⇒ 两家的表点箭头都要就地展开/收起、展开后「列」分类出现在行表里。
+func TestSchemaTableExpanderTogglesForMySQLAndOracle(t *testing.T) {
+	config.SetProfiles([]config.ConnectionProfile{
+		{Name: "my", Type: config.ProfileMySQL},
+		{Name: "ora", Type: config.ProfileOracle},
+	})
+	t.Cleanup(func() { config.SetProfiles(nil) })
+	h := newSchemaClickHarness(t)
+
+	myTable := &SchemaNode{Name: "orders", Kind: SchemaTable, NodeType: "table", Loaded: true,
+		Database: "shop", Payload: "shop", Connection: "my", Table: "orders"}
+	myTable.Children = tableChildFolderNodes(myTable)
+	oraTable := &SchemaNode{Name: "ORDERS", Kind: SchemaTable, NodeType: "table", Loaded: true,
+		Schema: "SCOTT", Payload: "SCOTT", Connection: "ora", Table: "ORDERS"}
+	oraTable.Children = tableChildFolderNodes(oraTable)
+	h.v.schemaRoot = &SchemaNode{Name: "连接", Kind: SchemaFolder, Loaded: true, Expanded: true,
+		Children: []*SchemaNode{dialectChain("my", "database", myTable), dialectChain("ora", "schema", oraTable)}}
+
+	for _, tc := range []struct {
+		label string
+		table *SchemaNode
+	}{
+		{"MySQL", myTable},
+		{"Oracle", oraTable},
+	} {
+		if !h.v.schemaNodeTableExpandable(tc.table) {
+			t.Fatalf("前置：%s 表应当报可展开", tc.label)
+		}
+		y := h.scanRowY(tc.table)
+		x := h.arrowX(tc.table)
+		tc.table.Expanded = false
+		h.frame()
+		h.click(x, y)
+		if !tc.table.Expanded {
+			t.Fatalf("点 %s 表箭头没展开：行=%v", tc.label, schemaPaths(h.v))
+		}
+		if !h.hasRowSuffix("/" + tc.table.Name + "/列") {
+			t.Fatalf("%s 展开后行表里没有「列」分类：%v", tc.label, schemaPaths(h.v))
+		}
+		h.click(x, y)
+		if tc.table.Expanded {
+			t.Fatalf("%s 再点一次没收起：行=%v", tc.label, schemaPaths(h.v))
+		}
+	}
+}
+
+// TestSchemaTableExpanderIgnoresUnresolvableConnection 负对照：节点的连接名在设置里查不到
+// （资产被删/改名）时不画箭头、点箭头位置也不展开——"找不到引擎"不能当成"支持"。
+// 点行区仍应选中（选中只依赖节点自己）。
+func TestSchemaTableExpanderIgnoresUnresolvableConnection(t *testing.T) {
+	// 故意不注册任何资产。
+	config.SetProfiles(nil)
+	t.Cleanup(func() { config.SetProfiles(nil) })
+	h := newSchemaClickHarness(t)
+
+	gone := &SchemaNode{Name: "orders", Kind: SchemaTable, NodeType: "table", Loaded: true,
+		Database: "shop", Payload: "shop", Connection: "gone", Table: "orders"}
+	h.v.schemaRoot = &SchemaNode{Name: "连接", Kind: SchemaFolder, Loaded: true, Expanded: true,
+		Children: []*SchemaNode{dialectChain("gone", "database", gone)}}
+
+	if h.v.schemaNodeTableExpandable(gone) {
+		t.Fatal("前置：资产查不到时不该报可展开")
+	}
+	y := h.scanRowY(gone)
+	x := h.arrowX(gone)
+	h.click(x, y)
+	if gone.Expanded {
+		t.Fatal("资产查不到的表，点箭头位置不该展开")
+	}
+	h.click(30, y)
+	if h.v.selectedTreePath == "" || !strings.HasSuffix(h.v.selectedTreePath, gone.Name) {
+		t.Fatalf("点行区没选中：selected=%q", h.v.selectedTreePath)
 	}
 }

@@ -14,6 +14,11 @@ const (
 	SchemaView
 	SchemaFunction
 	SchemaProcedure
+	// 表下子层的三类叶子（§6.21 第一期，只做 MSSQL；列/索引/约束的 NodeType 见
+	// schema_table_children.go）。
+	SchemaColumn
+	SchemaIndex
+	SchemaConstraint
 )
 
 // SchemaNode 是 Navicat 风格的折叠式对象树节点。
@@ -36,6 +41,10 @@ type SchemaNode struct {
 	Payload string
 	// NodeType: database / schema / tables / views。
 	NodeType string
+	// Table 是「表下子层」节点所属的表（叶子名，不含 Schema）。只有 NodeType 为
+	// columns／indexes／constraints／column／index／constraint 的节点会填——目录查询
+	// 要按 (库, Schema, 表) 三元组定位，而 Database/Schema 两格不够用（§6.21 第一期）。
+	Table string
 	// ObjectID and RoutineSignature identify overloaded PostgreSQL routines.
 	// Name remains the display label and RoutineName keeps the server-side
 	// identifier when a label includes a signature.

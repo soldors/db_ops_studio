@@ -406,12 +406,14 @@ func TestLiveMySQLProcedureRoundTrip(t *testing.T) {
 			proc:   "zz_qds_probe_out",
 			create: "CREATE PROCEDURE %s(IN p_name VARCHAR(60), IN p_id INT, OUT p_cnt INT, OUT p_note VARCHAR(60), INOUT p_tag VARCHAR(20)) READS SQL DATA BEGIN\n\tSELECT p_id AS probe_id;\n\tSELECT COUNT(*) INTO p_cnt FROM information_schema.columns;\n\tSET p_note = CONCAT(p_name, '#', CAST(p_id AS CHAR));\n\tSET p_tag = CONCAT(p_tag, '-ok');\nEND",
 			drop:   "DROP PROCEDURE IF EXISTS %s",
-			calls: liveParams([4]string{"p_name", "varchar(60)", "IN", "O'Neil 中文"},
+			calls: liveParams([4]string{"p_name", "varchar(60)", "IN", `O'Neil 中文\C:\new`},
 				[4]string{"p_id", "int", "IN", "7"},
 				[4]string{"p_cnt", "int", "OUT", ""},
 				[4]string{"p_note", "varchar(60)", "OUT", ""},
 				[4]string{"p_tag", "varchar(20)", "IN OUT", "ab"}),
-			want:       map[string]string{"p_cnt": "", "p_note": "O'Neil 中文#7", "p_tag": "ab-ok"},
+			// 值里同时带单引号和反斜杠：前者钉 `''` 翻倍那一档（一直有），后者钉 §6.20.13
+			// ——默认档漏了翻倍会把 `C:\new` 读成「C:＋换行＋ew」，回读就对不上。
+			want:       map[string]string{"p_cnt": "", "p_note": `O'Neil 中文\C:\new#7`, "p_tag": "ab-ok"},
 			resultCols: 1,
 			resultRows: 1,
 		},

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -95,6 +96,15 @@ func (v *View) layoutSchemaRenameModal(gtx gio.Context, th *theme.Theme) gio.Dim
 							lbl.Color = theme.ColorOnSurface
 							lbl.TextSize = unit.Sp(14)
 							lbl.Font.Weight = font.SemiBold
+							return lbl.Layout(gtx)
+						}),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(6)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							// 确认框印**完整限定名**（§6.21 待拍 ⑥）：下面那格只能改叶子名，
+							// 而这句让人看清动的到底是哪个库、哪个 Schema 下的哪一个。
+							lbl := material.Body1(th.Theme, v.schemaQualifiedLabel(v.schemaRenameNode))
+							lbl.Color = theme.ColorOnSurfaceVariant
+							lbl.TextSize = unit.Sp(12)
 							return lbl.Layout(gtx)
 						}),
 						gio.Rigid(gio.Spacer{Height: unit.Dp(8)}.Layout),
@@ -392,6 +402,20 @@ func (v *View) schemaNodeProfile(node *SchemaNode) *config.ConnectionProfile {
 		}
 	}
 	return v.profileForPage(v.currentPage())
+}
+
+// schemaNodeTableExpandable 报告这个表节点现在能不能展开出「列／索引／约束」。
+// 判据落在资产引擎上（一期只有 MSSQL），不落在节点上：同一棵树里可能挂着不同引擎的
+// 连接，按节点自身判会让别的方言也长出箭头。
+func (v *View) schemaNodeTableExpandable(node *SchemaNode) bool {
+	if node == nil || node.Kind != SchemaTable {
+		return false
+	}
+	p := v.schemaNodeProfile(node)
+	if p == nil {
+		return false
+	}
+	return schemaTableChildrenSupported(p.Type)
 }
 
 func (v *View) schemaActionTarget(node *SchemaNode) (*config.ConnectionProfile, string, string, string, error) {
@@ -747,6 +771,21 @@ func escapeSQLString(value string) string {
 	return strings.ReplaceAll(value, "'", "''")
 }
 
+// escapeMySQLLiteral 按 MySQL 字符串字面量的规矩转义，档位由连接自己那一次 @@sql_mode 决定。
+//
+// 默认档里反斜杠转义下一字节：只翻倍单引号会让 'abc\' 连收尾引号一起吃掉，还会把 C:\new_york 静默读成
+// 「C:＋换行＋ew_york」。NO_BACKSLASH_ESCAPES 档正好反过来 —— 在那里翻倍反斜杠就是往库里写两个。
+func escapeMySQLLiteral(value string, noBackslashEscapes bool) string {
+	if !noBackslashEscapes {
+		value = strings.ReplaceAll(value, `\`, `\\`)
+	}
+	return strings.ReplaceAll(value, "'", "''")
+}
+
+func mysqlNoBackslashFromMode(mode string) bool {
+	return strings.Contains(strings.ToUpper(mode), "NO_BACKSLASH_ESCAPES")
+}
+
 func escapeOracleIdentifier(value string) string {
 	return strings.ReplaceAll(value, `"`, `""`)
 }
@@ -1014,6 +1053,201 @@ func loadMySQLCreateDefinition(ctx context.Context, conn *sql.Conn, statement st
 
 func quoteMSSQLIdentifier(value string) string {
 	return "[" + strings.ReplaceAll(value, "]", "]]") + "]"
+}
+
+// ---- 对象详情（只读） ----
+//
+// 一期最小的「查看详情」：印完整限定名与身份字段。它**不发任何 SQL**——所有字段都
+// 取自节点自己，所以未连接、别的方言、甚至离线时都能开。
+
+func (v *View) openSchemaDetails(gtx gio.Context, node *SchemaNode) {
+	if node == nil || node.Kind == SchemaFolder {
+		return
+	}
+	v.schemaDetailNode = node
+	v.schemaDetailOpen = true
+	gtx.Execute(key.FocusCmd{Tag: &v.schemaDetailModalTag})
+}
+
+func (v *View) closeSchemaDetails() {
+	v.schemaDetailOpen = false
+	v.schemaDetailNode = nil
+}
+
+// processSchemaDetailKeys 只认 Esc：这是个只读弹窗，没有输入框。
+func (v *View) processSchemaDetailKeys(gtx gio.Context) {
+	filters := []event.Filter{key.Filter{Focus: &v.schemaDetailModalTag, Name: key.NameEscape}}
+	for {
+		e, ok := gtx.Event(filters...)
+		if !ok {
+			return
+		}
+		ke, ok := e.(key.Event)
+		if !ok || ke.State != key.Press {
+			continue
+		}
+		if ke.Name == key.NameEscape {
+			v.closeSchemaDetails()
+		}
+	}
+}
+
+// schemaKindLabel 是对象详情里「类型」那一行，也当对象树的类型话术。
+func schemaKindLabel(kind SchemaKind) string {
+	switch kind {
+	case SchemaTable:
+		return "表"
+	case SchemaView:
+		return "视图"
+	case SchemaFunction:
+		return "函数"
+	case SchemaProcedure:
+		return "存储过程"
+	case SchemaColumn:
+		return "列"
+	case SchemaIndex:
+		return "索引"
+	case SchemaConstraint:
+		return "约束"
+	}
+	return "文件夹"
+}
+
+// schemaObjectIDLabel 说明 ObjectID 那一格是**什么作用域**的号：表与约束是库内
+// object_id，列与索引是表内序号（column_id／index_id）。不写清作用域，用户会拿它
+// 当全局唯一键去跨库对（§6.21.2 那张按方言可得性表的结论）。
+func schemaObjectIDLabel(kind SchemaKind) string {
+	switch kind {
+	case SchemaColumn:
+		return "column_id（表内）"
+	case SchemaIndex:
+		return "index_id（表内）"
+	case SchemaTable, SchemaConstraint:
+		return "object_id"
+	}
+	return ""
+}
+
+// schemaQualifiedLabel 交回印给人看的完整限定名。表下的子节点要把父表带上
+// （`[ERP].[dbo].[orders].[order_id]`）——只印 `order_id` 等于没说这是哪张表的。
+func (v *View) schemaQualifiedLabel(node *SchemaNode) string {
+	if node == nil {
+		return ""
+	}
+	profile := v.schemaNodeProfile(node)
+	schemaName := strings.TrimSpace(node.Schema)
+	object := strings.TrimSpace(node.Name)
+	if table := strings.TrimSpace(node.Table); table != "" {
+		object = table + "." + object
+	} else if s, leaf := schemaObjectParts(node); s != "" && leaf != "" {
+		schemaName, object = s, leaf
+	}
+	parts := make([]string, 0, 3)
+	if database := strings.TrimSpace(node.DatabaseOrPayload()); database != "" && schemaName != "" {
+		parts = append(parts, database)
+	}
+	if schemaName != "" {
+		parts = append(parts, schemaName)
+	}
+	parts = append(parts, object)
+	return v.quoteObjectNameForProfile(strings.Join(parts, "."), profile)
+}
+
+// schemaDetailRows 组装「标签 → 值」若干行：先身份、再位置、最后备注。
+func (v *View) schemaDetailRows(node *SchemaNode) [][2]string {
+	if node == nil {
+		return nil
+	}
+	rows := [][2]string{
+		{"类型", schemaKindLabel(node.Kind)},
+		{"限定名", v.schemaQualifiedLabel(node)},
+	}
+	if table := strings.TrimSpace(node.Table); table != "" {
+		rows = append(rows, [2]string{"所属表", table})
+	}
+	if database := strings.TrimSpace(node.DatabaseOrPayload()); database != "" {
+		rows = append(rows, [2]string{"库", database})
+	}
+	if schemaName := strings.TrimSpace(node.Schema); schemaName != "" {
+		rows = append(rows, [2]string{"Schema", schemaName})
+	}
+	if connection := strings.TrimSpace(node.Connection); connection != "" {
+		rows = append(rows, [2]string{"连接", connection})
+	}
+	if label := schemaObjectIDLabel(node.Kind); label != "" && node.ObjectID != 0 {
+		rows = append(rows, [2]string{label, strconv.FormatUint(node.ObjectID, 10)})
+	}
+	if desc := strings.TrimSpace(node.Desc); desc != "" {
+		rows = append(rows, [2]string{"说明", desc})
+	}
+	return rows
+}
+
+func (v *View) layoutSchemaDetailsModal(gtx gio.Context, th *theme.Theme) gio.Dimensions {
+	rows := v.schemaDetailRows(v.schemaDetailNode)
+	return gio.Stack{Alignment: gio.Center}.Layout(gtx,
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+			return components.Background(gtx, theme.ColorScrimDialog, func(gtx gio.Context) gio.Dimensions {
+				return gio.Dimensions{Size: gtx.Constraints.Max}
+			})
+		}),
+		gio.Stacked(func(gtx gio.Context) gio.Dimensions {
+			// 限宽：不限的话长限定名会把卡片撑到整窗宽。
+			if max := gtx.Dp(unit.Dp(460)); gtx.Constraints.Max.X > max {
+				gtx.Constraints.Max.X = max
+			}
+			return components.Card(gtx, theme.ColorSurfaceContainerHigh, theme.ColorOutlineVariant, func(gtx gio.Context) gio.Dimensions {
+				return gio.UniformInset(unit.Dp(24)).Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+					children := []gio.FlexChild{
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							lbl := material.Body1(th.Theme, "对象详情")
+							lbl.Color = theme.ColorOnSurface
+							lbl.TextSize = unit.Sp(14)
+							lbl.Font.Weight = font.SemiBold
+							return lbl.Layout(gtx)
+						}),
+						gio.Rigid(gio.Spacer{Height: unit.Dp(10)}.Layout),
+					}
+					for _, row := range rows {
+						row := row
+						children = append(children, gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return layoutSchemaDetailRow(gtx, th, row[0], row[1])
+						}))
+					}
+					children = append(children,
+						gio.Rigid(gio.Spacer{Height: unit.Dp(12)}.Layout),
+						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+							return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Middle}.Layout(gtx,
+								gio.Rigid(func(gtx gio.Context) gio.Dimensions { return v.schemaDetailClose.Layout(gtx, th) }),
+							)
+						}),
+					)
+					return gio.Flex{Axis: gio.Vertical}.Layout(gtx, children...)
+				})
+			})
+		}),
+	)
+}
+
+func layoutSchemaDetailRow(gtx gio.Context, th *theme.Theme, label, value string) gio.Dimensions {
+	return gio.Flex{Axis: gio.Horizontal, Alignment: gio.Baseline}.Layout(gtx,
+		gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+			gtx.Constraints.Min.X = gtx.Dp(unit.Dp(84))
+			gtx.Constraints.Max.X = gtx.Dp(unit.Dp(84))
+			lbl := material.Body1(th.Theme, label)
+			lbl.Color = theme.ColorOnSurfaceVariant
+			lbl.TextSize = unit.Sp(12)
+			lbl.MaxLines = 1
+			return lbl.Layout(gtx)
+		}),
+		gio.Rigid(gio.Spacer{Width: unit.Dp(10)}.Layout),
+		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
+			lbl := material.Body1(th.Theme, value)
+			lbl.Color = theme.ColorOnSurface
+			lbl.TextSize = unit.Sp(12)
+			return lbl.Layout(gtx)
+		}),
+	)
 }
 
 func mssqlColumnType(typeName string, maxLength, precision, scale int64) string {

@@ -3,6 +3,8 @@ package sql_query
 import (
 	"context"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"db_ops_studio/internal/config"
 )
@@ -36,19 +38,92 @@ const (
 	sqlDialectPostgres
 )
 
-// executionSQLText returns the selected SQL when the editor has a non-empty
-// selection; otherwise it falls back to the whole editor content.
-func executionSQLText(page *QueryPage) string {
-	if page == nil {
-		return ""
+// sqlScript 是一次点击要送出去的脚本，连同它**在编辑器里的位置**。
+//
+// 位置是 §6.20.11 这一档新加的意义：切分器交回的是「这段文本里的第几条语句」，
+// 而用户是看着行号栏去找那一行的。两者的单位不一样——选区执行时送出去的是全文
+// 中间裁下来的一截，按它自己数行会把屏幕上第 40 行报成第 1 行。所以这里同时带上
+// 编辑器全文（Source，行列的标尺）与起点（Base）。
+//
+// 三个字段都必须在**点击那一刻、UI 线程上**取好再带进协程：执行是后台跑的，
+// 那时再去读 page.Editor 就是与 UI 线程抢一个活对象（§6.20 那族线程纪律）。
+type sqlScript struct {
+	// Text 是真正发给数据库的文本：选区或全文，两端裁过空白。
+	Text string
+	// Base 是 Text[0] 在 Source 里的字节偏移。全文执行时它是打头那段空白的长度。
+	Base int
+	// Source 是行列的标尺（编辑器全文）。为空表示这次执行没有页签来源，
+	// 此时按 Text 自己数行——测试夹具与单句入口就是这一档。
+	Source string
+}
+
+// ruler 是数行号用的那段文本。
+func (s sqlScript) ruler() string {
+	if s.Source != "" {
+		return s.Source
 	}
-	text := page.Editor.Text()
+	return s.Text
+}
+
+// lineCol 把一条语句在 Text 里的字节偏移换算成编辑器里的 1 基行号与列号。
+// 列按 rune 数（中文表名与注释是常态，按字节数会偏出两三格）。
+func (s sqlScript) lineCol(offset int) (int, int) {
+	return lineColumnAt(s.ruler(), s.Base+offset)
+}
+
+// lineColumnAt 数 text[:offset] 里的换行。**只认 '\n'**：gvcode 的行模型
+// （third_party/gvcode/buffer/line.go 的 `lineBreak = '\n'`）与本项目的行号栏
+// （view.go 的 `strings.Count(content, "\n") + 1`）都只认 LF，把孤立 CR 也算一行
+// 会让报出的行号与用户正看着的那一栏对不上——那比不报更糟。CRLF 不受影响，
+// 每个 CRLF 里正好含一个 LF。
+func lineColumnAt(text string, offset int) (int, int) {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(text) {
+		offset = len(text)
+	}
+	line := 1 + strings.Count(text[:offset], "\n")
+	start := strings.LastIndexByte(text[:offset], '\n') + 1
+	return line, 1 + utf8.RuneCountInString(text[start:offset])
+}
+
+// byteOffsetOfRune 把编辑器给的 rune 下标换算成字节下标（越界按两端夹取）。
+// gvcode 的 Selection/SetCaret 交回的是 rune 偏移，而切分器是逐字节的，
+// 两套单位混在一处就是这一档最容易错出来的地方。
+func byteOffsetOfRune(text string, runeIdx int) int {
+	if runeIdx <= 0 {
+		return 0
+	}
+	var n int
+	for i := range text {
+		if n == runeIdx {
+			return i
+		}
+		n++
+	}
+	return len(text)
+}
+
+// leadingSpaceBytes 返回 s 打头那段空白的字节数。用 unicode.IsSpace 而不是自己
+// 列一张 ASCII 表：TrimSpace 用的是同一个集合，两者不一致时裁完的文本第一个字节
+// 就不再落在算出来的偏移上（NBSP 是两个字节）。
+func leadingSpaceBytes(s string) int {
+	return len(s) - len(strings.TrimLeftFunc(s, unicode.IsSpace))
+}
+
+// executionSQLScript 在 UI 线程上拍下这次要跑的文本与它在编辑器里的位置。
+func executionSQLScript(page *QueryPage) sqlScript {
+	if page == nil {
+		return sqlScript{}
+	}
+	full := page.Editor.Text()
 	start, end := page.Editor.Selection()
 	if start != end {
 		if start > end {
 			start, end = end, start
 		}
-		runes := []rune(text)
+		runes := []rune(full)
 		if start < 0 {
 			start = 0
 		}
@@ -56,12 +131,27 @@ func executionSQLText(page *QueryPage) string {
 			end = len(runes)
 		}
 		if start < end {
-			if selected := strings.TrimSpace(string(runes[start:end])); selected != "" {
-				return selected
+			sel := string(runes[start:end])
+			if trimmed := strings.TrimSpace(sel); trimmed != "" {
+				return sqlScript{
+					Text:   trimmed,
+					Base:   byteOffsetOfRune(full, start) + leadingSpaceBytes(sel),
+					Source: full,
+				}
 			}
 		}
 	}
-	return strings.TrimSpace(text)
+	return sqlScript{
+		Text:   strings.TrimSpace(full),
+		Base:   leadingSpaceBytes(full),
+		Source: full,
+	}
+}
+
+// executionSQLText returns the selected SQL when the editor has a non-empty
+// selection; otherwise it falls back to the whole editor content.
+func executionSQLText(page *QueryPage) string {
+	return executionSQLScript(page).Text
 }
 
 // splitSQLStatements splits a script into executable statements while keeping
@@ -107,12 +197,45 @@ func sqlDialectForProfile(profileType config.ProfileType) sqlDialect {
 }
 
 func splitSQLStatementsDialect(text string, dialect sqlDialect) []string {
+	spans := splitSQLStatementSpansDialect(text, dialect)
+	if len(spans) == 0 {
+		return nil
+	}
+	stmts := make([]string, 0, len(spans))
+	for _, sp := range spans {
+		stmts = append(stmts, sp.Text)
+	}
+	return stmts
+}
+
+// statementSpan 是一条可执行语句，连同它**在传给切分器的那段文本里**的字节起点。
+type statementSpan struct {
+	Text string
+	// Start 是 Text[0] 在原文里的字节偏移（前导空白已跳过）。
+	//
+	// 只有起点、没有终点：批分隔符那一档会把整行字节**丢掉**——MySQL 的
+	// `DELIMITER $$` 行与 T-SQL 的 `GO` 行都不进语句文本，于是缓冲区不是原文的
+	// 连续片段，按「起点 + 长度」回推出来的终点会落进语句中间（现成的例子是
+	// script_exec_test.go 里那条 MySQL DELIMITER 用例）。行号只用到起点；
+	// 真要画错误高亮框时，得另外按连续区间记终点，而不是凑一个近似值。
+	Start int
+}
+
+// splitSQLStatementSpansForProfile 是要报行号的那条入口：执行循环用它的输出，
+// 取计划与其余调用方继续用只交回文本的那一层。
+func splitSQLStatementSpansForProfile(text string, profileType config.ProfileType) []statementSpan {
+	return splitSQLStatementSpansDialect(text, sqlDialectForProfile(profileType))
+}
+
+func splitSQLStatementSpansDialect(text string, dialect sqlDialect) []statementSpan {
+	// 偏移一律相对**调用方给的那段文本**，所以先记下顶部要裁掉的空白有多长。
+	lead := leadingSpaceBytes(text)
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil
 	}
 	var (
-		stmts          []string
+		spans          []statementSpan
 		buf            strings.Builder
 		inSingleQuote  bool
 		inDoubleQuote  bool
@@ -124,15 +247,35 @@ func splitSQLStatementsDialect(text string, dialect sqlDialect) []string {
 		delimiter      = ";"
 		oracleBlock    bool
 		batchStart     int
+		// i 声明在这里而不是 for 的子句里：下面的 put 要读到它当前的值，
+		// 而 for 子句里声明的名字对先写好的闭包不可见。
+		i int
+		// stmtStart 是本条语句第一个非空白字节在 text 里的偏移，-1 = 还没遇到。
+		// 记的是"第一个非空白字节"而不是"缓冲区起点 + 前导空白长度"：后者在打头
+		// 几行被批分隔符吃掉的情况下会算偏（见 statementSpan.Start 那段）。
+		stmtStart = -1
 	)
+	// put 写入 text[i:i+n]。n 个字节一起写是因为状态机在一轮里会连着消耗
+	// 一个双字符记号（`--`、`/*`、`''`、反斜杠转义、`$tag$`），拆成两次写
+	// 就得在每个点上重新判断"这是第几个字节"。
+	put := func(n int) {
+		if stmtStart < 0 {
+			chunk := text[i : i+n]
+			if trimmed := strings.TrimLeftFunc(chunk, unicode.IsSpace); len(trimmed) > 0 {
+				stmtStart = i + len(chunk) - len(trimmed)
+			}
+		}
+		buf.WriteString(text[i : i+n])
+	}
 	flush := func() {
-		if stmt := strings.TrimSpace(buf.String()); stmt != "" {
-			stmts = append(stmts, stmt)
+		if stmt := strings.TrimSpace(buf.String()); stmt != "" && stmtStart >= 0 {
+			spans = append(spans, statementSpan{Text: stmt, Start: lead + stmtStart})
 		}
 		buf.Reset()
+		stmtStart = -1
 		oracleBlock = false
 	}
-	for i := 0; i < len(text); i++ {
+	for ; i < len(text); i++ {
 		c := text[i]
 		next := byte(0)
 		if i+1 < len(text) {
@@ -161,13 +304,13 @@ func splitSQLStatementsDialect(text string, dialect sqlDialect) []string {
 			if dialect == sqlDialectMSSQL {
 				if repeat, ok := mssqlGoLine(line); ok {
 					flush()
-					if repeat > 1 && batchStart < len(stmts) {
-						batch := append([]string(nil), stmts[batchStart:]...)
+					if repeat > 1 && batchStart < len(spans) {
+						batch := append([]statementSpan(nil), spans[batchStart:]...)
 						for n := 1; n < repeat; n++ {
-							stmts = append(stmts, batch...)
+							spans = append(spans, batch...)
 						}
 					}
-					batchStart = len(stmts)
+					batchStart = len(spans)
 					i += lineEnd - 1
 					continue
 				}
@@ -175,79 +318,93 @@ func splitSQLStatementsDialect(text string, dialect sqlDialect) []string {
 		}
 		switch {
 		case inLineComment:
-			buf.WriteByte(c)
+			put(1)
 			if c == sqlLF {
 				inLineComment = false
 			}
 		case inBlockComment:
-			buf.WriteByte(c)
 			if c == sqlStar && next == sqlSlash {
-				buf.WriteByte(next)
+				put(2)
 				i++
 				inBlockComment = false
+			} else {
+				put(1)
 			}
 		case dollarTag != "":
-			buf.WriteByte(c)
 			if c == sqlDollar && strings.HasPrefix(text[i:], dollarTag) {
-				buf.WriteString(dollarTag[1:])
+				put(len(dollarTag))
 				i += len(dollarTag) - 1
 				dollarTag = ""
+			} else {
+				put(1)
 			}
 		case inSingleQuote:
-			buf.WriteByte(c)
 			if dialect == sqlDialectMySQL && c == sqlBackslash {
 				// MySQL 默认让反斜杠转义下一字节：'a\'; SELECT …' 里的引号是字符串
 				// 内容，不是收尾。不连着吃掉下一字节就会在这里断串。
 				if i+1 < len(text) {
-					buf.WriteByte(text[i+1])
+					put(2)
 					i++
+				} else {
+					put(1)
 				}
 				continue
 			}
 			if c == sqlApostrophe {
 				if next == sqlApostrophe {
-					buf.WriteByte(next)
+					put(2)
 					i++
 				} else {
+					put(1)
 					inSingleQuote = false
 				}
+			} else {
+				put(1)
 			}
 		case inDoubleQuote:
-			buf.WriteByte(c)
 			if dialect == sqlDialectMySQL && c == sqlBackslash {
 				if i+1 < len(text) {
-					buf.WriteByte(text[i+1])
+					put(2)
 					i++
+				} else {
+					put(1)
 				}
 				continue
 			}
 			if c == sqlQuote {
 				if next == sqlQuote {
-					buf.WriteByte(next)
+					put(2)
 					i++
 				} else {
+					put(1)
 					inDoubleQuote = false
 				}
+			} else {
+				put(1)
 			}
 		case inBracket:
-			buf.WriteByte(c)
 			if c == sqlRBracket {
 				if next == sqlRBracket {
-					buf.WriteByte(next)
+					put(2)
 					i++
 				} else {
+					put(1)
 					inBracket = false
 				}
+			} else {
+				put(1)
 			}
 		case inBacktick:
-			buf.WriteByte(c)
 			if c == sqlBacktick {
 				if next == sqlBacktick {
-					buf.WriteByte(next)
+					put(2)
 					i++
 				} else {
+					put(1)
 					inBacktick = false
 				}
+			} else {
+				put(1)
 			}
 		default:
 			if delimiter != ";" && strings.HasPrefix(text[i:], delimiter) {
@@ -257,46 +414,44 @@ func splitSQLStatementsDialect(text string, dialect sqlDialect) []string {
 			}
 			switch {
 			case c == sqlDash && next == sqlDash:
-				buf.WriteByte(c)
-				buf.WriteByte(next)
+				put(2)
 				i++
 				inLineComment = true
 			case c == sqlSlash && next == sqlStar:
-				buf.WriteByte(c)
-				buf.WriteByte(next)
+				put(2)
 				i++
 				inBlockComment = true
 			case dialect == sqlDialectMySQL && c == sqlHash:
 				// MySQL 的另一种行注释。# 后面的分号属于注释，不能在这里断句，
 				// 否则注释掉的 SQL 会被当成独立语句发给服务器。
-				buf.WriteByte(c)
+				put(1)
 				inLineComment = true
 			case c == sqlApostrophe:
-				buf.WriteByte(c)
+				put(1)
 				inSingleQuote = true
 			case c == sqlQuote:
-				buf.WriteByte(c)
+				put(1)
 				inDoubleQuote = true
 			case c == sqlLBracket:
-				buf.WriteByte(c)
+				put(1)
 				inBracket = true
 			case c == sqlBacktick:
-				buf.WriteByte(c)
+				put(1)
 				inBacktick = true
 			case c == sqlDollar:
 				// 只有真正的 $tag$ 开串才改变状态；`$1` 这类占位符要原样写回。
 				if dialect != sqlDialectMySQL {
 					if tag := dollarQuoteTagAt(text, i); tag != "" {
-						buf.WriteString(tag)
+						put(len(tag))
 						i += len(tag) - 1
 						dollarTag = tag
 						continue
 					}
 				}
-				buf.WriteByte(c)
+				put(1)
 			case c == sqlSemicolon && delimiter == ";" &&
 				dialect == sqlDialectOracle && isOraclePLSQLStatement(buf.String()):
-				buf.WriteByte(c)
+				put(1)
 				oracleBlock = true
 			case c == sqlSemicolon && delimiter == ";":
 				flush()
@@ -304,12 +459,12 @@ func splitSQLStatementsDialect(text string, dialect sqlDialect) []string {
 				if dialect == sqlDialectOracle && !oracleBlock && isOraclePLSQLStatement(buf.String()) {
 					oracleBlock = true
 				}
-				buf.WriteByte(c)
+				put(1)
 			}
 		}
 	}
 	flush()
-	return stmts
+	return spans
 }
 
 func mysqlDelimiterDirective(line string) (string, bool) {
@@ -657,27 +812,18 @@ func isQueryStatement(stmt string) bool {
 	return statementKindOf(stmt) == sqlStatementQuery
 }
 
-// 这三个执行器收的是 sessionExecer 而不是 *sql.Conn：事务开着时那一句必须发在
-// `*sql.Tx` 上（理由见 sessionExecer 那段实测），换掉参数类型就让"发在连接上"与
-// "发在事务里"共用同一份读结果集的代码，而不是抄两套执行器。
-func executeSQLStatement(ctx context.Context, conn sessionExecer, stmt string, rowLimit int) (ResultSet, bool, int64, error) {
-	results, affected, err := executeSQLStatementResults(ctx, conn, stmt, rowLimit)
-	if err != nil {
-		return ResultSet{}, false, 0, err
-	}
-	if len(results) == 0 {
-		return ResultSet{}, false, affected, nil
-	}
-	return results[0], true, affected, nil
-}
-
-func executeSQLStatementResults(ctx context.Context, conn sessionExecer, stmt string, rowLimit int) ([]ResultSet, int64, error) {
-	return executeSQLStatementResultsDialect(ctx, conn, stmt, rowLimit, sqlDialectGeneric)
-}
-
-func executeSQLStatementResultsDialect(ctx context.Context, conn sessionExecer, stmt string, rowLimit int, dialect sqlDialect) ([]ResultSet, int64, error) {
+// executeSQLStatementResultsDialect 跑一条语句。它收的是 sessionExecer 而不是
+// *sql.Conn：事务开着时那一句必须发在 `*sql.Tx` 上（理由见 sessionExecer 那段实测），
+// 换掉参数类型就让"发在连接上"与"发在事务里"共用同一份读结果集的代码。
+//
+// args 是 §6.20.14 那批绑定的值，按驱动各自的占位符约定排好（位置档按序、具名档为
+// sql.NamedArg）；nil 就是这一条没有参数，走的还是 database/sql 那条不带参数的老路。
+//
+// **语句文本一个字都不许改**：这条路上的全部意义就在于文本原样发出去、值另走一条通道。
+// 在这里拼字符串（把值写进 stmt）不是"另一种实现"，而是把本项要修的那个洞重新挖开。
+func executeSQLStatementResultsDialect(ctx context.Context, conn sessionExecer, stmt string, rowLimit int, dialect sqlDialect, args []interface{}) ([]ResultSet, int64, error) {
 	if statementKindOfDialect(stmt, dialect) == sqlStatementQuery {
-		rows, err := conn.QueryContext(ctx, stmt)
+		rows, err := conn.QueryContext(ctx, stmt, args...)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -688,7 +834,7 @@ func executeSQLStatementResultsDialect(ctx context.Context, conn sessionExecer, 
 		}
 		return results, 0, nil
 	}
-	res, err := conn.ExecContext(ctx, stmt)
+	res, err := conn.ExecContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	mysqlDriver "github.com/go-sql-driver/mysql" // 纯 Go MySQL 驱动
@@ -1174,6 +1175,14 @@ func (v *View) initStore() {
 		return
 	}
 	v.profiles = profiles
+	// Load 不跑 Validate，历史文件里可能躺着没有 ID 的条目（手改过、或旧版本写的）。
+	// 「按 ID 定位」的两个动作在两条空 ID 之间分不开：保存回写会改掉第一条、删除会把两条
+	// 一起带走。这里在内存里给它们补上一次性 ID，下一次 persist 才把它们带进文件。
+	for i := range v.profiles {
+		if v.profiles[i].ID == "" {
+			v.profiles[i].ID = newProfileID()
+		}
+	}
 	config.SetProfiles(v.profiles)
 }
 
@@ -1499,19 +1508,29 @@ func (v *View) listTitle() string {
 	}
 }
 
+// profileIDSeq 给资产 ID 兜一个单调剂数，理由与 sql_query/view.go:2591 的 pageIDSeq
+// 同形：本机实测连续三次 time.Now().UnixNano() 返回同一个数（Windows 时钟粒度粗于一次
+// 新建的耗时），只靠时间戳会造出两条同 ID 的资产，而保存回写与删除全按 ID 找第一个匹配
+// ——改一条落到另一条身上，删一条会连着删掉那两条。
+var profileIDSeq atomic.Uint64
+
+func newProfileID() string {
+	return fmt.Sprintf("prof_%d_%d", time.Now().UnixNano(), profileIDSeq.Add(1))
+}
+
 func (v *View) newProfile() {
-	p := config.ConnectionProfile{ID: fmt.Sprintf("prof_%d", time.Now().UnixNano())}
+	p := config.ConnectionProfile{ID: newProfileID()}
 	switch v.category {
 	case CategoryDB:
 		p.Type = config.ProfileMSSQL
-		p.Name = "新建数据库连接"
 		// 默认值全部留空，统一使用输入框 placeholder 提示。
+		p.Name = v.freeProfileName(p, "新建数据库连接")
 	case CategorySSH:
 		p.Type = config.ProfileSSH
-		p.Name = "新建 SSH 主机"
+		p.Name = v.freeProfileName(p, "新建 SSH 主机")
 	case CategoryAPI:
 		p.Type = config.ProfileAPI
-		p.Name = "新建 API 环境"
+		p.Name = v.freeProfileName(p, "新建 API 环境")
 	}
 	v.profiles = append([]config.ConnectionProfile{p}, v.profiles...)
 	v.selected = 0
@@ -1520,6 +1539,47 @@ func (v *View) newProfile() {
 	// 新资产固定插入列表最上方，并滚动到顶部展示。
 	v.Grid.ScrollTo(0)
 	v.setStatus("已新建配置项，填写后点击保存")
+}
+
+// sameProfileNameGroup 判两条资产会不会被同一个消费方当成同一个名字查到。消费方的
+// 取法只有两种：SQL 查询按 config.ProfilesByTypes(DatabaseProfileTypes...) 建候选与
+// 回查（sql_query/view.go:743、3111），数据库四型共用一张表；两个跟踪页、SSH 终端与
+// API 调试各走 ProfilesByType 单型（mssql_profiler/view.go:375、oracle_profiler/view.go:297、
+// ssh_terminal/view.go:652、api_client/view.go:354）。所以「数据库四型算一组」是各张表
+// 的**并集**：它比跟踪页的要求更严，但只有这一档能同时挡住下面那条页签歧义。
+// 界面上「数据库」这一页列出的也正是这一组（filtered 同判据），所以报给用户的
+// 「已有同名资产」一定能在同一个列表里核对。
+func sameProfileNameGroup(a, b config.ProfileType) bool {
+	if a.IsDatabase() && b.IsDatabase() {
+		return true
+	}
+	return a == b && !a.IsDatabase()
+}
+
+// profileNameConflict 找出与 p 同名、同组、且不是它自己的那条资产。页签绑的是
+// **名字**（sql_query 的 page.Connection、api_client 的 page.EnvName），而 profileByName
+// 取首个匹配 ⇒ 一旦重名，「这一页连的是哪台服务器」就没有唯一答案，SQL 会发到另一台上。
+func (v *View) profileNameConflict(p config.ConnectionProfile) *config.ConnectionProfile {
+	for i := range v.profiles {
+		q := &v.profiles[i]
+		if q.ID == p.ID || q.Name != p.Name {
+			continue
+		}
+		if sameProfileNameGroup(p.Type, q.Type) {
+			return q
+		}
+	}
+	return nil
+}
+
+// freeProfileName 给新建那一步的占位别名找一个不撞名的写法：连点两次「新建」会留下
+// 两条同名资产，而它们会随下一次保存整体写进 app_config.enc。
+func (v *View) freeProfileName(p config.ConnectionProfile, base string) string {
+	p.Name = base
+	for n := 2; v.profileNameConflict(p) != nil; n++ {
+		p.Name = fmt.Sprintf("%s %d", base, n)
+	}
+	return p.Name
 }
 
 func (v *View) askDelete() {
@@ -1567,6 +1627,14 @@ func (v *View) saveSelected() {
 	p, err := v.collectForm()
 	if err != nil {
 		v.setStatus("保存失败: " + err.Error())
+		return
+	}
+	if other := v.profileNameConflict(p); other != nil {
+		// 不改内存也不落盘：persist 写的是整张列表，放过这一次就等于把歧义存进文件。
+		// 「保存失败: 」这一头不是文案偏好，而是接上 layoutStatus:888 那条按关键字挑墨色
+		// 的规则——少了它这条拒绝走中性蓝，而同一个函数里另一条校验失败（上面那句
+		// "保存失败: " + err.Error()）是红的，两条并排一个报红一个报蓝。
+		v.setStatus(fmt.Sprintf("保存失败: 已有同名资产「%s」，请改名后再保存", other.Name))
 		return
 	}
 	found := false
@@ -1652,7 +1720,7 @@ func (v *View) collectForm() (config.ConnectionProfile, error) {
 		p.Token = v.Token.Editor.Text()
 	}
 	if p.ID == "" {
-		p.ID = fmt.Sprintf("prof_%d", time.Now().UnixNano())
+		p.ID = newProfileID()
 	}
 	return p, p.Validate()
 }

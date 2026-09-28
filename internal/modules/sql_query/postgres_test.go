@@ -494,7 +494,8 @@ func TestExecuteQuerySetsSearchPathBeforeScript(t *testing.T) {
 	}, map[string]int64{
 		`SET search_path TO "sales";`: 0,
 	})
-	if _, _, err := v.executeQuery(context.Background(), nil, drvName, "dsn", "SELECT 1;", profile, "sales", 0); err != nil {
+	if _, _, err := v.executeQuery(context.Background(), nil, drvName, "dsn",
+		sqlScript{Text: "SELECT 1;"}, profile, "sales", 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	// 顺序就是全部：先切作用域再跑脚本。反过来的话第一条语句落在登录默认 Schema 里。
@@ -509,7 +510,8 @@ func TestExecuteQueryWithoutScopeRunsOnlyScript(t *testing.T) {
 	drvName, drv := registerBatchDriver(map[string][]scriptedResultSet{
 		"SELECT 1": {{columns: []string{"n"}, types: []string{"INT"}, rows: [][]driver.Value{{int64(1)}}}},
 	}, nil)
-	if _, _, err := v.executeQuery(context.Background(), nil, drvName, "dsn", "SELECT 1;", profile, "", 0); err != nil {
+	if _, _, err := v.executeQuery(context.Background(), nil, drvName, "dsn",
+		sqlScript{Text: "SELECT 1;"}, profile, "", 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(drv.calls(), " | "); got != "Q:SELECT 1" {
@@ -788,9 +790,10 @@ func TestSchemaMenuItemsHideUnsupportedActions(t *testing.T) {
 
 	// 「重命名」和「导出表结构」对应的 schemaRenameSQL / generateTableDDL 还没有
 	// PostgreSQL 分支，点开只报「不支持的数据库类型」，所以菜单不给这两项。
+	// 「查看详情」是例外：它只读节点自己身上的字段、不发 SQL，四家都留着（§6.21 一期）。
 	v.schemaMenuNode = &SchemaNode{Name: "orders", Kind: SchemaTable, Connection: "pg"}
-	if got := joined(); got != "复制名称" {
-		t.Fatalf("PostgreSQL 表菜单 = %q, want 只剩复制名称", got)
+	if got := joined(); got != "复制名称 | 查看详情" {
+		t.Fatalf("PostgreSQL 表菜单 = %q, want 复制名称 + 查看详情", got)
 	}
 	v.schemaMenuNode = &SchemaNode{Name: "orders", Kind: SchemaTable, Connection: "ms"}
 	if got := joined(); !strings.Contains(got, "重命名") || !strings.Contains(got, "导出表结构") {

@@ -418,6 +418,10 @@ func windowProc(hwnd syscall.Handle, msg uint32, wParam, lParam uintptr) uintptr
 		w.scrollEvent(wParam, lParam, false, getModifiers())
 	case windows.WM_MOUSEHWHEEL:
 		w.scrollEvent(wParam, lParam, true, getModifiers())
+	case windows.WM_CLOSE:
+		// Hide before DefWindowProc destroys the HWND. Win7 DWM can retain the
+		// last surface of a blended AnimateWindow close transition.
+		windows.ShowWindow(w.hwnd, windows.SW_HIDE)
 	case windows.WM_DESTROY:
 		w.ProcessEvent(Win32ViewEvent{})
 		w.ProcessEvent(DestroyEvent{})
@@ -1172,8 +1176,8 @@ func (w *window) Perform(acts system.Action) {
 			w.raise()
 		case system.ActionClose:
 			windowLogf("action.close hwnd=%#x mode=%s rect=%s", w.hwnd, w.config.Mode, formatWindowRect(windows.GetWindowRect(w.hwnd)))
-			windows.AnimateWindow(w.hwnd, 140, windows.AW_HIDE|windows.AW_BLEND)
-			windows.PostMessage(w.hwnd, windows.WM_SYSCOMMAND, windows.SC_CLOSE, 0)
+			windows.ShowWindow(w.hwnd, windows.SW_HIDE)
+			windows.PostMessage(w.hwnd, windows.WM_CLOSE, 0, 0)
 		}
 	})
 }

@@ -48,6 +48,9 @@ type sessCall struct {
 	conn int // 第几条物理连接（拨号次序）
 	op   string
 	sql  string
+	// args 是**驱动本体收到**的那一份（含 Ordinal 与 Name）。§6.20.14 的边界闸门全读它：
+	// 参数是不是按语句对齐、名字有没有带上、值有没有被抄进文本，只有在这里才量得到。
+	args []driver.NamedValue
 }
 
 type sessRecorder struct {
@@ -62,12 +65,27 @@ type sessRecorder struct {
 	failOn     string
 	blockOn    string
 	release    chan struct{}
+	// failErrOn／failErr 是 setFailOn 的"回吐一个指定错误值"版本：编号那一族要的正是
+	// **驱动本体的错误类型**（errors.New 身上取不到任何编号），注入点只有这一处。
+	failErrOn string
+	failErr   error
 }
 
 func (r *sessRecorder) note(q string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.failOn != "" && strings.Contains(q, r.failOn)
+}
+
+// failFor 命中时把注入的那个错误值**原样**交回，不再包一层 fmt：
+// 包一层就等于替测试把 errors.As 那条链先走了一遍，生产里取不到编号的缺陷会被盖住。
+func (r *sessRecorder) failFor(q string) (error, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.failErr != nil && r.failErrOn != "" && strings.Contains(q, r.failErrOn) {
+		return r.failErr, true
+	}
+	return nil, false
 }
 
 func (r *sessRecorder) blocked(q string) bool {
@@ -80,11 +98,52 @@ func (r *sessRecorder) blocked(q string) bool {
 	return hit
 }
 
-// record 记下「第几条物理连接上发了这句话」。所有计数类断言都从这段序列出发。
-func (r *sessRecorder) record(op, q string, conn int) {
+// record 记下「第几条物理连接上发了这句话」，连同驱动本体收到的那一份值。
+// 所有计数类断言都从这段序列出发。
+func (r *sessRecorder) record(op, q string, conn int, args []driver.NamedValue) {
+	// 复制一份：database/sql 允许在调用返回后复用那个切片，攥着原切片读到的是下一次的值。
+	var kept []driver.NamedValue
+	if len(args) > 0 {
+		kept = append([]driver.NamedValue(nil), args...)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, sessCall{conn: conn, op: op, sql: q})
+	r.calls = append(r.calls, sessCall{conn: conn, op: op, sql: q, args: kept})
+}
+
+// argsFor 回吐发过这句话的每一次调用各带了哪些值（按调用次序，未调用则回 nil）。
+// 断"参数按语句对齐""值没有进文本"都只能从这份出发，语句序列里看不到值。
+func (r *sessRecorder) argsFor(q string) [][]driver.NamedValue {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out [][]driver.NamedValue
+	for _, c := range r.calls {
+		if c.sql == q {
+			out = append(out, c.args)
+		}
+	}
+	return out
+}
+
+// renderDriverArg 把驱动收到的一枚值摊成 `名字#序(类型)值` 一段。
+// 类型也进文本，是因为"绑成 string 还是 int64／time.Time"正是这一族要断的东西之一：
+// 只比值的话 "7"（文本档）与 7（数值档）打印出来一模一样。
+// "值有没有被抄进语句文本"不靠这份渲染断，靠逐字节比对记录下来的那句原文。
+func renderDriverArg(v driver.NamedValue) string {
+	return fmt.Sprintf("%s#%d(%T)%v", v.Name, v.Ordinal, v.Value, v.Value)
+}
+
+// renderDriverArgs 摊成一个调用的全部值；空切片回 <无值>，
+// 与"发出去了但一个值都没带"这两种形状要分得开。
+func renderDriverArgs(args []driver.NamedValue) string {
+	if len(args) == 0 {
+		return "<无值>"
+	}
+	parts := make([]string, 0, len(args))
+	for _, a := range args {
+		parts = append(parts, renderDriverArg(a))
+	}
+	return strings.Join(parts, " ")
 }
 
 func (r *sessRecorder) dialCount() int {
@@ -152,6 +211,14 @@ func (r *sessRecorder) setBlockOn(q string) {
 	r.blockOn = q
 }
 
+// setFailErrOn 让含 q 的那一句回吐 err 本体（编号那一族要的是驱动的错误类型）。
+// 与 setFailOn 一样是"换注入"：不清掉会串到后面的断言上。
+func (r *sessRecorder) setFailErrOn(q string, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failErrOn, r.failErr = q, err
+}
+
 func (r *sessRecorder) releaseAll() { close(r.release) }
 
 type sessDriver struct{ rec *sessRecorder }
@@ -193,7 +260,7 @@ func (c *sessConn) Begin() (driver.Tx, error) {
 }
 
 func (c *sessConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
-	c.rec.record("begin", txBeginMark, c.seq)
+	c.rec.record("begin", txBeginMark, c.seq, nil)
 	if c.rec.note(txBeginMark) {
 		return nil, fmt.Errorf("闸门注入的失败: %s", txBeginMark)
 	}
@@ -222,17 +289,20 @@ func (t *sessTx) Rollback() error {
 }
 
 func (t *sessTx) end(mark string) error {
-	t.rec.record("tx", mark, t.seq)
+	t.rec.record("tx", mark, t.seq, nil)
 	if t.rec.note(mark) {
 		return fmt.Errorf("闸门注入的失败: %s", mark)
 	}
 	return nil
 }
 
-func (c *sessConn) ExecContext(ctx context.Context, q string, _ []driver.NamedValue) (driver.Result, error) {
-	c.rec.record("exec", q, c.seq)
+func (c *sessConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
+	c.rec.record("exec", q, c.seq, args)
 	if c.rec.blocked(q) {
 		return driver.RowsAffected(0), nil
+	}
+	if err, ok := c.rec.failFor(q); ok {
+		return nil, err
 	}
 	if c.rec.note(q) {
 		return nil, fmt.Errorf("闸门注入的失败: %s", q)
@@ -240,8 +310,11 @@ func (c *sessConn) ExecContext(ctx context.Context, q string, _ []driver.NamedVa
 	return driver.RowsAffected(0), nil
 }
 
-func (c *sessConn) QueryContext(ctx context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
-	c.rec.record("query", q, c.seq)
+func (c *sessConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+	c.rec.record("query", q, c.seq, args)
+	if err, ok := c.rec.failFor(q); ok {
+		return nil, err
+	}
 	if c.rec.note(q) {
 		return nil, fmt.Errorf("闸门注入的失败: %s", q)
 	}

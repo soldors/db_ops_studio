@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/font"
@@ -277,10 +278,16 @@ func removeKV(rows []*kvEditorRow, target *kvEditorRow) []*kvEditorRow {
 	return rows
 }
 
+// apiTabIDSeq 给请求页签兜一个单调剂数：本机实测连续两次 time.Now().UnixNano() 返回
+// 同一个数（Windows 时钟粒度粗于一次建页的耗时），只靠时间戳会造出两页同 ID，
+// 而 closeTab/switchTab 都按 ID 取第一个匹配——关掉的是另一页，切过去的也是另一页。
+// 同一手法先例见 sql_query/view.go:2591 的 pageIDSeq。
+var apiTabIDSeq atomic.Uint64
+
 func (v *View) addTab() {
 	index := len(v.requestTabs) + 1
 	page := &requestTab{
-		ID:       fmt.Sprintf("api_%d", time.Now().UnixNano()),
+		ID:       fmt.Sprintf("api_%d_%d", time.Now().UnixNano(), apiTabIDSeq.Add(1)),
 		Title:    "Request" + strconv.Itoa(index),
 		Method:   http.MethodGet,
 		BodyMode: components.NewSelectBox(bodyModeOptions, ""),
