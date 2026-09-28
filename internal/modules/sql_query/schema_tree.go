@@ -20,9 +20,11 @@ const (
 	SchemaIndex
 	SchemaConstraint
 	// 二期 B 档第一批的两个新分类下的叶子（§6.21.15 ①）：触发器与序列。
-	// 没有第三个——分区那一批单独做（要先把身份键扩成路径元组）。
 	SchemaTrigger
 	SchemaSequence
+	// 表下子层的第四个叶子：分区（二期 B 档第二批）。只给 MSSQL/Oracle/MySQL ——
+	// PG 的分区是真表，按 SchemaTable 交出去。
+	SchemaPartition
 )
 
 // SchemaNode 是 Navicat 风格的折叠式对象树节点。

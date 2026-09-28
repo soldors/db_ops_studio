@@ -33,8 +33,17 @@ const (
 	// capLoadMore 是分页取数（OFFSET/FETCH 或 LIMIT ... OFFSET）能不能用。
 	// MSSQL 2012+（11）、Oracle 12c+（12）；MySQL 与 PG 一直有。
 	capLoadMore = "load_more"
+	// capDeclarativePartitions 是声明式分区（PG 10 起：`pg_class.relispartition` 与
+	// `PARTITION BY`）。9.x 上 `pg_inherits` 装的是**老式继承**的子表，不是分区，
+	// 所以那一档不发查询（见 schema_table_partitions.go）。
+	capDeclarativePartitions = "declarative_partitions"
 	// capProcedureOutParams 是过程能不能带 OUT 形参（PG 14 才允许，见 §6.20.18）。
 	capProcedureOutParams = "procedure_out_params"
+	// capSequenceSource 是「序列的源码」那一读读不读得出——PG 侧它等于"`pg_sequence`
+	// 这张目录在不在"（10 起才有；9.x 的序列参数散在 `pg_class.reloptions` 那个文本数组里，
+	// 翻法完全不同，本批不做）。MSSQL 不需要这一档：2008/2008R2 根本没有序列对象，
+	// 树上那一层本身就取不到，读源码的入口也就点不出来。
+	capSequenceSource = "sequence_source"
 )
 
 // serverVersionQueries 交回某家的探测语句，**按可用性从好到差排列**：第一条失败（多半是
@@ -162,6 +171,10 @@ func capabilityFor(info ServerInfo, action string) bool {
 			return true // PG 一直有 LIMIT/OFFSET
 		case capProcedureOutParams:
 			return info.Major >= 14 // 过程带 OUT 形参是 PG 14 才允许（§6.20.18）
+		case capDeclarativePartitions:
+			return info.Major >= 10 // relispartition 与 PARTITION BY 是 PG 10 才有的
+		case capSequenceSource:
+			return info.Major >= 10 // 序列的参数在 pg_sequence，那张目录 10 才有
 		}
 	case config.ProfileMSSQL:
 		switch action {

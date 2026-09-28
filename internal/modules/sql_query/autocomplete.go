@@ -1,6 +1,7 @@
 package sql_query
 
 import (
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -120,6 +121,52 @@ type completionCatalog struct {
 	// 本来就是「按 (资产, 库, Schema) 建、键里已经含了引擎」的那一份对象——
 	// 补全状态是每页签一份、而同一页签可以换资产，换资产时目录会跟着换。
 	dialect textformat.SQLDialect
+	// lastUsed 是最近一次被取用的时刻，只服务「闲置淘汰」（§6.21.28）。
+	// 目录里装的是对象名与列名，一次会话里逛过多少个库/模式就有多少份，
+	// 长会话下这是唯一会无界长的一格。
+	lastUsed time.Time
+}
+
+// completionCatalogIdleTTL 是补全目录的闲置期：超过它、且没有页签正指着，
+// 这份目录就该被丢掉。10 分钟是 §6.21.15 ③ 拍的建议档。
+const completionCatalogIdleTTL = 10 * time.Minute
+
+// completionCatalogSweepInterval 是淘汰扫描的间隔。扫描本身很便宜（一张小 map），
+// 但没必要每帧做；排版循环按这一格排下一次。
+const completionCatalogSweepInterval = time.Minute
+
+// evictIdleCompletionCatalogs 挑出该丢的目录键：**闲置超过 ttl 且没有任何页签正指着**。
+//
+// 三档刻意留下：
+//   - inUse 里的键一律不丢——目录只有展开树时才填，丢掉它等于让那个页签的补全候选
+//     凭空消失，用户得去重新展开一次树（§6.21.28 的第一版方案就是漏了这条，正文里
+//     记了为什么 TTL 不能做成"到点就丢"）；
+//   - 还在填充的（loading）不丢：填它的协程还握着指针，丢了就是白填一场；
+//   - ttl <= 0 视为不做淘汰（与"档位为 0 = 不保持"的老口径同形，手改配置不会把自己坑死）。
+//
+// 纯函数：时间与集合都由调用方给，闸门不用睡墙钟、也不用起 View。
+func evictIdleCompletionCatalogs(catalogs map[string]*completionCatalog, inUse map[string]struct{}, now time.Time, ttl time.Duration) []string {
+	if ttl <= 0 || len(catalogs) == 0 {
+		return nil
+	}
+	var evicted []string
+	for key, catalog := range catalogs {
+		if catalog == nil {
+			continue
+		}
+		if _, used := inUse[key]; used {
+			continue
+		}
+		if catalog.loading {
+			continue
+		}
+		if now.Sub(catalog.lastUsed) < ttl {
+			continue
+		}
+		evicted = append(evicted, key)
+	}
+	sort.Strings(evicted)
+	return evicted
 }
 
 type aliasParseRequest struct {

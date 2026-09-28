@@ -136,8 +136,8 @@ func markSchemaSearchMatches(children []*SchemaNode) {
 // load, scope.allows)` 那一句在别人手里——注入替不掉范围（§6.21.24 的闸门口径）。
 func (v *View) searchRoundLoader(page schemaPage, truncated *bool) schemaSearchLoader {
 	return func(ctx context.Context, node *SchemaNode, profile *config.ConnectionProfile) ([]*SchemaNode, bool) {
-		children, hasMore, ok := v.loadNodeChildrenData(ctx, node, profile, page)
-		if !ok {
+		children, hasMore, err := v.loadNodeChildrenData(ctx, node, profile, page)
+		if err != nil {
 			return nil, false
 		}
 		if hasMore {

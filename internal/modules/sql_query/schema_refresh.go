@@ -3,6 +3,8 @@ package sql_query
 import (
 	"regexp"
 	"strings"
+
+	"db_ops_studio/internal/diagnostics"
 )
 
 // 本文件是对象浏览器「原地刷新」的实现与它的纯逻辑。
@@ -190,4 +192,38 @@ func (v *View) dropReexpandUnder(path string) {
 			delete(v.reexpand, p)
 		}
 	}
+}
+
+// startNodeRefresh 刷新**单个节点这一层**（右键「刷新这一层」，§6.21.15 ③）。
+//
+// 与整树刷新（startRefresh）刻意有三处不同，各有理由：
+//   - **不 bump `schemaLoadEpoch`**：那是"换根"用的作废信号。单节点刷新没换根，
+//     在飞的兄弟加载的结果仍然要收（bump 一下会把它们全部丢掉）。
+//   - **不关元数据连接池**：池按资产共享，关掉会把兄弟加载正在用的句柄一起关
+//     （`sql.DB.Close` 之后在飞的查询直接报 "database is closed"）。代价是这一层
+//     读的是同一条会话上的目录，而不是像整树刷新那样重连一次——四家的目录查询
+//     都是即时读，这个差别记在 §6.21.28 的落地记录里。
+//   - **不清 `v.loading`**：在飞的那几支不属于这次刷新，清了它们的结果就回投无门。
+//
+// 本层的子对象马上要被整体换掉，所以挂在它下面的展开恢复请求先一并丢弃
+// （它们认的是旧的那些节点指针）。
+func (v *View) startNodeRefresh(node *SchemaNode, path string) {
+	if node == nil || path == "" || v.loading[path] {
+		return
+	}
+	v.dropReexpandUnder(path)
+	node.Loaded = false
+	node.HasMore = false
+	node.Count = 0
+	node.Children = nil
+	node.Online = false
+	node.Desc = ""
+	// 刷新出来的是"完整这一层"，不再是搜索命中的子集：两个搜索标记就地清掉。
+	// 不清的话，清空搜索框时这一支会被当成搜索残留整支丢掉——用户刚刷出来的东西
+	// 一转眼又没了。
+	node.SearchFilled = false
+	node.SearchOnly = false
+	v.invalidateSchemaRows()
+	diagnostics.Schemaf("schema.refresh_layer path=%q type=%s", path, node.NodeType)
+	v.startLoadNode(node, path)
 }

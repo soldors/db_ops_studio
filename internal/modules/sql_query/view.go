@@ -452,11 +452,14 @@ type View struct {
 	loadResults             chan func()
 	exportResults           chan exportCompletion
 	completionCatalogs      map[string]*completionCatalog
-	aliasRequests           chan aliasParseRequest
-	aliasResults            chan aliasParseResult
-	ctx                     context.Context
-	cancel                  context.CancelFunc
-	closed                  atomic.Bool
+	// completionSweepAt 是下一次清理闲置补全目录的时刻（§6.21.15 ③ 的 TTL）。
+	// 只在排版循环里推进，读的是墙钟——TTL 只做在**元数据缓存**上，树上不做（见 §6.21.28）。
+	completionSweepAt time.Time
+	aliasRequests     chan aliasParseRequest
+	aliasResults      chan aliasParseResult
+	ctx               context.Context
+	cancel            context.CancelFunc
+	closed            atomic.Bool
 
 	schemaDBMu      sync.Mutex
 	schemaDBs       map[string]*sql.DB
@@ -1984,8 +1987,8 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 
 	go func() {
 		workerStarted := time.Now()
-		children, hasMore, ok := v.loadNodeChildrenData(v.lifecycleContext(), node, &profile, v.schemaFirstPage(&profile))
-		diagnostics.Schemaf("expand.worker.done path=%q type=%s ok=%t children=%d elapsed_ms=%d", path, node.NodeType, ok, len(children), time.Since(workerStarted).Milliseconds())
+		children, hasMore, loadErr := v.loadNodeChildrenData(v.lifecycleContext(), node, &profile, v.schemaFirstPage(&profile))
+		diagnostics.Schemaf("expand.worker.done path=%q type=%s ok=%t children=%d err=%q elapsed_ms=%d", path, node.NodeType, loadErr == nil, len(children), errorText(loadErr), time.Since(workerStarted).Milliseconds())
 		v.enqueueLoadResult(func() {
 			if epoch != v.schemaLoadEpoch || root != v.schemaRoot {
 				// A newer tree/request may already own the same path. Only
@@ -1995,7 +1998,7 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 				// in flight. Never mutate the new tree's loading/reexpand state.
 				return
 			}
-			if ok {
+			if loadErr == nil {
 				assignSchemaConnection(children, node.Connection)
 				node.HasMore = hasMore
 				node.Children = withSchemaMoreRow(node, children, hasMore)
@@ -2015,7 +2018,8 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 			} else {
 				node.Children = nil
 				node.Online = false
-				node.Desc = "打开失败"
+				// 失败也要说清是哪一种（§6.21.15 ④）：权限／对象没了／连不上／兜底。
+				node.Desc = schemaLoadFailureText(loadErr, profile.Type)
 				node.Expanded = false
 				// 这一支没加载起来，它下面的展开路径不可能再恢复：一并丢弃，
 				// 否则原地刷新的加载指示会一直转（见 schema_refresh.go）。
@@ -2024,7 +2028,7 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 				// reads the node state and will be repainted by the queued result.
 			}
 			v.clearSchemaLoading(path, epoch)
-			diagnostics.Schemaf("expand.ui.done path=%q type=%s ok=%t children=%d total_ms=%d", path, node.NodeType, ok, len(node.Children), time.Since(started).Milliseconds())
+			diagnostics.Schemaf("expand.ui.done path=%q type=%s ok=%t children=%d total_ms=%d", path, node.NodeType, loadErr == nil, len(node.Children), time.Since(started).Milliseconds())
 			// 原地刷新是逐层恢复的：这一层挂上之后，才轮到「刷新前展开过的」下一层。
 			v.resumeSchemaReexpand()
 		})
@@ -2366,7 +2370,34 @@ func (v *View) completionCatalog(profile *config.ConnectionProfile, database, sc
 		catalog.dialect = sqlDialectOf(profile)
 		v.completionCatalogs[key] = catalog
 	}
+	// 发出去就算用过：闲置淘汰只认这一格（§6.21.28）。
+	catalog.lastUsed = time.Now()
 	return catalog
+}
+
+// completionKeysInUse 收下「此刻还有页签正指着」的目录键。淘汰必须避开它们：
+// 目录里的对象名与列名只有展开树时才会填，丢掉一份还在用的目录 = 那个页签的补全
+// 候选凭空消失，而要等用户重新展开一次树才回得来。
+func (v *View) completionKeysInUse() map[string]struct{} {
+	inUse := make(map[string]struct{}, len(v.pages))
+	for _, page := range v.pages {
+		if page == nil {
+			continue
+		}
+		inUse[completionCatalogKey(v.profileForPage(page), page.Database, page.Schema)] = struct{}{}
+	}
+	return inUse
+}
+
+// sweepCompletionCatalogs 清掉一批闲置的补全目录，交回清掉的条数（诊断用）。
+// 时间由调用方给：闸门因此不用睡墙钟（先例 schemaSearchClock）。
+func (v *View) sweepCompletionCatalogs(now time.Time) int {
+	evicted := evictIdleCompletionCatalogs(v.completionCatalogs, v.completionKeysInUse(), now, completionCatalogIdleTTL)
+	for _, key := range evicted {
+		delete(v.completionCatalogs, key)
+		diagnostics.Schemaf("completion.evict key=%q", key)
+	}
+	return len(evicted)
 }
 
 func (v *View) currentCompletionCatalog(page *QueryPage) *completionCatalog {
@@ -2516,14 +2547,14 @@ func schemaNodeTypeLoadable(nodeType string) bool {
 	return schemaTableChildrenLoadable(nodeType)
 }
 
-func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p *config.ConnectionProfile, page schemaPage) (children []*SchemaNode, hasMore bool, ok bool) {
+func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p *config.ConnectionProfile, page schemaPage) (children []*SchemaNode, hasMore bool, err error) {
 	started := time.Now()
 	if node == nil || p == nil {
 		diagnostics.Schemaf("metadata.skip reason=missing_node_or_profile")
-		return nil, false, false
+		return nil, false, fmt.Errorf("对象浏览器缺少节点或资产")
 	}
 	if !schemaNodeTypeLoadable(node.NodeType) {
-		return nil, false, false
+		return nil, false, fmt.Errorf("%q 不是可展开的节点类型", node.NodeType)
 	}
 
 	// Reuse a warm metadata pool for the whole connection branch. Opening a
@@ -2535,7 +2566,7 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 	defer release()
 	if err != nil {
 		diagnostics.Schemaf("metadata.pool_error connection=%q type=%s error=%q elapsed_ms=%d", p.Name, p.Type, err.Error(), time.Since(started).Milliseconds())
-		return nil, false, false
+		return nil, false, err
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
@@ -2551,11 +2582,11 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 		children, hasMore, err = v.loadCategoryPageFor(ctx, db, node, p, page)
 		if err != nil {
 			diagnostics.Schemaf("metadata.query_error connection=%q node=%q type=%s error=%q elapsed_ms=%d", p.Name, node.Name, node.NodeType, err.Error(), time.Since(started).Milliseconds())
-			return nil, false, false
+			return nil, false, err
 		}
 		assignSchemaConnection(children, node.Connection)
 		diagnostics.Schemaf("metadata.query_done connection=%q node=%q type=%s children=%d has_more=%t elapsed_ms=%d", p.Name, node.Name, node.NodeType, len(children), hasMore, time.Since(started).Milliseconds())
-		return children, hasMore, true
+		return children, hasMore, nil
 	}
 	switch p.Type {
 	case config.ProfileMSSQL:
@@ -2577,6 +2608,8 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 			children, err = loadMSSQLTableIndexes(ctx, db, node)
 		case schemaNodeConstraints:
 			children, err = loadMSSQLTableConstraints(ctx, db, node)
+		case schemaNodePartitions:
+			children, err = loadMSSQLTablePartitions(ctx, db, node)
 		default:
 			err = fmt.Errorf("SQL Server 不支持展开 %s 节点", node.NodeType)
 		}
@@ -2597,6 +2630,8 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 			children, err = loadOracleTableIndexes(ctx, db, node)
 		case schemaNodeConstraints:
 			children, err = loadOracleTableConstraints(ctx, db, node)
+		case schemaNodePartitions:
+			children, err = loadOracleTablePartitions(ctx, db, node)
 		default:
 			err = fmt.Errorf("Oracle 不支持展开 %s 节点", node.NodeType)
 		}
@@ -2617,6 +2652,8 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 			children, err = loadMySQLTableIndexes(ctx, db, node)
 		case schemaNodeConstraints:
 			children, err = loadMySQLTableConstraints(ctx, db, node)
+		case schemaNodePartitions:
+			children, err = loadMySQLTablePartitions(ctx, db, node)
 		default:
 			err = fmt.Errorf("MySQL 不支持展开 %s 节点", node.NodeType)
 		}
@@ -2642,6 +2679,9 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 			children, err = loadPostgresTableIndexes(ctx, db, node)
 		case schemaNodeConstraints:
 			children, err = loadPostgresTableConstraints(ctx, db, node)
+		// 分区是版本敏感项：能力表说这台服务器不到 PG 10 就交回空表（见装载器）。
+		case schemaNodePartitions:
+			children, err = loadPostgresTablePartitions(ctx, db, node, v.serverMajorFor(p))
 		default:
 			err = fmt.Errorf("PostgreSQL 不支持展开 %s 节点", node.NodeType)
 		}
@@ -2653,10 +2693,10 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 	}
 	if err != nil {
 		diagnostics.Schemaf("metadata.query_error connection=%q node=%q type=%s error=%q elapsed_ms=%d", p.Name, node.Name, node.NodeType, err.Error(), time.Since(started).Milliseconds())
-		return nil, false, false
+		return nil, false, err
 	}
 	diagnostics.Schemaf("metadata.query_done connection=%q node=%q type=%s children=%d elapsed_ms=%d", p.Name, node.Name, node.NodeType, len(children), time.Since(started).Milliseconds())
-	return children, false, true
+	return children, false, nil
 }
 
 func assignSchemaConnection(children []*SchemaNode, connection string) {
@@ -4006,6 +4046,13 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	if v.anyQueryRunning() || v.exportRunning || v.schemaDDLRunning || v.schemaSourceRunning || v.schemaRenameBusy || v.execProcReading || v.execProcBusy || len(v.loading) > 0 || v.schemaSearchLoading || v.schemaSearchPending || v.completionWorkPending() {
 		gtx.Execute(op.InvalidateCmd{At: time.Now().Add(100 * time.Millisecond)})
 	}
+	// 补全目录的闲置淘汰（§6.21.28）：一分钟扫一次，扫描本身只是走一遍小 map。
+	// 刻意不靠"有活才扫"之外的手段排唤醒——程序空闲时不排版也不分配，留着那几份
+	// 目录不构成压力；下次有交互时自然会清。
+	if now := time.Now(); v.completionSweepAt.IsZero() || !now.Before(v.completionSweepAt) {
+		v.sweepCompletionCatalogs(now)
+		v.completionSweepAt = now.Add(completionCatalogSweepInterval)
+	}
 	dims := gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 		gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 			if modalVisible {
@@ -4989,7 +5036,7 @@ func schemaPathSegment(node *SchemaNode) string {
 		return ""
 	}
 	switch node.Kind {
-	case SchemaColumn, SchemaIndex, SchemaConstraint:
+	case SchemaColumn, SchemaIndex, SchemaConstraint, SchemaPartition:
 		return node.NodeType + ":" + node.Name
 	}
 	return node.Name
@@ -5048,6 +5095,8 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 			return v.schemaNode(gtx, th, expander, icon, schemaNodeDisplayName(node), active, click.Hovered(), depth, node.Count, schemaRowDesc(node), node.Online)
 		})
 		v.recordSchemaRowHeight(path, dims.Size.Y)
+		// 文件夹也要登记右键命中区（§6.21.28 起它有「刷新这一层」）。
+		v.handleSchemaSecondaryClick(gtx, node, path, dims.Size)
 		return dims
 	}
 
@@ -5065,6 +5114,8 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 		icon = icons.IconZap
 	case SchemaConstraint:
 		icon = icons.IconServer
+	case SchemaPartition:
+		icon = icons.IconTable
 	case SchemaTrigger:
 		icon = icons.IconZap
 	case SchemaSequence:
@@ -5121,8 +5172,13 @@ func (v *View) recordSchemaRowHeight(path string, h int) {
 
 type schemaMenuItem struct{ label, action string }
 
+// handleSchemaSecondaryClick 给一行登记右键命中区。
+//
+// 早先这里有一句 `node.Kind == SchemaFolder` 的提前返回（那时文件夹一个菜单项都没有，
+// 登记了也只会弹出一个空菜单）。§6.21.28 给文件夹加了「刷新这一层」⇒ 那句判据连同它
+// 的前提一起作废，按"有没有菜单项"这件事现在只由 schemaMenuItems 说了算。
 func (v *View) handleSchemaSecondaryClick(gtx gio.Context, node *SchemaNode, path string, rowSize image.Point) {
-	if node == nil || node.Kind == SchemaFolder {
+	if node == nil {
 		return
 	}
 	target := v.schemaRightClick(path)
@@ -5235,12 +5291,21 @@ func (v *View) schemaMenuItems() []schemaMenuItem {
 	}
 	var items []schemaMenuItem
 	switch v.schemaMenuNode.Kind {
+	case SchemaFolder:
+		// 文件夹（连接／库／Schema／六个分类）只给这一项：它们没有"源码"、
+		// 也没有重命名，而在现场真正常做的是「我刚改了表，把这一层拉新的」。
+		items = []schemaMenuItem{{"刷新这一层", "refresh_layer"}}
 	case SchemaTable:
 		// 「查看详情」排在复制之后：菜单第一项是既有闸门（view_test 的那条右键点击）
 		// 用来验证「首项命中区」的位置，换项会顺带削掉那条覆盖。
-		items = []schemaMenuItem{{"复制名称", "copy"}, {"查看详情", "details"}, {"重命名", "rename"}, {"导出表结构", "export_schema"}}
-	case SchemaColumn, SchemaIndex, SchemaConstraint, SchemaTrigger, SchemaSequence:
+		items = []schemaMenuItem{{"复制名称", "copy"}, {"查看详情", "details"}, {"刷新这一层", "refresh_layer"}, {"重命名", "rename"}, {"导出表结构", "export_schema"}}
+	case SchemaColumn, SchemaIndex, SchemaConstraint, SchemaPartition:
 		items = []schemaMenuItem{{"复制名称", "copy"}, {"查看详情", "details"}}
+	case SchemaTrigger, SchemaSequence:
+		// 列／索引／约束／分区是**表的组成部分**，没有独立源码；触发器有（§6.21.30），
+		// 序列有它自己的定义（§6.21.31：Oracle 读目录里的原文，另两家从参数拼 CREATE SEQUENCE）。
+		// 「查看源码」排在最后：首项位置是那条右键点击闸门量命中区的地方，不能动。
+		items = []schemaMenuItem{{"复制名称", "copy"}, {"查看详情", "details"}, {"查看源码", "source"}}
 	case SchemaView:
 		items = []schemaMenuItem{{"复制名称", "copy"}, {"重命名", "rename"}, {"查看源码", "source"}}
 	case SchemaProcedure:
@@ -5273,6 +5338,9 @@ func schemaMenuActionSupported(action string, typ config.ProfileType) bool {
 		return true
 	case "details":
 		// 只读弹窗，印的是节点自己身上的字段，不发出任何 SQL ⇒ 不分方言。
+		return true
+	case "refresh_layer":
+		// 重跑该节点自己那条加载通路（四家都有），也不分方言。
 		return true
 	case "source":
 		return schemaSourceSupportedDialect(typ)
@@ -5506,6 +5574,10 @@ func (v *View) handleSchemaMenuAction(gtx gio.Context, action string, node *Sche
 	if node == nil {
 		return
 	}
+	if action == "refresh_layer" {
+		v.startNodeRefresh(node, path)
+		return
+	}
 	if action == "rename" {
 		v.openSchemaRename(gtx, node, path)
 		return
@@ -5541,6 +5613,16 @@ func schemaObjectKeyword(kind SchemaKind) string {
 		return "FUNCTION"
 	case SchemaProcedure:
 		return "PROCEDURE"
+	case SchemaTrigger:
+		// Oracle 的 `DBMS_METADATA.GET_DDL` 第一个参数就是这个名字（§6.21.30）；
+		// 落进 default 会被当成 TABLE，读到一张同名表的结构。
+		return "TRIGGER"
+	case SchemaSequence:
+		// 序列四家里只有 Oracle 把原文存在目录里，而它走的就是那张通用通路（§6.21.31）：
+		// `GET_DDL('SEQUENCE', …)` 直接交回可重跑的 `CREATE SEQUENCE`。缺这一档同样是
+		// 落进 default 当 TABLE——名字撞上某张表时页签里有内容、状态栏说"已加载完整源码"，
+		// 用户读到的却是别人的结构。
+		return "SEQUENCE"
 	default:
 		return "TABLE"
 	}

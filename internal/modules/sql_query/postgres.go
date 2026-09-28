@@ -350,6 +350,14 @@ func postgresSourceSQL(node *SchemaNode) string {
 	switch node.Kind {
 	case SchemaView:
 		return "SELECT pg_get_viewdef('" + escapeSQLString(postgresRegClass(schema, object)) + "'::regclass, true);"
+	case SchemaTrigger:
+		// 触发器只认 oid：PG 的触发器名是**表内唯一**而不是模式内唯一，两张表各有一个
+		// `trg_audit` 时按名字问会拿到随机那一个（§6.21.30）。树里那一条目录查询本来
+		// 就把 `t.oid` 存进了 ObjectID，所以有号就问号；没号（旧节点）宁可报错也不按名猜。
+		if node.ObjectID > 0 {
+			return fmt.Sprintf("SELECT pg_get_triggerdef(%d::oid);", node.ObjectID)
+		}
+		return ""
 	case SchemaFunction, SchemaProcedure:
 		if node.ObjectID > 0 {
 			return fmt.Sprintf("SELECT pg_get_functiondef(%d::oid);", node.ObjectID)

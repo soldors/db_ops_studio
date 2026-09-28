@@ -808,9 +808,10 @@ func TestSchemaMenuItemsHideUnsupportedActions(t *testing.T) {
 	// 都有了 PG 分支 ⇒ 「重命名」与「导出表结构」对 PG 必须**出现在菜单里**
 	// （原来这条断的是"两项都不该出现"）。两个动作的支持面仍是两个函数——它们分过岔。
 	// 「查看详情」是只读项：只读节点自己身上的字段、不发 SQL，四家都留着（§6.21 一期）。
+	// 「刷新这一层」同理（§6.21.28）：它重跑的是该节点自己那条加载通路，四家都有。
 	v.schemaMenuNode = &SchemaNode{Name: "orders", Kind: SchemaTable, Connection: "pg"}
-	if got := joined(); got != "复制名称 | 查看详情 | 重命名 | 导出表结构" {
-		t.Fatalf("PostgreSQL 表菜单 = %q，want 复制名称 + 查看详情 + 重命名 + 导出表结构", got)
+	if got := joined(); got != "复制名称 | 查看详情 | 刷新这一层 | 重命名 | 导出表结构" {
+		t.Fatalf("PostgreSQL 表菜单 = %q，want 复制名称 + 查看详情 + 刷新这一层 + 重命名 + 导出表结构", got)
 	}
 	v.schemaMenuNode = &SchemaNode{Name: "orders", Kind: SchemaTable, Connection: "ms"}
 	if got := joined(); !strings.Contains(got, "重命名") || !strings.Contains(got, "导出表结构") {

@@ -14,7 +14,12 @@ import (
 // schemaSearchLoadable**：全局搜索一旦认「表可以往下加载」，就会把所有未加载的表
 // 收进 targets 逐表发列查询（§6.21.10 障碍 ③）。搜索不下钻到列/索引，这一条是刻意的。
 const (
-	schemaNodeColumns     = "columns"
+	schemaNodeColumns = "columns"
+	// schemaNodePartitions 是二期 B 档第二批加的表下子层（分区），叶子是 schemaNodePartition。
+	schemaNodePartitions = "partitions"
+	// schemaNodePartition 只给 MSSQL/Oracle/MySQL 三家：**PG 的分区是真表**，按 "table" 交出去（见
+	// schema_table_partitions.go 的文件头）。
+	schemaNodePartition   = "partition"
 	schemaNodeIndexes     = "indexes"
 	schemaNodeConstraints = "constraints"
 	schemaNodeColumn      = "column"
@@ -36,7 +41,7 @@ func schemaTableChildrenSupported(typ config.ProfileType) bool {
 // schemaTableChildrenLoadable 报告某个 NodeType 是不是「表下那一层」里的可加载节点。
 func schemaTableChildrenLoadable(nodeType string) bool {
 	switch nodeType {
-	case schemaNodeColumns, schemaNodeIndexes, schemaNodeConstraints:
+	case schemaNodeColumns, schemaNodeIndexes, schemaNodeConstraints, schemaNodePartitions:
 		return true
 	}
 	return false
@@ -74,6 +79,9 @@ func tableChildFolderNodes(table *SchemaNode) []*SchemaNode {
 		{Name: "列", NodeType: schemaNodeColumns},
 		{Name: "索引", NodeType: schemaNodeIndexes},
 		{Name: "约束", NodeType: schemaNodeConstraints},
+		// 「分区」四家都有：非分区表展开是空目录——与「列/索引/约束」同形（空≠这个对象类型不存在，
+		// 那是 MySQL 序列那一格才有的口径）。
+		{Name: "分区", NodeType: schemaNodePartitions},
 	}
 	out := make([]*SchemaNode, 0, len(folders))
 	for _, folder := range folders {

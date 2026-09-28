@@ -43,7 +43,7 @@ func TestSchemaPathSegmentKeepsSiblingKindsApart(t *testing.T) {
 	}
 }
 
-// TestTableChildFolderNodesCarryTableContext 三个分类文件夹要带齐
+// TestTableChildFolderNodesCarryTableContext 四个分类文件夹要带齐
 // （库, Schema, 表）三元组——目录查询按它定位，少一样就只能全库扫。
 func TestTableChildFolderNodesCarryTableContext(t *testing.T) {
 	table := &SchemaNode{
@@ -51,11 +51,12 @@ func TestTableChildFolderNodesCarryTableContext(t *testing.T) {
 		Database: "ERP", Schema: "dbo", Payload: "ERP",
 	}
 	folders := tableChildFolderNodes(table)
-	if len(folders) != 3 {
-		t.Fatalf("文件夹数 = %d，期望 3", len(folders))
+	if len(folders) != 4 {
+		t.Fatalf("文件夹数 = %d，期望 4", len(folders))
 	}
-	wantTypes := []string{schemaNodeColumns, schemaNodeIndexes, schemaNodeConstraints}
-	wantNames := []string{"列", "索引", "约束"}
+	// 「分区」是二期 B 档第二批加的第四档（PG 的叶子按表交出去，但文件夹四家都有）。
+	wantTypes := []string{schemaNodeColumns, schemaNodeIndexes, schemaNodeConstraints, schemaNodePartitions}
+	wantNames := []string{"列", "索引", "约束", "分区"}
 	for i, folder := range folders {
 		if folder.NodeType != wantTypes[i] || folder.Name != wantNames[i] {
 			t.Fatalf("第 %d 个文件夹 = %q/%q，期望 %q/%q", i, folder.NodeType, folder.Name, wantTypes[i], wantNames[i])
@@ -89,7 +90,7 @@ func TestSchemaTableChildrenSupportedDialects(t *testing.T) {
 // 表下这三类**点得开**（loader 名单里有），但**全局搜索不下钻**（search 名单里没有）。
 // 两份名单一旦被合并，每搜一次都会给所有未加载的表发列查询。
 func TestTableChildrenLoadableButNotSearchable(t *testing.T) {
-	for _, nodeType := range []string{"table", schemaNodeColumns, schemaNodeIndexes, schemaNodeConstraints} {
+	for _, nodeType := range []string{"table", schemaNodeColumns, schemaNodeIndexes, schemaNodeConstraints, schemaNodePartitions} {
 		if !schemaNodeTypeLoadable(nodeType) {
 			t.Fatalf("%q 应当点得开（loader 名单）", nodeType)
 		}
@@ -117,6 +118,9 @@ func TestSchemaNodeHasChildrenCoversFoldersAndTables(t *testing.T) {
 		{&SchemaNode{Kind: SchemaColumn}, false},
 		{&SchemaNode{Kind: SchemaIndex}, false},
 		{&SchemaNode{Kind: SchemaConstraint}, false},
+		// 分区行是叶子：MSSQL/Oracle/MySQL 的分区不是独立对象，展开它没有下家
+		// （PG 的叶子按表节点交出去，那一条 Kind 是 SchemaTable，走上一条）。
+		{&SchemaNode{Kind: SchemaPartition}, false},
 		{&SchemaNode{Kind: SchemaView}, false},
 		{nil, false},
 	}
@@ -265,8 +269,8 @@ func TestLoadMSSQLTableChildrenReturnsFoldersAndFillsObjectID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadMSSQLTableChildren: %v", err)
 	}
-	if len(children) != 3 {
-		t.Fatalf("子节点数 = %d，期望 3 个分类文件夹", len(children))
+	if len(children) != 4 {
+		t.Fatalf("子节点数 = %d，期望 4 个分类文件夹", len(children))
 	}
 	if node.ObjectID != 12345 {
 		t.Fatalf("表节点 ObjectID = %d，期望 12345", node.ObjectID)
@@ -407,8 +411,8 @@ func TestSchemaAllowsOnlyMSSQLToExpandTables(t *testing.T) {
 	v := newTestView()
 	table := ordersTableNode()
 	table.Connection = "ms"
-	_, _, ok := v.loadNodeChildrenData(context.Background(), table, nil, schemaPage{})
-	if ok {
+	_, _, loadErr := v.loadNodeChildrenData(context.Background(), table, nil, schemaPage{})
+	if loadErr == nil {
 		t.Fatal("没有资产时不该报成功")
 	}
 	if !schemaNodeTypeLoadable("table") {
@@ -480,8 +484,8 @@ func TestLoadPostgresTableChildrenReturnsFoldersAndFillsOID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadPostgresTableChildren: %v", err)
 	}
-	if len(children) != 3 {
-		t.Fatalf("子节点数 = %d，期望 3 个分类文件夹", len(children))
+	if len(children) != 4 {
+		t.Fatalf("子节点数 = %d，期望 4 个分类文件夹", len(children))
 	}
 	if node.ObjectID != 16384 {
 		t.Fatalf("表节点 ObjectID = %d，期望 16384", node.ObjectID)
@@ -627,26 +631,32 @@ func TestTableChildrenDispatchIsWired(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(raw)
-	pairs := []struct{ dialect, caseText, loader string }{
-		{"SQL Server", `case "table":`, "loadMSSQLTableChildren"},
-		{"SQL Server", "case schemaNodeColumns:", "loadMSSQLTableColumns"},
-		{"SQL Server", "case schemaNodeIndexes:", "loadMSSQLTableIndexes"},
-		{"SQL Server", "case schemaNodeConstraints:", "loadMSSQLTableConstraints"},
-		{"PostgreSQL", `case "table":`, "loadPostgresTableChildren"},
-		{"PostgreSQL", "case schemaNodeColumns:", "loadPostgresTableColumns"},
-		{"PostgreSQL", "case schemaNodeIndexes:", "loadPostgresTableIndexes"},
-		{"PostgreSQL", "case schemaNodeConstraints:", "loadPostgresTableConstraints"},
-		{"MySQL", `case "table":`, "loadMySQLTableChildren"},
-		{"MySQL", "case schemaNodeColumns:", "loadMySQLTableColumns"},
-		{"MySQL", "case schemaNodeIndexes:", "loadMySQLTableIndexes"},
-		{"MySQL", "case schemaNodeConstraints:", "loadMySQLTableConstraints"},
-		{"Oracle", `case "table":`, "loadOracleTableChildren"},
-		{"Oracle", "case schemaNodeColumns:", "loadOracleTableColumns"},
-		{"Oracle", "case schemaNodeIndexes:", "loadOracleTableIndexes"},
-		{"Oracle", "case schemaNodeConstraints:", "loadOracleTableConstraints"},
+	pairs := []struct{ dialect, caseText, loader, args string }{
+		{"SQL Server", `case "table":`, "loadMSSQLTableChildren", ""},
+		{"SQL Server", "case schemaNodeColumns:", "loadMSSQLTableColumns", ""},
+		{"SQL Server", "case schemaNodeIndexes:", "loadMSSQLTableIndexes", ""},
+		{"SQL Server", "case schemaNodeConstraints:", "loadMSSQLTableConstraints", ""},
+		{"PostgreSQL", `case "table":`, "loadPostgresTableChildren", ""},
+		{"PostgreSQL", "case schemaNodeColumns:", "loadPostgresTableColumns", ""},
+		{"PostgreSQL", "case schemaNodeIndexes:", "loadPostgresTableIndexes", ""},
+		{"PostgreSQL", "case schemaNodeConstraints:", "loadPostgresTableConstraints", ""},
+		{"MySQL", `case "table":`, "loadMySQLTableChildren", ""},
+		{"MySQL", "case schemaNodeColumns:", "loadMySQLTableColumns", ""},
+		{"MySQL", "case schemaNodeIndexes:", "loadMySQLTableIndexes", ""},
+		{"MySQL", "case schemaNodeConstraints:", "loadMySQLTableConstraints", ""},
+		{"Oracle", `case "table":`, "loadOracleTableChildren", ""},
+		// 二期 B 档第二批（分区）：四家的表下都多了一档，接错了在界面上是「打开失败」。
+		{"SQL Server", "case schemaNodePartitions:", "loadMSSQLTablePartitions", ""},
+		{"Oracle", "case schemaNodePartitions:", "loadOracleTablePartitions", ""},
+		{"MySQL", "case schemaNodePartitions:", "loadMySQLTablePartitions", ""},
+		// PG 的分区装载器多一个 major 形参（能力表分档），args 单独给。
+		{"PostgreSQL", "case schemaNodePartitions:", "loadPostgresTablePartitions", ", v.serverMajorFor(p)"},
+		{"Oracle", "case schemaNodeColumns:", "loadOracleTableColumns", ""},
+		{"Oracle", "case schemaNodeIndexes:", "loadOracleTableIndexes", ""},
+		{"Oracle", "case schemaNodeConstraints:", "loadOracleTableConstraints", ""},
 	}
 	for _, pair := range pairs {
-		pattern := pair.caseText + "\n\t\t\tchildren, err = " + pair.loader + "(ctx, db, node)"
+		pattern := pair.caseText + "\n\t\t\tchildren, err = " + pair.loader + "(ctx, db, node" + pair.args + ")"
 		if !strings.Contains(source, pattern) {
 			t.Fatalf("%s 的 %s 没接到 %s（源码里找不到 %q）", pair.dialect, pair.caseText, pair.loader, pattern)
 		}
@@ -937,8 +947,8 @@ func TestLoadOracleTableChildrenReturnsFoldersAndFillsObjectID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadOracleTableChildren: %v", err)
 	}
-	if len(children) != 3 {
-		t.Fatalf("子节点数 = %d，期望 3", len(children))
+	if len(children) != 4 {
+		t.Fatalf("子节点数 = %d，期望 4", len(children))
 	}
 	if node.ObjectID != 7788 {
 		t.Fatalf("表节点 ObjectID = %d，期望 7788", node.ObjectID)

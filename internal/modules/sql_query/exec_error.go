@@ -3,7 +3,11 @@ package sql_query
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
+	"strings"
+
+	"db_ops_studio/internal/config"
 )
 
 // 本文件是 §6.20 第 3 项「错误定位」的文案层。
@@ -91,6 +95,40 @@ func databaseErrorCode(err error) string {
 	}
 	return ""
 }
+
+// driverErrorCode 取「分类用」的数据库错误编号（§6.21.15 ④ 的对象树那一套判据在用）。
+//
+// 它与 databaseErrorCode 的**交付物不同**，所以两份都要留着，不是重复实现：
+//   - databaseErrorCode 交给状态栏那一行**显示** ⇒ MySQL／Oracle 返回空串（编号已经在
+//     驱动原文里，再补一份就是把消息本体挤掉，理由见上面那张对照表）；
+//   - driverErrorCode 交给分类器**判档** ⇒ MySQL／Oracle 必须拿到号，只能从原文里摘。
+//     这两家的 Error() 格式逐字写在上面那张表里（go.mod 钉着版本），摘法各用一条正则：
+//     MySQL 是 `Error 1146 (42S02): …`／`Error 1146: …`（errors.go:70-76），Oracle 是
+//     服务端原样发回、解码后的 `ORA-00942: …`（network/oracle_error.go:13-18）。
+func driverErrorCode(err error, dialect config.ProfileType) string {
+	if err == nil {
+		return ""
+	}
+	if code := databaseErrorCode(err); code != "" {
+		return code
+	}
+	switch dialect {
+	case config.ProfileMySQL:
+		if m := mysqlErrorNumberPattern.FindStringSubmatch(strings.TrimSpace(err.Error())); m != nil {
+			return m[1]
+		}
+	case config.ProfileOracle:
+		if m := oracleErrorCodePattern.FindStringSubmatch(err.Error()); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+var (
+	mysqlErrorNumberPattern = regexp.MustCompile(`^Error (\d+)`)
+	oracleErrorCodePattern  = regexp.MustCompile(`ORA-(\d{5})`)
+)
 
 // statementLocationText 是「第 N 行第 M 列」那一小截，取不到就交回空串（整段不出现）。
 //

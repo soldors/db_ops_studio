@@ -323,6 +323,16 @@ func (v *View) loadSchemaSource(ctx context.Context, node *SchemaNode, p *config
 	var source string
 	switch p.Type {
 	case config.ProfileMSSQL:
+		if node.Kind == SchemaSequence {
+			// 序列没有"定义原文"这一列，交回的是从 `sys.sequences` 那几格参数拼出的
+			// CREATE SEQUENCE（§6.21.31）。数据库走树上那一格，不是页签当前库——
+			// 元数据连接池可能停在别的库上。
+			if strings.TrimSpace(schema) == "" {
+				return "", fmt.Errorf("MSSQL 序列缺少 Schema")
+			}
+			database := firstNonEmptyString(node.DatabaseOrPayload(), databaseName)
+			return loadMSSQLSequenceDefinition(ctx, conn, database, schema, object)
+		}
 		qualified := object
 		if schema != "" {
 			qualified = schema + "." + object
@@ -339,6 +349,12 @@ func (v *View) loadSchemaSource(ctx context.Context, node *SchemaNode, p *config
 		}
 		row = conn.QueryRowContext(ctx, `SELECT DBMS_METADATA.GET_DDL(:1, :2, :3) FROM DUAL`, schemaObjectKeyword(node.Kind), strings.ToUpper(object), strings.ToUpper(schema))
 	case config.ProfileMySQL:
+		if node.Kind == SchemaSequence {
+			// 这一家**没有序列对象**（§6.21.26 连目录都不画），所以这里不发任何 SQL。
+			// 落到下面那条通用通路会发出 `SHOW CREATE TABLE`，名字撞上某张表时读到的
+			// 就是那张表的结构——与 §6.21.30 给触发器补档位时除掉的是同一种病。
+			return "", fmt.Errorf("MySQL 没有序列对象，无法读取源码")
+		}
 		database := firstNonEmptyString(databaseName, node.DatabaseOrPayload())
 		if database == "" {
 			return "", fmt.Errorf("MySQL 对象缺少数据库名称")
@@ -348,6 +364,16 @@ func (v *View) loadSchemaSource(ctx context.Context, node *SchemaNode, p *config
 			return "", err
 		}
 	case config.ProfilePostgres:
+		if node.Kind == SchemaSequence {
+			// 能力表说这台不到 10 就**一条查询都不发**（`pg_sequence` 是 10 才有的目录），
+			// 与 §6.21.27 的声明式分区同一口径；版本从手上这条连接读，不能用
+			// `ensureServerInfo`（池被 `SetMaxOpenConns(1)` 占满，再要一条就是死锁）。
+			if !capabilityFor(v.serverInfoOnConn(ctx, conn, p), capSequenceSource) {
+				return "", fmt.Errorf("PostgreSQL 10 以下没有 pg_sequence 目录，读不出序列定义")
+			}
+			sequenceSchema := firstNonEmptyString(schema, postgresNodeSchema(node))
+			return loadPostgresSequenceDefinition(ctx, conn, sequenceSchema, object)
+		}
 		// 视图走 pg_get_viewdef、函数与存储过程走 pg_get_functiondef，都是单列单行，
 		// 所以和 MSSQL/Oracle 共用下面的 row.Scan 那一路。
 		sqlText := postgresSourceSQL(node)
@@ -1064,13 +1090,17 @@ func mysqlShowCreateSQL(kind SchemaKind, database, object string) string {
 		objectType = "FUNCTION"
 	case SchemaProcedure:
 		objectType = "PROCEDURE"
+	case SchemaTrigger:
+		// 没有这一档，触发器会带着自己的名字发出 `SHOW CREATE TABLE`（下面的默认档），
+		// 名字撞上某张表时读到的就是那张表的结构（§6.21.30）。
+		objectType = "TRIGGER"
 	}
 	return "SHOW CREATE " + objectType + " " + mysqlQualifiedName(database, object)
 }
 
 // loadMySQLCreateDefinition handles the different SHOW CREATE result shapes:
-// tables/views return the DDL in column 2, while routines return it in the
-// column whose name starts with Create.
+// tables/views return the DDL in column 2, routines return it in the column
+// whose name starts with Create, and triggers name it "SQL Statement".
 func loadMySQLCreateDefinition(ctx context.Context, conn *sql.Conn, statement string) (string, error) {
 	rows, err := conn.QueryContext(ctx, statement)
 	if err != nil {
@@ -1096,7 +1126,12 @@ func loadMySQLCreateDefinition(ctx context.Context, conn *sql.Conn, statement st
 		return "", err
 	}
 	for i, column := range columns {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(column)), "create ") {
+		name := strings.ToLower(strings.TrimSpace(column))
+		// 触发器是这一家里唯一没有 `Create …` 列的 SHOW CREATE 形状：它的正文列叫
+		// `SQL Statement`，而**第 2 列是 sql_mode**。不认列名就走到下面的按位置取，
+		// 交回的是 `NO_ZERO_DATE,…` 这类会话变量——页签有内容、状态栏说成功，
+		// 但用户读到的不是触发器定义（§6.21.30）。
+		if strings.HasPrefix(name, "create ") || name == "sql statement" {
 			return databaseTextValue(values[i]), rows.Err()
 		}
 	}
@@ -1164,6 +1199,8 @@ func schemaKindLabel(kind SchemaKind) string {
 		return "索引"
 	case SchemaConstraint:
 		return "约束"
+	case SchemaPartition:
+		return "分区"
 	case SchemaTrigger:
 		return "触发器"
 	case SchemaSequence:

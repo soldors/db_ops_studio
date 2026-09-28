@@ -256,10 +256,17 @@ func TestSchemaMenuItemsByObjectKind(t *testing.T) {
 		want []string
 	}{
 		// 「查看详情」是 §6.21 一期加的那一项；它排在复制名称之后，首项语义不变。
-		{SchemaTable, []string{"复制名称", "查看详情", "重命名", "导出表结构"}},
+		// 「刷新这一层」是 §6.21.28 加的那一项，同样不让首项动位置（那条右键点击
+		// 闸门量的是首项命中区）。
+		{SchemaTable, []string{"复制名称", "查看详情", "刷新这一层", "重命名", "导出表结构"}},
+		// 文件夹（连接／库／Schema／六个分类）只给这一项：它们没有源码、也没有重命名。
+		{SchemaFolder, []string{"刷新这一层"}},
 		{SchemaColumn, []string{"复制名称", "查看详情"}},
 		{SchemaIndex, []string{"复制名称", "查看详情"}},
 		{SchemaConstraint, []string{"复制名称", "查看详情"}},
+		{SchemaPartition, []string{"复制名称", "查看详情"}},
+		{SchemaTrigger, []string{"复制名称", "查看详情", "查看源码"}},
+		{SchemaSequence, []string{"复制名称", "查看详情", "查看源码"}},
 		{SchemaView, []string{"复制名称", "重命名", "查看源码"}},
 		{SchemaProcedure, []string{"执行存储过程", "查看源码", "复制名称", "重命名"}},
 		{SchemaFunction, []string{"查看源码", "复制名称", "重命名"}},
