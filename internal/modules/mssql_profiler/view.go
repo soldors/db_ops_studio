@@ -25,6 +25,7 @@ import (
 
 	"db_ops_studio/internal/config"
 	"db_ops_studio/internal/diagnostics"
+	"db_ops_studio/internal/exportio"
 	"db_ops_studio/internal/ui/components"
 	"db_ops_studio/internal/ui/icons"
 	"db_ops_studio/internal/ui/theme"
@@ -276,7 +277,7 @@ func NewView() *View {
 	for _, f := range exportFormats {
 		v.exportMenu.Items = append(v.exportMenu.Items, f.label)
 	}
-	v.exportMenu.OnSelect = func(i int) { v.export(exportFormats[i].ext) }
+	v.exportMenu.OnSelect = func(i int) { v.export(context.Background(), exportFormats[i].ext) }
 
 	v.Grid = components.NewDataGrid(traceColumns(), nil)
 	v.detailCopy = components.NewButton("复制", icons.IconExport, components.ButtonTonal)
@@ -1118,19 +1119,21 @@ var exportFormats = []struct {
 	{"JSON", "json"}, {"CSV", "csv"}, {"TRC", "trc"},
 }
 
-func (v *View) export(ext string) {
+// export 把当前过滤后的事件写进应用数据目录。
+//
+// 落盘用的是与 SQL 结果导出同一颗 `exportio.WriteAtomic`（§6.22.5 ①：同一条纪律不许有两份实现，
+// 那正是"导出改两次"的形状）。改动前这里是就地 `os.Create`：写出半途失败（磁盘满、共享盘掉线、
+// 取消）留在目标位的是一份残骸，而它的文件名与成功那一份长得一模一样。
+//
+// ctx 这一格没有取消入口——跟踪页的导出是同步的，界面不转圈。把它做成参数是为了让闸门能走
+// **真生产路**验"失败碰不到目标"：掐掉 ctx 就是失败那一路；生产调用传的是 context.Background。
+func (v *View) export(ctx context.Context, ext string) {
 	dir, err := config.EnsureAppDataDir()
 	if err != nil {
 		v.status = "导出失败: " + err.Error()
 		return
 	}
 	path := filepath.Join(dir, "trace-"+time.Now().Format("20060102-150405")+"."+ext)
-	f, err := os.Create(path)
-	if err != nil {
-		v.status = "导出失败: " + err.Error()
-		return
-	}
-	defer f.Close()
 	filter := v.filter()
 	events := make([]TraceEvent, 0, len(v.Events))
 	for _, ev := range v.Events {
@@ -1138,14 +1141,16 @@ func (v *View) export(ext string) {
 			events = append(events, ev)
 		}
 	}
-	switch ext {
-	case "json":
-		err = ExportJSON(f, events)
-	case "csv":
-		err = ExportCSV(f, events)
-	default:
-		err = ExportTRC(f, events)
-	}
+	err = exportio.WriteAtomic(ctx, path, func(w *exportio.Sink) error {
+		switch ext {
+		case "json":
+			return ExportJSON(w, events)
+		case "csv":
+			return ExportCSV(w, events)
+		default:
+			return ExportTRC(w, events)
+		}
+	})
 	if err != nil {
 		v.status = "导出失败: " + err.Error()
 		return

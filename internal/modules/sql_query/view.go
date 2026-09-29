@@ -53,6 +53,7 @@ import (
 	"db_ops_studio/internal/config"
 	"db_ops_studio/internal/db"
 	"db_ops_studio/internal/diagnostics"
+	"db_ops_studio/internal/exportio"
 	// 原生「另存为」复用 ssh_terminal 里那套辅助进程选择器（设置页选目录/选文件也是它）。
 	// 位置不理想（选择器与 SSH 无关），但先跟既有先例保持一致，别为这一处搬包。
 	"db_ops_studio/internal/modules/ssh_terminal"
@@ -254,6 +255,9 @@ type View struct {
 	ResultSetSel *components.SelectBox
 	MessageTab   *components.Chip
 	ExportResult *components.Button
+	// CancelExport 是写出阶段那一颗「取消导出」（口径 ①）：它不是与「导出」并排长出来的
+	// 第二颗，而是同一格**换成**它——与事务那两颗、执行/停止那两颗同形，宽度只减不增。
+	CancelExport *components.IconButton
 	ExportFormat *components.SelectBox
 	TabOverflow  *components.IconButton
 
@@ -407,16 +411,25 @@ type View struct {
 	refreshing           bool
 	reexpand             map[string]struct{} // 原地刷新要恢复的展开路径，见 schema_refresh.go
 	exportRunning        bool
-	// 导出侧的三件事：保存框（可选注入，见 ChooseSaveFile）、逐行进度（协程写原子量、
-	// UI 线程读来刷状态栏）、上一次真正落盘的目录（只在进程内存里，作为下次的初始位置）。
+	// 导出侧的四件事：保存框（可选注入，见 ChooseSaveFile）、逐行进度（协程写原子量、
+	// UI 线程读来刷状态栏）、上一次真正落盘的目录（只在进程内存里，作为下次的初始位置）、
+	// 写出阶段的取消（下面那两格）。
 	ChooseSaveFile func(defaultDir, defaultName string) (string, error)
 	exportWritten  atomic.Int64
 	exportTotal    atomic.Int64
 	exportPicking  atomic.Bool
-	exportTarget   *QueryPage
-	exportDirMu    sync.Mutex
-	exportDir      string
-	queryRowLimit  int
+	// exportCancel 掐的是**写出阶段**那一轮（口径 ①），只在 UI 线程读写：协程领到的是
+	// 它自己那一份 ctx，不是这个字段。释放归协程——WithCancel 的子 ctx 挂在
+	// lifecycleContext 的 children 表上，只有 cancel() 能解绑（schemaSearchCancel 那条纪律）。
+	exportCancel context.CancelFunc
+	// exportWriteOverride 是「真去写文件」那一步的注入点（生产为 nil）。先例见 ChooseSaveFile
+	// 与 schemaSearchLoadOverride：这一段离线点不着，换成脚本化的闭包就能把
+	// 「点停止 ⇒ ctx 被掐 ⇒ 回执按中止」整条生产路走完，而不必等真磁盘写完。
+	exportWriteOverride exportWriteFunc
+	exportTarget        *QueryPage
+	exportDirMu         sync.Mutex
+	exportDir           string
+	queryRowLimit       int
 	// 快照口径与熔断行数相同：读的是内存副本，改设置只影响下一次点击。
 	queryTimeoutSec int
 	// sessionIdleSec 是页签那条独占连接空闲多久之后回收（秒），0＝不保持。
@@ -518,7 +531,8 @@ type exportCompletion struct {
 	// label 是「结果集 N/M」，只有一份结果时为空；成功文案由 exportDoneText 决定要不要带。
 	label string
 	err   error
-	// cancelled 表示用户在保存框里取消了：什么都没写，文案走"已取消导出"那一档。
+	// cancelled 表示这一次导出被中止：保存框里取消，或写出阶段点了「取消导出」（口径 ①）。
+	// 两种都该走"已取消导出"那一档；写出阶段那一种由 exportWasInterrupted 判，别错报成"已导出"。
 	cancelled bool
 }
 
@@ -557,6 +571,8 @@ func NewView() *View {
 		ResultSetSel: components.NewSelectBox(nil, ""),
 		MessageTab:   components.NewChip("执行消息", ""),
 		ExportResult: components.NewButton("导出", icons.IconExport, components.ButtonTonal),
+		// 写出阶段的取消入口（口径 ①）：IconStop＋幽灵档，与工具栏那颗「停止」同形。
+		CancelExport: components.NewIconButton(icons.IconStop, "取消导出"),
 		ExportFormat: components.NewSelectBox([]string{"CSV", "XLS", "XLSX"}, ""),
 		TabOverflow:  components.NewIconButton(icons.IconChevronDown, "显示所有查询标签"),
 
@@ -572,6 +588,8 @@ func NewView() *View {
 	v.Instance.Highlight = true
 	v.ResultPrev.Ghost = true
 	v.ResultNext.Ghost = true
+	// 与结果条上另外两颗图标按钮同档（Ghost），而不是照抄「导出」那颗文字按钮的 Tonal 底。
+	v.CancelExport.Ghost = true
 	v.QueryTab.Selected = true
 	v.ResultTab.Selected = true
 
@@ -687,6 +705,7 @@ func NewView() *View {
 		}
 	}
 	v.ExportResult.OnClick = v.exportResult
+	v.CancelExport.OnClick = v.cancelExport
 	v.resultCollapse.OnClick = v.toggleResultPanel
 	v.closeCancel.OnClick = func() { v.confirmClose = false }
 	v.closeOK.OnClick = func() { v.confirmClosePage() }
@@ -3475,6 +3494,11 @@ func exportDefaultName(format, suffix string, now time.Time) string {
 }
 
 // exportProgressText 是导出进行中状态栏那一行。total<=0（行数还没数出来）时只说"正在导出"。
+//
+// 行写完（rowsDone>=total）之后改口「正在写入磁盘…」（口径 ④）：页脚一直挂着 100% 会让人
+// 以为卡死，而那一档真要说的是"还没落盘的那一段在走"，不是"最后一行"。
+// 这一段现在掐得住（§6.20.21：落盘那一路的每一笔写都先过 ctx），但**没有逐行刻度**，
+// 所以仍然只说这一句而不是编一个百分比。
 func exportProgressText(rowsDone, total int) string {
 	if total <= 0 {
 		return "正在导出…"
@@ -3482,17 +3506,27 @@ func exportProgressText(rowsDone, total int) string {
 	if rowsDone < 0 {
 		rowsDone = 0
 	}
-	if rowsDone > total {
-		rowsDone = total
+	if rowsDone >= total {
+		return "正在写入磁盘…"
 	}
 	return fmt.Sprintf("正在导出… %d%%（%d/%d 行）", rowsDone*100/total, rowsDone, total)
 }
 
 func (v *View) exportResult() {
+	page := v.currentPage()
 	if v.exportRunning {
+		// 走到这一句的只可能是「保存框还开着」那一档：写出阶段这一格已经换成「取消导出」（口径 ①）。
+		// 但这一格照样能点（保存框是无主窗口的模态框，`local_folder_windows.go:219` hwndOwner:0），
+		// 而本仓口径是「点了要说出为什么没动」（§6.20 第 2 项）——静默 return 就是
+		// 「点导出没反应」的另一种写法。
+		if v.exportPicking.Load() {
+			v.setStatus("上一次导出还在等保存框")
+			if page != nil {
+				page.Status = v.status
+			}
+		}
 		return
 	}
-	page := v.currentPage()
 	if page == nil {
 		return
 	}
@@ -3520,6 +3554,12 @@ func (v *View) exportResult() {
 	targetPage := page
 	label := exportSetLabel(total, ordinal)
 	v.exportRunning = true
+	// 写出阶段的取消挂在这一颗 ctx 上（口径 ①）。它派生自 lifecycleContext，所以退出时
+	// `v.cancel()` 顺带就把在飞的那一轮掐了——改动前它会一路写完。
+	// 释放归创建它的那条协程（下面的 defer cancel）：WithCancel 的子 ctx 挂在父 ctx 的
+	// children 表上，只有 cancel() 能解绑，与 schemaSearchCancel、runQuery 同一条纪律。
+	ctx, cancel := context.WithCancel(v.lifecycleContext())
+	v.exportCancel = cancel
 	v.exportWritten.Store(0)
 	v.exportTotal.Store(int64(len(exportPage.Grid.Rows)))
 	v.exportPicking.Store(v.ChooseSaveFile != nil)
@@ -3532,6 +3572,7 @@ func (v *View) exportResult() {
 	page.Status = v.status
 	lastDir := v.lastExportDir()
 	go func(page, target *QueryPage, format, defaultName, fallbackDir, lastDir, label string) {
+		defer cancel()
 		// 保存框在协程里弹：它是模态框（另起一个辅助进程跑），在 UI 线程上等它会把整个窗口冻住。
 		path := ""
 		if v.ChooseSaveFile != nil {
@@ -3563,25 +3604,61 @@ func (v *View) exportResult() {
 			v.setLastExportDir(filepath.Dir(path))
 		}
 		progress := func(rowsDone int) { v.exportWritten.Store(int64(rowsDone)) }
-		var err error
-		switch format {
-		case "CSV":
-			err = exportResultCSV(path, page, progress)
-		case "XLS":
-			err = exportResultXLS(path, page, progress)
-		case "XLSX":
-			err = exportResultXLSX(path, page, progress)
-		default:
-			err = exportResultCSV(path, page, progress)
-		}
+		err := v.writeExport(ctx, format, path, page, progress)
+		// 分类只看这一颗 ctx 与这一次交回的错（口径 ③）：取消点晚了而文件已经落盘时，
+		// 回执仍是"已导出"——不许把屏幕上存在的那一份说成已取消。
 		select {
-		case v.exportResults <- exportCompletion{page: target, path: path, label: label, err: err}:
+		case v.exportResults <- exportCompletion{
+			page:      target,
+			path:      path,
+			label:     label,
+			err:       err,
+			cancelled: exportWasInterrupted(ctx, err),
+		}:
 			if v.invalidate != nil {
 				v.invalidate()
 			}
 		case <-v.lifecycleContext().Done():
 		}
 	}(exportPage, targetPage, format, defaultName, dir, lastDir, label)
+}
+
+// cancelExport 掐掉在飞的那一轮写出（那颗 IconStop 的 OnClick）。
+//
+// 这里不改状态栏：页脚每帧按原子读数刷那一行（见 Layout 里 exportRunning 那段），
+// 在这里 setStatus 下一帧就被覆盖掉，只会闪一下"正在取消…"然后回到百分比。
+// 真要说的一句话是完成回执那句"已取消导出"，它来自 drainExportResults。
+func (v *View) cancelExport() {
+	if v.exportCancel != nil {
+		v.exportCancel()
+	}
+}
+
+// exportWriteFunc 是「真去写文件」那一步的形状：三条写出函数与闸门的注入件共用它。
+type exportWriteFunc func(ctx context.Context, format, path string, page *QueryPage, progress exportProgressFunc) error
+
+// writeExport 是分派那一格。注入件只替掉"写文件"这一段，
+// 而格式分派这张 switch 由 G3/G4 用真写出函数覆盖（两条闸门配成一对，见 §6.20.20）。
+func (v *View) writeExport(ctx context.Context, format, path string, page *QueryPage, progress exportProgressFunc) error {
+	if v.exportWriteOverride != nil {
+		return v.exportWriteOverride(ctx, format, path, page, progress)
+	}
+	switch format {
+	case "XLS":
+		return exportResultXLS(ctx, path, page, progress)
+	case "XLSX":
+		return exportResultXLSX(ctx, path, page, progress)
+	default:
+		return exportResultCSV(ctx, path, page, progress)
+	}
+}
+
+// exportWasInterrupted 把一次写出交回的错分成「被中止」与「真失败」两档（口径 ③）。
+//
+// 两个条件缺一不可，且必须读**同一颗 ctx**：只看 err 会把磁盘满、路径不合法这些真失败
+// 报成"已取消导出"（操作员以为是自己手滑），只看 ctx 会把取消之后仍然发生的真失败藏起来。
+func exportWasInterrupted(ctx context.Context, err error) bool {
+	return err != nil && ctx.Err() != nil
 }
 
 // suffixOfName 从预填文件名里取回 set 后缀（`query_1_set2.csv` → `_set2`），
@@ -3618,6 +3695,9 @@ func (v *View) drainExportResults() {
 		case result := <-v.exportResults:
 			v.exportRunning = false
 			v.exportPicking.Store(false)
+			// ctx 本身由那条协程 `defer cancel()` 释放，这里清的是 UI 侧那半只引用：
+			// 一轮已经结束，留着它就是一只可以随时掐向空气的把手。
+			v.exportCancel = nil
 			v.exportTarget = nil
 			switch {
 			case result.cancelled:
@@ -3660,8 +3740,17 @@ func snapshotExportPage(page *QueryPage) *QueryPage {
 // 强转成数字，差别只在存储形式。
 //
 // Flush 必须显式调用：worksheet 的收尾标签是它写的，漏掉就是一份读不开的 xlsx。
-func exportResultXLSX(path string, page *QueryPage, progress exportProgressFunc) error {
+//
+// ctx 的两个检查点：逐行那一道与 §6.20.16 的进度同格（行一条条进 StreamWriter），
+// 以及 `Flush` 之前那一道——收尾标签一写下去，剩下的就是 zip＋改名那一段（§6.20.20 的未闭合 ①）。
+// 那一段现在也停得住：落盘经过 `exportio.Sink`，zip 的每一笔写都要先看 ctx（§6.20.21）。
+func exportResultXLSX(ctx context.Context, path string, page *QueryPage, progress exportProgressFunc) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f := excelize.NewFile()
+	// Close 清的是 StreamWriter 越过 StreamChunkSize 之后落在 os.TempDir 的 `excelize-*`
+	// 临时件。取消那一路全靠它收尾（G5 把 TMP 挪进可数的目录来数这件事）。
 	defer f.Close()
 	sheet := "Sheet1"
 	sw, err := f.NewStreamWriter(sheet)
@@ -3678,6 +3767,9 @@ func exportResultXLSX(path string, page *QueryPage, progress exportProgressFunc)
 		}
 	}
 	for r, row := range page.Grid.Rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if len(row.Cells) == 0 {
 			// 空行不占位：旧实现这一行什么都不写，行号由下一个非空行自己的
 			// 引用决定，所以这里跳过也不会让后面的行整体上移。
@@ -3698,41 +3790,69 @@ func exportResultXLSX(path string, page *QueryPage, progress exportProgressFunc)
 			progress(r + 1)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := sw.Flush(); err != nil {
 		return err
 	}
-	return f.SaveAs(path)
+	// 落盘走那颗共用的临时件＋改名（口径 ②），不再用 `SaveAs(path)`：后者按 0666 **就地**
+	// 开目标文件，取消／磁盘满时留在原地的就是半份 xlsx。
+	//
+	// 可见行为变化一条，如实记账：`SaveAs` 会校验目标名后缀在 supportedContentTypes 里，
+	// 而 `File.Write` 走的是 `WriteTo`，那一段校验挂在 `if len(f.Path) != 0` 上——我们只用
+	// NewFile、从不设 f.Path ⇒ **整段跳过**。于是用户在保存框里把名字改成不带 `.xlsx`，
+	// 改动前是一句 `unsupported workbook file format`，改动后是"选什么名字就写什么名字"，
+	// 与 CSV／XLS 同一口径（那两家本来就不看后缀）。这一条由 G3 的 XLSX 子档钉住。
+	return exportio.WriteAtomic(ctx, path, func(w *exportio.Sink) error { return writeWorkbookTo(f, w) })
 }
 
-func exportResultCSV(path string, page *QueryPage, progress exportProgressFunc) error {
-	f, err := os.Create(path)
-	if err != nil {
+// writeWorkbookTo 是 XLSX 落盘的那一步：把整本工作簿（zip）写进给定目标。
+//
+// 它存在的唯一理由是"两边同调"：闸门要在这一步的写入次数上掐取消，就得能在同一个
+// writer 上插计数器；如果测试自己抄一遍 `f.Write(...)`，那它测的是自己的接线而不是生产的
+// （§6.20.21 取证那条）。生产的闭包把 helper 给的 sink 原样交进来，闸门把 sink 套在计数器
+// 里面，走的仍是这颗函数与那颗 sink。
+func writeWorkbookTo(f *excelize.File, w io.Writer) error {
+	return f.Write(w)
+}
+
+func exportResultCSV(ctx context.Context, path string, page *QueryPage, progress exportProgressFunc) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer f.Close()
-	w := csv.NewWriter(f)
-	if len(page.Grid.Columns) > 0 {
-		header := make([]string, len(page.Grid.Columns))
-		for i, c := range page.Grid.Columns {
-			header[i] = c.Title
+	return exportio.WriteAtomic(ctx, path, func(w *exportio.Sink) error {
+		wr := csv.NewWriter(w)
+		if len(page.Grid.Columns) > 0 {
+			header := make([]string, len(page.Grid.Columns))
+			for i, c := range page.Grid.Columns {
+				header[i] = c.Title
+			}
+			if err := wr.Write(header); err != nil {
+				return err
+			}
 		}
-		if err := w.Write(header); err != nil {
+		for index, row := range page.Grid.Rows {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := wr.Write(row.Cells); err != nil {
+				return err
+			}
+			if progress != nil {
+				progress(index + 1)
+			}
+		}
+		// 落盘前最后一道：这一格之后就是 Sync/改名，取消再晚一步就只有一句"已导出"了。
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-	}
-	for index, row := range page.Grid.Rows {
-		if err := w.Write(row.Cells); err != nil {
-			return err
-		}
-		if progress != nil {
-			progress(index + 1)
-		}
-	}
-	// Flush 不能 defer：defer 在 return w.Error() 把值取走之后才跑，最后一整块
-	// 缓冲（磁盘满、共享盘掉线）的写错误永远进不了返回值，界面照样报「已导出」，
-	// 操作员拿到的是缺尾甚至空的文件。
-	w.Flush()
-	return w.Error()
+		// Flush 不能 defer：defer 在 return w.Error() 把值取走之后才跑，最后一整块
+		// 缓冲（磁盘满、共享盘掉线）的写错误永远进不了返回值，界面照样报「已导出」，
+		// 操作员拿到的是缺尾甚至空的文件。
+		wr.Flush()
+		return wr.Error()
+	})
 }
 
 // exportResultXLS 写的是 Excel 能直接打开的 HTML 表格（老 .xls 的常见替代做法）。
@@ -3744,22 +3864,29 @@ func exportResultCSV(path string, page *QueryPage, progress exportProgressFunc) 
 // 本函数只负责"往哪写"：内容由 writeResultXLSHTML 逐行写进缓冲区。旧实现先把整张
 // 表拼进一个 strings.Builder 再 os.WriteFile，导出期的峰值等于文件大小；现在
 // 64KB 一块地落盘。
-func exportResultXLS(path string, page *QueryPage, progress exportProgressFunc) error {
-	// 0600 是旧实现（os.WriteFile）的权限，改成 os.Create 会松成 0666&umask ⇒ 这份
-	// 文件里是数据库内容，权限不当顺手改动。
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
+//
+// 落盘那颗 exportio.WriteAtomic 用的是 os.CreateTemp，名义权限 0600——与改动前
+// `os.OpenFile(..., 0o600)` 同一档（这里刻意不松成 os.Create 的 0666&umask：文件里是数据库内容）。
+func exportResultXLS(ctx context.Context, path string, page *QueryPage, progress exportProgressFunc) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer f.Close()
-	w := bufio.NewWriterSize(f, xlsWriteBufferSize)
-	if err := writeResultXLSHTML(w, page, progress); err != nil {
-		return err
-	}
-	// Flush 不能 defer：defer 在 return 把值取走之后才跑，最后一整块缓冲
-	// （磁盘满、共享盘掉线）的写错误永远进不了返回值，界面照样报「已导出」，
-	// 操作员拿到的是缺尾甚至空的文件。与 CSV 那条同一条纪律。
-	return w.Flush()
+	return exportio.WriteAtomic(ctx, path, func(w *exportio.Sink) error {
+		buf := bufio.NewWriterSize(w, xlsWriteBufferSize)
+		if err := writeResultXLSHTML(ctx, buf, page, progress); err != nil {
+			return err
+		}
+		// 行写完之后的最后一道，与 CSV 那道同形：取消哪怕只晚一步，也要停在 Flush 之前——
+		// 一旦 Flush 落笔，改名就把这一份顶到目标位。G9 把取消排在**最后一次**回调上，
+		// 循环里那道检查此后再生效的机会是零，只有这一道拦得住。
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Flush 不能 defer：defer 在 return 把值取走之后才跑，最后一整块缓冲
+		// （磁盘满、共享盘掉线）的写错误永远进不了返回值，界面照样报「已导出」，
+		// 操作员拿到的是缺尾甚至空的文件。与 CSV 那条同一条纪律。
+		return buf.Flush()
+	})
 }
 
 // xlsWriteBufferSize 是 .xls 落盘的缓冲块大小：够大（64KB 一写，机械盘也不吃亏）
@@ -3770,7 +3897,9 @@ const xlsWriteBufferSize = 64 * 1024
 //
 // 交付内容与旧实现逐字节相同（同一段头尾、同一套 html.EscapeString），差别只在
 // 写出的时机；这一条由 TestExportXLSHTMLStreamsRowsAndEscapes 用字面量钉住。
-func writeResultXLSHTML(w io.Writer, page *QueryPage, progress exportProgressFunc) error {
+//
+// ctx 的检查排在每行**落笔之前**：取消之后一行都不该再写出去（G3 数的是回调次数停在哪）。
+func writeResultXLSHTML(ctx context.Context, w io.Writer, page *QueryPage, progress exportProgressFunc) error {
 	if _, err := io.WriteString(w, "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\"></head><body><table border=\"1\">"); err != nil {
 		return err
 	}
@@ -3788,6 +3917,9 @@ func writeResultXLSHTML(w io.Writer, page *QueryPage, progress exportProgressFun
 		}
 	}
 	for index, row := range page.Grid.Rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if _, err := io.WriteString(w, "<tr>"); err != nil {
 			return err
 		}
@@ -7052,6 +7184,15 @@ func (v *View) layoutResultBand(gtx gio.Context, th *theme.Theme) gio.Dimensions
 					}),
 					gio.Rigid(gio.Spacer{Width: unit.Dp(6)}.Layout),
 					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						// 口径 ①：导出在飞（已经离开保存框）时这一格**换成**「取消导出」，
+						// 不是并排长出第二颗——与事务那两颗、结果条上的收起/展开同一条规矩。
+						// 保存框阶段不换：那颗 Cancel 是操作系统窗口自己的（未闭合 ②）。
+						if v.exportRunning && !v.exportPicking.Load() {
+							if v.CancelExport == nil {
+								return gio.Dimensions{}
+							}
+							return v.CancelExport.Layout(gtx, th)
+						}
 						if v.ExportResult == nil {
 							return gio.Dimensions{}
 						}

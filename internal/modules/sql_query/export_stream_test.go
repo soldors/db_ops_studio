@@ -2,6 +2,7 @@ package sql_query
 
 import (
 	"archive/zip"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -72,7 +73,7 @@ func TestExportXLSHTMLStreamsRowsAndEscapes(t *testing.T) {
 	page := xlsHTMLFixture()
 
 	var rec chunkRecorder
-	if err := writeResultXLSHTML(&rec, page, nil); err != nil {
+	if err := writeResultXLSHTML(context.Background(), &rec, page, nil); err != nil {
 		t.Fatalf("writeResultXLSHTML: %v", err)
 	}
 
@@ -90,7 +91,7 @@ func TestExportXLSHTMLStreamsRowsAndEscapes(t *testing.T) {
 
 	// ③ 落盘那一层写的是同一份字节（防止文件层自己另有一份拼法）。
 	path := filepath.Join(t.TempDir(), "out.xls")
-	if err := exportResultXLS(path, page, nil); err != nil {
+	if err := exportResultXLS(context.Background(), path, page, nil); err != nil {
 		t.Fatalf("exportResultXLS: %v", err)
 	}
 	raw, err := os.ReadFile(path)
@@ -104,7 +105,7 @@ func TestExportXLSHTMLStreamsRowsAndEscapes(t *testing.T) {
 	// ④ 写错误必须浮出来（新属性：旧实现这一层永不可能失败）。
 	boom := errors.New("boom")
 	failing := &chunkRecorder{failAt: 3, err: boom}
-	if err := writeResultXLSHTML(failing, page, nil); !errors.Is(err, boom) {
+	if err := writeResultXLSHTML(context.Background(), failing, page, nil); !errors.Is(err, boom) {
 		t.Fatalf("第 3 次写失败时返回的 err = %v，期望 %v", err, boom)
 	}
 }
@@ -123,7 +124,7 @@ func TestExportXLSHTMLLargeGridWritesBoundedChunks(t *testing.T) {
 	page.Grid.Rows = rows
 
 	var rec chunkRecorder
-	if err := writeResultXLSHTML(&rec, page, nil); err != nil {
+	if err := writeResultXLSHTML(context.Background(), &rec, page, nil); err != nil {
 		t.Fatalf("writeResultXLSHTML: %v", err)
 	}
 	if len(rec.chunks) < 3*len(rows) {
@@ -158,7 +159,7 @@ func TestExportXLSXRoundTripPreservesCells(t *testing.T) {
 		{Cells: []string{"3", "王五", long}},
 	}
 
-	if err := exportResultXLSX(path, page, nil); err != nil {
+	if err := exportResultXLSX(context.Background(), path, page, nil); err != nil {
 		t.Fatalf("exportResultXLSX: %v", err)
 	}
 	f, err := excelize.OpenFile(path)
@@ -239,7 +240,7 @@ func TestExportXLSXKeepsRowAlignment(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "no-header.xlsx")
 	page := &QueryPage{Grid: components.NewDataGrid(nil, nil)}
 	page.Grid.Rows = []components.Row{{Cells: []string{"a", "b"}}}
-	if err := exportResultXLSX(path, page, nil); err != nil {
+	if err := exportResultXLSX(context.Background(), path, page, nil); err != nil {
 		t.Fatalf("exportResultXLSX: %v", err)
 	}
 	f, err := excelize.OpenFile(path)
@@ -261,7 +262,7 @@ func TestExportXLSXKeepsRowAlignment(t *testing.T) {
 		{Cells: nil}, // 空行：不占位，也不许让后面的行整体上移
 		{Cells: []string{"a", "b"}},
 	}
-	if err := exportResultXLSX(path2, page2, nil); err != nil {
+	if err := exportResultXLSX(context.Background(), path2, page2, nil); err != nil {
 		t.Fatalf("exportResultXLSX: %v", err)
 	}
 	f2, err := excelize.OpenFile(path2)
@@ -305,8 +306,9 @@ func TestExportProgressText(t *testing.T) {
 		{0, 0, "正在导出…"},
 		{0, 3, "正在导出… 0%（0/3 行）"},
 		{1, 3, "正在导出… 33%（1/3 行）"},
-		{3, 3, "正在导出… 100%（3/3 行）"},
-		{9, 3, "正在导出… 100%（3/3 行）"}, // 越界的读数按满算，不画 300%
+		// 口径 ④：行写完之后不再挂 100%——zip＋改名那一段停不下来，挂着百分比看着像卡死。
+		{3, 3, "正在写入磁盘…"},
+		{9, 3, "正在写入磁盘…"}, // 越界的读数按写完算，不画 300%
 		{-1, 3, "正在导出… 0%（0/3 行）"},
 	}
 	for _, tc := range cases {
@@ -326,20 +328,26 @@ func TestExportWritersReportEveryRow(t *testing.T) {
 		{Cells: []string{"3", "c"}},
 	}
 	dir := t.TempDir()
-	run := func(label string, fn func(path string, progress exportProgressFunc) error) []int {
+	run := func(label string, fn func(context.Context, string, exportProgressFunc) error) []int {
 		var seen []int
-		if err := fn(filepath.Join(dir, label), func(done int) { seen = append(seen, done) }); err != nil {
+		if err := fn(context.Background(), filepath.Join(dir, label), func(done int) { seen = append(seen, done) }); err != nil {
 			t.Fatalf("%s 导出失败: %v", label, err)
 		}
 		return seen
 	}
 	for _, tc := range []struct {
 		label string
-		fn    func(string, exportProgressFunc) error
+		fn    func(context.Context, string, exportProgressFunc) error
 	}{
-		{"a.csv", func(p string, progress exportProgressFunc) error { return exportResultCSV(p, page, progress) }},
-		{"b.xls", func(p string, progress exportProgressFunc) error { return exportResultXLS(p, page, progress) }},
-		{"c.xlsx", func(p string, progress exportProgressFunc) error { return exportResultXLSX(p, page, progress) }},
+		{"a.csv", func(ctx context.Context, p string, progress exportProgressFunc) error {
+			return exportResultCSV(ctx, p, page, progress)
+		}},
+		{"b.xls", func(ctx context.Context, p string, progress exportProgressFunc) error {
+			return exportResultXLS(ctx, p, page, progress)
+		}},
+		{"c.xlsx", func(ctx context.Context, p string, progress exportProgressFunc) error {
+			return exportResultXLSX(ctx, p, page, progress)
+		}},
 	} {
 		seen := run(tc.label, tc.fn)
 		if len(seen) != len(page.Grid.Rows) {
@@ -460,8 +468,9 @@ func TestExportProgressLineFollowsWrittenRows(t *testing.T) {
 	}
 	h.v.exportWritten.Store(4)
 	h.frame()
-	if got := page.Status; got != "正在导出… 100%（4/4 行）" {
-		t.Fatalf("写完的页脚 = %q，期望 100%%（4/4 行）", got)
+	// 写完的那一档不再挂 100%（口径 ④）：页脚要说的是"还在落盘"，不是"最后一行"。
+	if got := page.Status; got != "正在写入磁盘…" {
+		t.Fatalf("写完的页脚 = %q，期望「正在写入磁盘…」", got)
 	}
 	// 保存框还在前台：百分比让位给"请选择保存位置…"，别让 0% 看着像卡住。
 	h.v.exportPicking.Store(true)

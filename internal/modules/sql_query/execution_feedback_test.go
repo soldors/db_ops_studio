@@ -1,6 +1,7 @@
 package sql_query
 
 import (
+	"context"
 	"gioui.org/f32"
 	"os"
 	"path/filepath"
@@ -212,7 +213,7 @@ func TestExportXLEscapesUntrustedCells(t *testing.T) {
 		{Cells: []string{"a & b", "3"}},
 	}
 
-	if err := exportResultXLS(path, page, nil); err != nil {
+	if err := exportResultXLS(context.Background(), path, page, nil); err != nil {
 		t.Fatalf("exportResultXLS: %v", err)
 	}
 	raw, err := os.ReadFile(path)
