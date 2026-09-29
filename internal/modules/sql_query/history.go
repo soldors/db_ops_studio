@@ -87,7 +87,32 @@ func setQueryHistoryError(message string) {
 	queryHistoryStore.err = message
 }
 
-// recordQueryHistory 记一次执行。statement 是编辑器里那段脚本原文。
+// queryHistoryScope 是一次执行要落库的「作用域三格」：资产名／库／Schema。
+//
+// 收成一个小结构体而不是三根并列的 string 参数：这条路上本来就有连接／语句／状态三根
+// string，再加两根同型的只会让「库与 Schema 扫反」这种错在测试里看不出来——而这里扫反的
+// 代价是把一条 SQL 拨到另一个 Schema 上跑（§6.26.1 未闭合 ② 的原话）。
+type queryHistoryScope struct {
+	connection string
+	database   string
+	schema     string
+}
+
+// queryHistoryScopeFor 在 **UI 线程**上拍下这三格（协程里不许再回读页签，见 startQueryRun
+// 那条纪律）。库与 Schema 取页签上那两格的原样：空表示用户没选，开回来的页签同样留空、
+// 按资产默认；连接那一格沿用 queryHistoryConnection 的兜底（资产名优先，没资产时退回执行作用域）。
+func queryHistoryScopeFor(profile *config.ConnectionProfile, execScope, database, schema string) queryHistoryScope {
+	return queryHistoryScope{
+		connection: queryHistoryConnection(profile, execScope),
+		database:   strings.TrimSpace(database),
+		schema:     strings.TrimSpace(schema),
+	}
+}
+
+// recordSQLHistory 记一次动作。statement 是那次动作对应的脚本原文。
+//
+// kind 由调用方给（执行／取计划／存储过程），这颗函数只管落一行，不去猜是谁叫的它——
+// 「谁在什么时候记哪一类账」是接线，接线归各自的闸门钉（见 history_test.go 那三条）。
 //
 // 这一函数在**执行协程**里调用（不是 UI 线程）：SQLite 写一行几毫秒，放在 UI 线程
 // 上就是白掉一帧。它**自带开合**——写一行就关，不在进程里长期占着 history.db：
@@ -95,7 +120,7 @@ func setQueryHistoryError(message string) {
 // 临时目录删不掉——全量测试里正是这条：跑完查询的用例没等执行协程结束，残留的句柄
 // 让 `t.TempDir` 清理报 "being used by another process"）。
 // 读那一侧（弹窗）仍用单例，见 openQueryHistory。
-func recordQueryHistory(connection, statement, status string, rows int64, duration time.Duration) {
+func recordSQLHistory(kind db.HistoryKind, scope queryHistoryScope, statement, status string, rows int64, duration time.Duration) {
 	path, err := config.FilePath(historyFileName)
 	if err != nil {
 		setQueryHistoryError(err.Error())
@@ -110,8 +135,10 @@ func recordQueryHistory(connection, statement, status string, rows int64, durati
 		return
 	}
 	entry := db.HistoryEntry{
-		Kind:         db.KindSQLQuery,
-		ConnectionID: connection,
+		Kind:         kind,
+		ConnectionID: scope.connection,
+		DatabaseName: scope.database,
+		SchemaName:   scope.schema,
 		Statement:    truncateHistoryStatement(statement),
 		Status:       status,
 		RowsAffected: rows,
@@ -121,11 +148,20 @@ func recordQueryHistory(connection, statement, status string, rows int64, durati
 	err = store.Insert(entry)
 	_ = store.Close()
 	if err != nil {
-		diagnostics.Schemaf("sql_query.history.insert.failed connection=%q error=%v", connection, err)
+		diagnostics.Schemaf("sql_query.history.insert.failed connection=%q error=%v", scope.connection, err)
 		setQueryHistoryError(err.Error())
 		return
 	}
 	setQueryHistoryError("")
+}
+
+// sqlHistoryKinds 是 SQL 查询这一页在账本上的全部三类动作。**读与清都只有这一份名单**：
+// 「清空历史」那颗按钮清掉的必须正是列表里显示的那些，多清是越权（别的模块的账本），
+// 少清就是「点了清空、列表空了、关掉再开又冒出来几行」——同一份名单两头用，两边不会各说一套。
+var sqlHistoryKinds = []db.HistoryKind{
+	db.KindSQLQuery,
+	db.KindSQLPlan,
+	db.KindSQLProcedure,
 }
 
 // queryHistoryEntries 读最近 limit 条（UI 线程用它，但不在 UI 线程调用——见 openQueryHistory 的调用方）。
@@ -134,16 +170,16 @@ func queryHistoryEntries(limit int) ([]db.HistoryEntry, error) {
 	if store == nil {
 		return nil, fmt.Errorf("%s", openErr)
 	}
-	return store.Query(db.KindSQLQuery, limit)
+	return store.QueryKinds(sqlHistoryKinds, limit)
 }
 
-// clearQueryHistory 清空查询历史。
+// clearQueryHistory 清空查询历史（执行／取计划／存储过程三类一起清）。
 func clearQueryHistory() error {
 	store, openErr := openQueryHistory()
 	if store == nil {
 		return fmt.Errorf("%s", openErr)
 	}
-	_, err := store.Clear(db.KindSQLQuery)
+	_, err := store.ClearKinds(sqlHistoryKinds)
 	return err
 }
 
@@ -210,6 +246,15 @@ func historyStatementPreview(statement string, maxRunes int) string {
 	return "（空语句）"
 }
 
+// historyStatementCell 是历史列表里「语句」那一格的完整文字：动作前缀拼在预览**前面**。
+//
+// 单独成一颗函数只为一个理由：前缀在跨帧点击层看不到像素，能断言的形状就是这颗函数的
+// 返回值。拼在外面而不是改 `historyStatementPreview`，因为那颗与「查询收藏」共用
+// （sql_favorites.go:175），改它会连带改收藏那一列；而且前缀必须恒在，不能被截断吃掉。
+func historyStatementCell(entry db.HistoryEntry, maxRunes int) string {
+	return historyActionPrefix(entry) + historyStatementPreview(entry.Statement, maxRunes)
+}
+
 // historyStatusLabel 把库里的 status 串变成列表上那一格。存的是执行状态原文
 // （「成功」或失败消息），这里只做长度收口。
 func historyStatusLabel(entry db.HistoryEntry, maxRunes int) string {
@@ -244,4 +289,98 @@ func historyTimeLabel(entry db.HistoryEntry) string {
 		return "—"
 	}
 	return entry.CreatedAt.Format("01-02 15:04:05")
+}
+
+// historyScopeSuffix 是把一条历史开成页签时补在状态格那一句：只报回带了值的那几格。
+//
+// 老记录（§6.20.19 那一版建的库，那时还没有作用域两列）两格全空 ⇒ 交回**空串**，
+// 不许留「（作用域：）」这种看着像界面坏掉的话。
+func historyScopeSuffix(entry db.HistoryEntry) string {
+	parts := make([]string, 0, 2)
+	for _, part := range []string{entry.DatabaseName, entry.SchemaName} {
+		if part = strings.TrimSpace(part); part != "" {
+			parts = append(parts, part)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "（作用域：" + strings.Join(parts, " · ") + "）"
+}
+
+// historyActionPrefix 是列表那一行「语句」格前面的标签：只有取计划与存储过程两类需要，
+// 普通查询**不加前缀**（历史库里九成的行是它，给它们统一挂一个「（查询）」是纯噪声）。
+//
+// 认不出的 kind（以及 §6.20.19 那一版留下的、kind 就是 sql_query 的旧行）一律交回空串：
+// 列表不该为一个读不懂的标记把整行文字往后挤。
+func historyActionPrefix(entry db.HistoryEntry) string {
+	switch entry.Kind {
+	case db.KindSQLPlan:
+		return "（计划）"
+	case db.KindSQLProcedure:
+		return "（过程）"
+	default:
+		return ""
+	}
+}
+
+// historyOpenHint 是把一条历史开成页签时补在状态格最后那句「这一行当时是什么动作」。
+//
+// 存储过程那一档必须把「值没记下来」写在脸上：落库的脚本里那些 `?` 是刻意留的洞
+// （参数值按 §6.20.19 口径 1 一次都不落盘），不说明的话，用户会以为开出来的页签
+// 就是当时跑过的那一句，直接点执行——而 `?` 在四家库里都是一个响亮的语法错误。
+func historyOpenHint(entry db.HistoryEntry) string {
+	switch entry.Kind {
+	case db.KindSQLPlan:
+		return "（取自执行计划：当时那条脚本并没有执行）"
+	case db.KindSQLProcedure:
+		return "（取自存储过程调用：参数值不入库，把 ? 换成实际值再执行）"
+	default:
+		return ""
+	}
+}
+
+// procedureHistoryScope 把「存储过程弹窗那一次执行」连的位置拍成作用域三格。
+//
+// 弹窗不挂在页签上，所以这三格来自对象树节点，而各家「节点下面那一层是什么」并不一样：
+//   - PG：库在 `node.Database` 上、Schema 才是 search_path，两格分开填（与页签同一口径，
+//     混填就是把库名送进 search_path——§6.14.1 ③ 那条静默缺陷）；
+//   - Oracle：根本没有库这一层，owner 就是它的作用域，库那一格**留空**——把 owner 塞进
+//     库那格，开出来的页签就带着一个谁也连不上的"库"；
+//   - MySQL：catalog 就是库，没有第二层，Schema 那一格留空；
+//   - MSSQL：库＋Schema 两格都真存在，各自填各自。
+func procedureHistoryScope(node *SchemaNode, profile *config.ConnectionProfile) queryHistoryScope {
+	if node == nil {
+		return queryHistoryScopeFor(profile, "", "", "")
+	}
+	database, schema := strings.TrimSpace(node.DatabaseOrPayload()), strings.TrimSpace(node.Schema)
+	if profile != nil {
+		switch profile.Type {
+		case config.ProfilePostgres:
+			database, schema = postgresNodeDatabase(node), postgresNodeSchema(node)
+		case config.ProfileOracle:
+			database = ""
+			if schema == "" {
+				schema = strings.TrimSpace(node.Payload)
+			}
+		case config.ProfileMySQL:
+			schema = ""
+		}
+	}
+	// execScope 那一位只在**没有资产名**时兜底当连接格用（queryHistoryConnection 的规矩），
+	// 弹窗这里能拿到的最像"连的是哪儿"的就是库那一格。
+	return queryHistoryScopeFor(profile, database, database, schema)
+}
+
+// planResultRows 是一次取计划落进「行数」格的那个数：各份计划的行数总和。
+//
+// 用它而不是 `summary.RowsAffected` 那一类"影响行数"，是因为计划根本没有影响行数——
+// 这一格给的是「这次点出来多少行计划」。单份计划时它与状态栏那句「执行计划: N 行」
+// 是同一个数，两条文案不该各数一遍。
+func planResultRows(results []ResultSet) int64 {
+	var total int64
+	for _, set := range results {
+		total += int64(len(set.Rows))
+	}
+	return total
 }

@@ -327,6 +327,10 @@ type View struct {
 	// 都在这里。列表本体在 history_dialog.go，落库与读取在 history.go。
 	History *components.IconButton
 
+	// Favorites 是工具栏第 7 颗入口（§6.26「查询收藏」）。它排在历史后面，
+	// 与那颗「查询历史」同理：读的是本地密文件，不跟着执行状态置灰。
+	Favorites *components.IconButton
+
 	historyOpen       bool
 	historyModal      components.ModalDialog
 	historyEntries    []db.HistoryEntry
@@ -340,6 +344,28 @@ type View struct {
 	historyCloseBtn   *components.Button
 	historyClearBtn   *components.Button
 	historyModalTag   int
+
+	// ---- 查询收藏（§6.26）----
+	// favorites 是密文件 sql_favorites.enc 的内存副本，用户级、跨页签共享；
+	// favoritesLoaded/favoritesErr 是那两道「懒加载＋读失败即冻结写入」的闸，
+	// 理由与写法都在 sql_favorites.go。
+	favorites       []SQLFavorite
+	favoritesLoaded bool
+	favoritesErr    string
+	favoritesOpen   bool
+	favoritesModal  components.ModalDialog
+	favoriteRows    []*favoriteRow
+	favoriteList    widget.List
+	favoriteError   string
+	// favoriteDraft 是打开弹窗那一刻从当前页签抄下的那一段：正文与三格作用域。
+	// 名字与正文之后由表单那两个控件持有，这里留的是**不可编辑**的那三格作用域
+	// （界面上只读，理由见 layoutFavoriteScope）。
+	favoriteDraft  SQLFavorite
+	favoriteName   components.TextField
+	favoriteBody   widget.Editor
+	favoriteClose  *components.IconButton
+	favoriteCancel *components.Button
+	favoriteOK     *components.Button
 
 	snippets       []SQLSnippet
 	snippetsLoaded bool
@@ -552,6 +578,7 @@ func NewView() *View {
 		Plan:        components.NewIconButton(icons.IconNetwork, "查看执行计划（不执行语句）"),
 		Snippets:    components.NewIconButton(icons.IconZap, "快捷输入模板"),
 		History:     components.NewIconButton(icons.IconHistory, "查询历史"),
+		Favorites:   components.NewIconButton(icons.IconStar, "查询收藏"),
 
 		// 查询历史弹窗的三颗控件：关闭那一对按 §3.10.3 的配对（弹窗动作区
 		// 「取消/关闭配 IconX」），「清空」是两段式确认，所以它是一颗带字按钮。
@@ -771,6 +798,21 @@ func NewView() *View {
 	v.historyCloseBtn.OnClick = v.closeHistoryDialog
 	v.historyClearBtn.OnClick = v.clearHistory
 	v.historyList.Axis = gio.Vertical
+
+	// 查询收藏（§6.26）：入口那颗与弹窗控件在这里造好。列表内容不在这里读——
+	// 第一次用到时才由 ensureSQLFavorites 解密（那一次要碰主密钥，而大多数会话
+	// 根本不打开这个弹窗）。
+	v.Favorites.OnClick = v.toggleFavoriteDialog
+	v.Favorites.Ghost = true
+	v.favoriteName = components.TextField{Placeholder: "如：住院明细", Width: unit.Dp(248)}
+	v.favoriteClose = components.NewIconButton(icons.IconX, "关闭 (Esc)")
+	v.favoriteClose.Ghost = true
+	v.favoriteCancel = components.NewButton("取消", icons.IconX, components.ButtonTonal)
+	v.favoriteOK = components.NewButton("确认", icons.IconCheck, components.ButtonFilled)
+	v.favoriteClose.OnClick = v.closeFavoriteDialog
+	v.favoriteCancel.OnClick = v.closeFavoriteDialog
+	v.favoriteOK.OnClick = v.saveFavoriteFromForm
+	v.favoriteList.Axis = gio.Vertical
 
 	v.schemaRoot = NewSchemaTree()
 	v.treeClicks = make(map[string]*widget.Clickable)
@@ -1137,8 +1179,11 @@ func (v *View) startQueryRun(req queryRunRequest) {
 	// 会话也在这里（UI 线程）按页签取好再把指针带进协程：page.sess 只许这一处写，
 	// 而档位快照、目标变更时关旧留新都跟着这一次点击定，与上面那两档同一条纪律。
 	sess := v.sessionFor(page, req.driver, req.dsn, req.profile, req.scope)
+	// 作用域三格在 UI 线程拍下来再带进协程：`page.Database`／`page.Schema` 是页签上的
+	// 对象，协程里回读既可能读到用户已经改过的值，也与上面那条「拍下输入」的纪律冲突。
+	historyScope := queryHistoryScopeFor(req.profile, req.scope, page.Database, page.Schema)
 
-	go func(page *QueryPage, profile *config.ConnectionProfile, scope string, epoch uint64, sess *pageSession) {
+	go func(page *QueryPage, profile *config.ConnectionProfile, scope string, epoch uint64, sess *pageSession, historyScope queryHistoryScope) {
 		// 谁创建谁释放：WithCancel 的子 ctx 会挂进 lifecycleContext 的 children 表，
 		// 只有「停止」按钮、超时看门狗和 Shutdown 会调这个 cancel，正常跑完的那些就永远
 		// 解不掉，每执行一条 SQL 净漏一个节点。finish() 顺手撤掉那条看门狗。
@@ -1147,7 +1192,7 @@ func (v *View) startQueryRun(req queryRunRequest) {
 		duration := time.Since(start)
 		// 查询历史（§6.20 第 10 行）在**执行协程**里落库：SQLite 写一行几毫秒，
 		// 放在 UI 线程上就是白掉一帧。落的是编辑器那段脚本原文，参数值不落盘。
-		recordQueryHistory(queryHistoryConnection(profile, scope), req.script.Text,
+		recordSQLHistory(db.KindSQLQuery, historyScope, req.script.Text,
 			queryHistoryRunStatus(err), summary.RowsAffected, duration)
 		v.enqueueLoadResult(func() {
 			// 代际按页签对：关页签会把它 +1，所以回来的结果不会写进一个已被摘掉的页签。
@@ -1178,7 +1223,7 @@ func (v *View) startQueryRun(req queryRunRequest) {
 			}
 			page.Status = v.status
 		})
-	}(page, req.profile, req.scope, run.epoch, sess)
+	}(page, req.profile, req.scope, run.epoch, sess, historyScope)
 }
 
 // cancelQuery 停的是**当前页签**那条执行。以前这里读的是一个共享槽 `v.queryCancel`，
@@ -2006,7 +2051,7 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 
 	go func() {
 		workerStarted := time.Now()
-		children, hasMore, loadErr := v.loadNodeChildrenData(v.lifecycleContext(), node, &profile, v.schemaFirstPage(&profile))
+		children, hasMore, total, loadErr := v.loadNodeChildrenData(v.lifecycleContext(), node, &profile, v.schemaFirstPage(&profile))
 		diagnostics.Schemaf("expand.worker.done path=%q type=%s ok=%t children=%d err=%q elapsed_ms=%d", path, node.NodeType, loadErr == nil, len(children), errorText(loadErr), time.Since(workerStarted).Milliseconds())
 		v.enqueueLoadResult(func() {
 			if epoch != v.schemaLoadEpoch || root != v.schemaRoot {
@@ -2020,12 +2065,18 @@ func (v *View) startLoadNode(node *SchemaNode, path string) {
 			if loadErr == nil {
 				assignSchemaConnection(children, node.Connection)
 				node.HasMore = hasMore
+				node.Total = total
 				node.Children = withSchemaMoreRow(node, children, hasMore)
 				node.Loaded = true
 				node.Count = len(children)
 				node.Online = true
 				node.Desc = schemaDescOnline
 				node.Expanded = true
+				// 只有"第一页被截断且数出了总数"那一次说一句话（口径 ⑤）：状态栏是这一
+				// 批里唯一会重复出现的地方，每翻一页都报会把别的话挤掉。
+				if hasMore && total > len(children) {
+					v.setStatus(fmt.Sprintf("%s 共 %d 条，已加载 %d 条，点「加载更多…」继续", node.Name, total, len(children)))
+				}
 				v.registerCompletionEntities(&profile, node, children)
 				// A connection expansion is the source of the database/schema
 				// options shown in the SQL toolbar. Refresh them in the same UI
@@ -2310,6 +2361,10 @@ func (v *View) applySchemaSearchUpdates(seq uint64, root *SchemaNode, updates []
 			switch {
 			case isSchemaCategoryNode(update.node.NodeType):
 				update.node.SearchFilled = true
+				// 总数跟着命中子集一起作废：这一层现在装的是"搜出来的几条"，
+				// 而 Total 是上一次正常加载数出来的"一共多少条"——两格并排就会说出
+				// 「3/5000」这种话（右端那一格读这两格）。
+				update.node.Total = 0
 			case isSchemaSearchContainerNode(update.node.NodeType):
 				update.node.SearchOnly = true
 			}
@@ -2566,14 +2621,14 @@ func schemaNodeTypeLoadable(nodeType string) bool {
 	return schemaTableChildrenLoadable(nodeType)
 }
 
-func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p *config.ConnectionProfile, page schemaPage) (children []*SchemaNode, hasMore bool, err error) {
+func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p *config.ConnectionProfile, page schemaPage) (children []*SchemaNode, hasMore bool, total int, err error) {
 	started := time.Now()
 	if node == nil || p == nil {
 		diagnostics.Schemaf("metadata.skip reason=missing_node_or_profile")
-		return nil, false, fmt.Errorf("对象浏览器缺少节点或资产")
+		return nil, false, 0, fmt.Errorf("对象浏览器缺少节点或资产")
 	}
 	if !schemaNodeTypeLoadable(node.NodeType) {
-		return nil, false, fmt.Errorf("%q 不是可展开的节点类型", node.NodeType)
+		return nil, false, 0, fmt.Errorf("%q 不是可展开的节点类型", node.NodeType)
 	}
 
 	// Reuse a warm metadata pool for the whole connection branch. Opening a
@@ -2585,7 +2640,7 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 	defer release()
 	if err != nil {
 		diagnostics.Schemaf("metadata.pool_error connection=%q type=%s error=%q elapsed_ms=%d", p.Name, p.Type, err.Error(), time.Since(started).Milliseconds())
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
@@ -2601,11 +2656,14 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 		children, hasMore, err = v.loadCategoryPageFor(ctx, db, node, p, page)
 		if err != nil {
 			diagnostics.Schemaf("metadata.query_error connection=%q node=%q type=%s error=%q elapsed_ms=%d", p.Name, node.Name, node.NodeType, err.Error(), time.Since(started).Milliseconds())
-			return nil, false, err
+			return nil, false, 0, err
 		}
+		// 总数只在"第一页确实被截断"那一次数（口径 ②）：默认档／搜索／第二页/未截断
+		// 四种情形一条都不发。失败不改变展开（口径 ③）。
+		total, _ = v.categoryTotalFor(ctx, db, node, p, page, hasMore)
 		assignSchemaConnection(children, node.Connection)
-		diagnostics.Schemaf("metadata.query_done connection=%q node=%q type=%s children=%d has_more=%t elapsed_ms=%d", p.Name, node.Name, node.NodeType, len(children), hasMore, time.Since(started).Milliseconds())
-		return children, hasMore, nil
+		diagnostics.Schemaf("metadata.query_done connection=%q node=%q type=%s children=%d has_more=%t total=%d elapsed_ms=%d", p.Name, node.Name, node.NodeType, len(children), hasMore, total, time.Since(started).Milliseconds())
+		return children, hasMore, total, nil
 	}
 	switch p.Type {
 	case config.ProfileMSSQL:
@@ -2712,10 +2770,10 @@ func (v *View) loadNodeChildrenData(parent context.Context, node *SchemaNode, p 
 	}
 	if err != nil {
 		diagnostics.Schemaf("metadata.query_error connection=%q node=%q type=%s error=%q elapsed_ms=%d", p.Name, node.Name, node.NodeType, err.Error(), time.Since(started).Milliseconds())
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	diagnostics.Schemaf("metadata.query_done connection=%q node=%q type=%s children=%d elapsed_ms=%d", p.Name, node.Name, node.NodeType, len(children), time.Since(started).Milliseconds())
-	return children, false, nil
+	return children, false, 0, nil
 }
 
 func assignSchemaConnection(children []*SchemaNode, connection string) {
@@ -2809,26 +2867,28 @@ func (v *View) completionWorkPending() bool {
 	return false
 }
 
+// mssqlTablesSource 是「表」这一类的**取数出处**：`FROM` 起、到 `ORDER BY` 之前（含该分类的
+// 固定过滤）与它绑的值。分页查询与总数查询共用这一段（§6.28 口径 ①）——分叉的代价是
+// "总数 5000、列表 26 条"这种没法解释的话，所以这里只留一份。
+func mssqlTablesSource(node *SchemaNode) schemaSource {
+	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
+	src := schemaSource{from: fmt.Sprintf(`FROM %s.sys.tables t INNER JOIN %s.sys.schemas s ON s.schema_id = t.schema_id`, quoted, quoted)}
+	if node.Schema != "" {
+		src.from += ` WHERE s.name = @p1`
+		src.args = append(src.args, node.Schema)
+		src.hasWhere = true
+	}
+	return src
+}
+
 func loadMSSQLTablesPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 64)
-	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
-	query := fmt.Sprintf(`SELECT s.name + '.' + t.name FROM %s.sys.tables t INNER JOIN %s.sys.schemas s ON s.schema_id = t.schema_id`, quoted, quoted)
-	if node.Schema != "" {
-		query += ` WHERE s.name = @p1`
-	}
+	// 名字条件必须接在出处后面、`ORDER BY` **之前**：这一颗（和视图那一颗）原先把
+	// ORDER BY 先拼上了，搜索档发出去的是 `… ORDER BY t.name AND LOWER(…)`，真库上是语法错
+	// （§6.28 取证 11 附带抓到的一格；闸门层 2 逐对钉顺序）。
+	query, args := mssqlTablesSource(node).named(config.ProfileMSSQL, "t.name", page.NamePattern)
+	query = `SELECT s.name + '.' + t.name ` + query
 	query += ` ORDER BY t.name`
-	args := make([]interface{}, 0, 3)
-	if node.Schema != "" {
-		args = append(args, node.Schema)
-	}
-	if cond, nameArgs := nameSearchCondition(config.ProfileMSSQL, "t.name", page.NamePattern, len(args)+1); cond != "" {
-		if node.Schema == "" {
-			query += " WHERE " + cond
-		} else {
-			query += " AND " + cond
-		}
-		args = append(args, nameArgs...)
-	}
 	clause, pageArgs := pageClause(config.ProfileMSSQL, page.probe(), len(args)+1)
 	query += clause
 	args = append(args, pageArgs...)
@@ -2918,26 +2978,23 @@ func isMSSQLHiddenSchema(name string) bool {
 	return false
 }
 
+// mssqlViewsSource 是「视图」这一类的取数出处（与 `mssqlTablesSource` 同一形状）。
+func mssqlViewsSource(node *SchemaNode) schemaSource {
+	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
+	src := schemaSource{from: fmt.Sprintf(`FROM %s.sys.views v INNER JOIN %s.sys.schemas s ON s.schema_id = v.schema_id`, quoted, quoted)}
+	if node.Schema != "" {
+		src.from += ` WHERE s.name = @p1`
+		src.args = append(src.args, node.Schema)
+		src.hasWhere = true
+	}
+	return src
+}
+
 func loadMSSQLViewsPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 64)
-	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
-	query := fmt.Sprintf(`SELECT s.name + '.' + v.name FROM %s.sys.views v INNER JOIN %s.sys.schemas s ON s.schema_id = v.schema_id`, quoted, quoted)
-	if node.Schema != "" {
-		query += ` WHERE s.name = @p1`
-	}
+	query, args := mssqlViewsSource(node).named(config.ProfileMSSQL, "v.name", page.NamePattern)
+	query = `SELECT s.name + '.' + v.name ` + query
 	query += ` ORDER BY v.name`
-	args := make([]interface{}, 0, 3)
-	if node.Schema != "" {
-		args = append(args, node.Schema)
-	}
-	if cond, nameArgs := nameSearchCondition(config.ProfileMSSQL, "v.name", page.NamePattern, len(args)+1); cond != "" {
-		if node.Schema == "" {
-			query += " WHERE " + cond
-		} else {
-			query += " AND " + cond
-		}
-		args = append(args, nameArgs...)
-	}
 	clause, pageArgs := pageClause(config.ProfileMSSQL, page.probe(), len(args)+1)
 	query += clause
 	args = append(args, pageArgs...)
@@ -2956,11 +3013,14 @@ func loadMSSQLViewsPage(ctx context.Context, db *sql.DB, node *SchemaNode, page 
 	return children, rows.Err()
 }
 
+func oracleTablesSource(node *SchemaNode) schemaSource {
+	return schemaSource{from: `FROM ALL_TABLES WHERE OWNER = :1`, args: []interface{}{node.Payload}, hasWhere: true}
+}
+
 func loadOracleTablesPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 64)
-	args := []interface{}{node.Payload}
-	query := `SELECT TABLE_NAME FROM ALL_TABLES WHERE OWNER = :1`
-	query, args = appendNameSearch(config.ProfileOracle, query, "TABLE_NAME", page.NamePattern, args)
+	query, args := oracleTablesSource(node).named(config.ProfileOracle, "TABLE_NAME", page.NamePattern)
+	query = `SELECT TABLE_NAME ` + query
 	query += ` ORDER BY TABLE_NAME`
 	clause, pageArgs := pageClause(config.ProfileOracle, page.probe(), len(args)+1)
 	query += clause
@@ -2980,11 +3040,14 @@ func loadOracleTablesPage(ctx context.Context, db *sql.DB, node *SchemaNode, pag
 	return children, rows.Err()
 }
 
+func oracleViewsSource(node *SchemaNode) schemaSource {
+	return schemaSource{from: `FROM ALL_VIEWS WHERE OWNER = :1`, args: []interface{}{node.Payload}, hasWhere: true}
+}
+
 func loadOracleViewsPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 64)
-	args := []interface{}{node.Payload}
-	query := `SELECT VIEW_NAME FROM ALL_VIEWS WHERE OWNER = :1`
-	query, args = appendNameSearch(config.ProfileOracle, query, "VIEW_NAME", page.NamePattern, args)
+	query, args := oracleViewsSource(node).named(config.ProfileOracle, "VIEW_NAME", page.NamePattern)
+	query = `SELECT VIEW_NAME ` + query
 	query += ` ORDER BY VIEW_NAME`
 	clause, pageArgs := pageClause(config.ProfileOracle, page.probe(), len(args)+1)
 	query += clause
@@ -3004,16 +3067,23 @@ func loadOracleViewsPage(ctx context.Context, db *sql.DB, node *SchemaNode, page
 	return children, rows.Err()
 }
 
+func mssqlFunctionsSource(node *SchemaNode) schemaSource {
+	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
+	src := schemaSource{
+		from:     fmt.Sprintf(`FROM %s.sys.objects o INNER JOIN %s.sys.schemas s ON s.schema_id = o.schema_id WHERE o.type IN ('FN','IF','TF','FS','FT')`, quoted, quoted),
+		hasWhere: true,
+	}
+	if node.Schema != "" {
+		src.from += ` AND s.name = @p1`
+		src.args = append(src.args, node.Schema)
+	}
+	return src
+}
+
 func loadMSSQLFunctionsPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 64)
-	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
-	query := fmt.Sprintf(`SELECT s.name + '.' + o.name FROM %s.sys.objects o INNER JOIN %s.sys.schemas s ON s.schema_id = o.schema_id WHERE o.type IN ('FN','IF','TF','FS','FT')`, quoted, quoted)
-	args := make([]interface{}, 0, 3)
-	if node.Schema != "" {
-		query += ` AND s.name = @p1`
-		args = append(args, node.Schema)
-	}
-	query, args = appendNameSearch(config.ProfileMSSQL, query, "o.name", page.NamePattern, args)
+	query, args := mssqlFunctionsSource(node).named(config.ProfileMSSQL, "o.name", page.NamePattern)
+	query = `SELECT s.name + '.' + o.name ` + query
 	query += ` ORDER BY o.name`
 	clause, pageArgs := pageClause(config.ProfileMSSQL, page.probe(), len(args)+1)
 	query += clause
@@ -3033,16 +3103,23 @@ func loadMSSQLFunctionsPage(ctx context.Context, db *sql.DB, node *SchemaNode, p
 	return children, rows.Err()
 }
 
+func mssqlProceduresSource(node *SchemaNode) schemaSource {
+	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
+	src := schemaSource{
+		from:     fmt.Sprintf(`FROM %s.sys.objects o INNER JOIN %s.sys.schemas s ON s.schema_id = o.schema_id WHERE o.type IN ('P','PC')`, quoted, quoted),
+		hasWhere: true,
+	}
+	if node.Schema != "" {
+		src.from += ` AND s.name = @p1`
+		src.args = append(src.args, node.Schema)
+	}
+	return src
+}
+
 func loadMSSQLProceduresPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 64)
-	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
-	query := fmt.Sprintf(`SELECT s.name + '.' + o.name FROM %s.sys.objects o INNER JOIN %s.sys.schemas s ON s.schema_id = o.schema_id WHERE o.type IN ('P','PC')`, quoted, quoted)
-	args := make([]interface{}, 0, 3)
-	if node.Schema != "" {
-		query += ` AND s.name = @p1`
-		args = append(args, node.Schema)
-	}
-	query, args = appendNameSearch(config.ProfileMSSQL, query, "o.name", page.NamePattern, args)
+	query, args := mssqlProceduresSource(node).named(config.ProfileMSSQL, "o.name", page.NamePattern)
+	query = `SELECT s.name + '.' + o.name ` + query
 	query += ` ORDER BY o.name`
 	clause, pageArgs := pageClause(config.ProfileMSSQL, page.probe(), len(args)+1)
 	query += clause
@@ -3062,11 +3139,15 @@ func loadMSSQLProceduresPage(ctx context.Context, db *sql.DB, node *SchemaNode, 
 	return children, rows.Err()
 }
 
+func oracleFunctionsSource(node *SchemaNode) schemaSource {
+	return schemaSource{from: `FROM ALL_OBJECTS WHERE OWNER = :1 AND OBJECT_TYPE = 'FUNCTION'`,
+		args: []interface{}{node.Payload}, hasWhere: true}
+}
+
 func loadOracleFunctionsPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 64)
-	args := []interface{}{node.Payload}
-	query := `SELECT OBJECT_NAME FROM ALL_OBJECTS WHERE OWNER = :1 AND OBJECT_TYPE = 'FUNCTION'`
-	query, args = appendNameSearch(config.ProfileOracle, query, "OBJECT_NAME", page.NamePattern, args)
+	query, args := oracleFunctionsSource(node).named(config.ProfileOracle, "OBJECT_NAME", page.NamePattern)
+	query = `SELECT OBJECT_NAME ` + query
 	query += ` ORDER BY OBJECT_NAME`
 	clause, pageArgs := pageClause(config.ProfileOracle, page.probe(), len(args)+1)
 	query += clause
@@ -3086,11 +3167,15 @@ func loadOracleFunctionsPage(ctx context.Context, db *sql.DB, node *SchemaNode, 
 	return children, rows.Err()
 }
 
+func oracleProceduresSource(node *SchemaNode) schemaSource {
+	return schemaSource{from: `FROM ALL_OBJECTS WHERE OWNER = :1 AND OBJECT_TYPE = 'PROCEDURE'`,
+		args: []interface{}{node.Payload}, hasWhere: true}
+}
+
 func loadOracleProceduresPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 64)
-	args := []interface{}{node.Payload}
-	query := `SELECT OBJECT_NAME FROM ALL_OBJECTS WHERE OWNER = :1 AND OBJECT_TYPE = 'PROCEDURE'`
-	query, args = appendNameSearch(config.ProfileOracle, query, "OBJECT_NAME", page.NamePattern, args)
+	query, args := oracleProceduresSource(node).named(config.ProfileOracle, "OBJECT_NAME", page.NamePattern)
+	query = `SELECT OBJECT_NAME ` + query
 	query += ` ORDER BY OBJECT_NAME`
 	clause, pageArgs := pageClause(config.ProfileOracle, page.probe(), len(args)+1)
 	query += clause
@@ -3117,13 +3202,15 @@ func mysqlObjectDatabase(node *SchemaNode) string {
 	return firstNonEmptyString(node.Database, node.Payload)
 }
 
+func mysqlTablesSource(node *SchemaNode) schemaSource {
+	return schemaSource{from: `FROM information_schema.TABLES
+WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'`, args: []interface{}{mysqlObjectDatabase(node)}, hasWhere: true}
+}
+
 func loadMySQLTablesPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	database := mysqlObjectDatabase(node)
-	query := `SELECT TABLE_NAME
-FROM information_schema.TABLES
-WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'`
-	args := []interface{}{database}
-	query, args = appendNameSearch(config.ProfileMySQL, query, "TABLE_NAME", page.NamePattern, args)
+	query, args := mysqlTablesSource(node).named(config.ProfileMySQL, "TABLE_NAME", page.NamePattern)
+	query = "SELECT TABLE_NAME\n" + query
 	query += "\nORDER BY TABLE_NAME"
 	clause, pageArgs := pageClause(config.ProfileMySQL, page.probe(), len(args)+1)
 	query += clause
@@ -3144,13 +3231,15 @@ WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'`
 	return children, rows.Err()
 }
 
+func mysqlViewsSource(node *SchemaNode) schemaSource {
+	return schemaSource{from: `FROM information_schema.TABLES
+WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'VIEW'`, args: []interface{}{mysqlObjectDatabase(node)}, hasWhere: true}
+}
+
 func loadMySQLViewsPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	database := mysqlObjectDatabase(node)
-	query := `SELECT TABLE_NAME
-FROM information_schema.TABLES
-WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'VIEW'`
-	args := []interface{}{database}
-	query, args = appendNameSearch(config.ProfileMySQL, query, "TABLE_NAME", page.NamePattern, args)
+	query, args := mysqlViewsSource(node).named(config.ProfileMySQL, "TABLE_NAME", page.NamePattern)
+	query = "SELECT TABLE_NAME\n" + query
 	query += "\nORDER BY TABLE_NAME"
 	clause, pageArgs := pageClause(config.ProfileMySQL, page.probe(), len(args)+1)
 	query += clause
@@ -3171,13 +3260,15 @@ WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'VIEW'`
 	return children, rows.Err()
 }
 
+func mysqlFunctionsSource(node *SchemaNode) schemaSource {
+	return schemaSource{from: `FROM information_schema.ROUTINES
+WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'FUNCTION'`, args: []interface{}{mysqlObjectDatabase(node)}, hasWhere: true}
+}
+
 func loadMySQLFunctionsPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	database := mysqlObjectDatabase(node)
-	query := `SELECT ROUTINE_NAME
-FROM information_schema.ROUTINES
-WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'FUNCTION'`
-	args := []interface{}{database}
-	query, args = appendNameSearch(config.ProfileMySQL, query, "ROUTINE_NAME", page.NamePattern, args)
+	query, args := mysqlFunctionsSource(node).named(config.ProfileMySQL, "ROUTINE_NAME", page.NamePattern)
+	query = "SELECT ROUTINE_NAME\n" + query
 	query += "\nORDER BY ROUTINE_NAME"
 	clause, pageArgs := pageClause(config.ProfileMySQL, page.probe(), len(args)+1)
 	query += clause
@@ -3198,13 +3289,15 @@ WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'FUNCTION'`
 	return children, rows.Err()
 }
 
+func mysqlProceduresSource(node *SchemaNode) schemaSource {
+	return schemaSource{from: `FROM information_schema.ROUTINES
+WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'PROCEDURE'`, args: []interface{}{mysqlObjectDatabase(node)}, hasWhere: true}
+}
+
 func loadMySQLProceduresPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	database := mysqlObjectDatabase(node)
-	query := `SELECT ROUTINE_NAME
-FROM information_schema.ROUTINES
-WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'PROCEDURE'`
-	args := []interface{}{database}
-	query, args = appendNameSearch(config.ProfileMySQL, query, "ROUTINE_NAME", page.NamePattern, args)
+	query, args := mysqlProceduresSource(node).named(config.ProfileMySQL, "ROUTINE_NAME", page.NamePattern)
+	query = "SELECT ROUTINE_NAME\n" + query
 	query += "\nORDER BY ROUTINE_NAME"
 	clause, pageArgs := pageClause(config.ProfileMySQL, page.probe(), len(args)+1)
 	query += clause
@@ -3484,32 +3577,16 @@ func (v *View) closePage(id string) {
 
 // exportProgressFunc 是逐行进度回调：rowsDone 是**已写出的数据行数**（不含表头）。
 // nil 表示不报进度（离线闸门直接调这三个写出函数时就是这样）。
-type exportProgressFunc func(rowsDone int)
+//
+// 类型搬到 `internal/exportio` 之后这里留别名而不是新名（§6.27 口径 ④）：
+// 两个跟踪页的六颗写出函数拿的是同一个形状，而别名让本包那十个调用点一字不动。
+type exportProgressFunc = exportio.ProgressFunc
 
 // exportDefaultName 交回保存框里预填的文件名：`query_<unix>[set 后缀].<ext>`。
 // 与 exportTargetPath 的区别是**不追加避让编号**——覆盖与否交给保存框自己确认（OFN_OVERWRITEPROMPT），
 // 用户选了已有文件就是要覆盖，替他改名反而是另一种意外。
 func exportDefaultName(format, suffix string, now time.Time) string {
 	return fmt.Sprintf("query_%d%s.%s", now.Unix(), suffix, strings.ToLower(format))
-}
-
-// exportProgressText 是导出进行中状态栏那一行。total<=0（行数还没数出来）时只说"正在导出"。
-//
-// 行写完（rowsDone>=total）之后改口「正在写入磁盘…」（口径 ④）：页脚一直挂着 100% 会让人
-// 以为卡死，而那一档真要说的是"还没落盘的那一段在走"，不是"最后一行"。
-// 这一段现在掐得住（§6.20.21：落盘那一路的每一笔写都先过 ctx），但**没有逐行刻度**，
-// 所以仍然只说这一句而不是编一个百分比。
-func exportProgressText(rowsDone, total int) string {
-	if total <= 0 {
-		return "正在导出…"
-	}
-	if rowsDone < 0 {
-		rowsDone = 0
-	}
-	if rowsDone >= total {
-		return "正在写入磁盘…"
-	}
-	return fmt.Sprintf("正在导出… %d%%（%d/%d 行）", rowsDone*100/total, rowsDone, total)
 }
 
 func (v *View) exportResult() {
@@ -4139,6 +4216,8 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		v.processSnippetKeys(gtx)
 	} else if v.historyOpen {
 		v.processHistoryKeys(gtx)
+	} else if v.favoritesOpen {
+		v.processFavoriteKeys(gtx)
 	} else if v.queryParamsOpen {
 		v.processQueryParamKeys(gtx)
 	} else if v.execProcOpen {
@@ -4158,7 +4237,7 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// Keep the environment indicator bound to the active tab even when the
 	// object browser finishes loading metadata asynchronously.
 	v.syncDatabaseOptions()
-	modalVisible := v.confirmClose || v.schemaRenameOpen || v.schemaDetailOpen || v.execProcOpen || v.snippetOpen || v.queryParamsOpen || v.historyOpen
+	modalVisible := v.confirmClose || v.schemaRenameOpen || v.schemaDetailOpen || v.execProcOpen || v.snippetOpen || v.queryParamsOpen || v.historyOpen || v.favoritesOpen
 	// 有异步加载任务时持续刷新，以便加载完成后立即显示结果并隐藏 loading。
 	// schemaSearchPending 那一格是防抖窗口：窗口里协程一条都没跑，只看这一句就永远醒不到
 	// 该发查询的那一刻（排版在上面的 Flex 里，比这一行晚，所以本帧设上的 pending 不会
@@ -4166,7 +4245,7 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	// 导出进行中的状态栏读数：协程只写原子量，这里（UI 线程）读出来刷那一行。
 	// 保存框开着的时候说"请选择保存位置…"，开始写之后逐行进百分比。
 	if v.exportRunning && v.exportTarget != nil {
-		text := exportProgressText(int(v.exportWritten.Load()), int(v.exportTotal.Load()))
+		text := exportio.ProgressText(int(v.exportWritten.Load()), int(v.exportTotal.Load()))
 		if v.exportPicking.Load() {
 			text = "请选择保存位置…"
 		}
@@ -4255,6 +4334,13 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		})
 	}
 	v.historyModal.Visible = false
+	if v.favoritesOpen {
+		v.favoritesModal.Visible = true
+		return v.favoritesModal.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+			return v.layoutFavoriteModal(gtx, th)
+		})
+	}
+	v.favoritesModal.Visible = false
 	return dims
 }
 
@@ -4886,7 +4972,7 @@ func (v *View) layoutSchemaTree(gtx gio.Context, th *theme.Theme) gio.Dimensions
 				if len(v.schemaRows) == 0 {
 					return gio.Flex{Axis: gio.Vertical}.Layout(gtx,
 						gio.Rigid(func(gtx gio.Context) gio.Dimensions {
-							return v.schemaNode(gtx, th, "", icons.IconFolder, "暂无连接或对象", false, false, 0, 0, "", false)
+							return v.schemaNode(gtx, th, "", icons.IconFolder, "暂无连接或对象", false, false, 0, "", "", false)
 						}),
 					)
 				}
@@ -5224,7 +5310,7 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 			icon = icons.IconServer
 		}
 		dims := click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-			return v.schemaNode(gtx, th, expander, icon, schemaNodeDisplayName(node), active, click.Hovered(), depth, node.Count, schemaRowDesc(node), node.Online)
+			return v.schemaNode(gtx, th, expander, icon, schemaNodeDisplayName(node), active, click.Hovered(), depth, schemaNodeCountText(node), schemaRowDesc(node), node.Online)
 		})
 		v.recordSchemaRowHeight(path, dims.Size.Y)
 		// 文件夹也要登记右键命中区（§6.21.28 起它有「刷新这一层」）。
@@ -5283,7 +5369,7 @@ func (v *View) layoutSchemaNode(gtx gio.Context, th *theme.Theme, node *SchemaNo
 		}
 	}
 	dims := click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-		return v.schemaNode(gtx, th, expander, icon, schemaNodeDisplayName(node), active, click.Hovered(), depth, node.Count, schemaRowDesc(node), node.Online)
+		return v.schemaNode(gtx, th, expander, icon, schemaNodeDisplayName(node), active, click.Hovered(), depth, schemaNodeCountText(node), schemaRowDesc(node), node.Online)
 	})
 	v.recordSchemaRowHeight(path, dims.Size.Y)
 	v.handleSchemaSecondaryClick(gtx, node, path, dims.Size)
@@ -6043,7 +6129,7 @@ func schemaRowDesc(node *SchemaNode) string {
 	return node.Desc
 }
 
-func (v *View) schemaNode(gtx gio.Context, th *theme.Theme, expander, icon, name string, active, hovered bool, depth, count int, desc string, online bool) gio.Dimensions {
+func (v *View) schemaNode(gtx gio.Context, th *theme.Theme, expander, icon, name string, active, hovered bool, depth int, countText, desc string, online bool) gio.Dimensions {
 	// 背景铺满整行，悬停/选中时不会只覆盖文本。
 	if gtx.Constraints.Max.X > 0 {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
@@ -6089,12 +6175,14 @@ func (v *View) schemaNode(gtx gio.Context, th *theme.Theme, expander, icon, name
 				}),
 				gio.Flexed(1, gio.Spacer{Width: unit.Dp(2)}.Layout),
 				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					// countText 由 `schemaNodeCountText` 决定（"200" 还是 "200/5000"）：
+					// 这一层只管画，不再自己 `strconv`——两格口径都在那颗纯函数里。
 					label := desc
-					if count > 0 {
+					if countText != "" {
 						if label != "" {
 							label += "  "
 						}
-						label += strconv.Itoa(count)
+						label += countText
 					}
 					if label == "" {
 						return gio.Dimensions{}

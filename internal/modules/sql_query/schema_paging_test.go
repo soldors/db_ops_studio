@@ -514,3 +514,232 @@ func pagingRoot(children ...*SchemaNode) *SchemaNode {
 	root.Children = []*SchemaNode{conn}
 	return root
 }
+
+// ---------- P1（§6.28.1「只报不改」那一格，本笔补）：带窗口的查询必须有全序 ----------
+
+// sortAndWindowFragments 把一条分页语句切成「排序片段」（`ORDER BY …`）与「窗口片段」
+// （`OFFSET …`／`LIMIT …` 起到句尾）。缺排序就当场把整条语句打出来：这一层的价值正在
+// "哪一路没排序"要点名得出来。
+func sortAndWindowFragments(t *testing.T, label, query string) (string, string) {
+	t.Helper()
+	ord := strings.Index(query, "ORDER BY ")
+	if ord < 0 {
+		t.Fatalf("%s 的分页语句没有 ORDER BY——没有排序的窗口在四家都是未定义顺序，同一台库上连点两次「加载更多」会重复拿到同一条、或永远漏掉另一条：\n%s", label, query)
+	}
+	rest := query[ord:]
+	cut := -1
+	for _, kw := range []string{" OFFSET ", " LIMIT "} {
+		if i := strings.Index(rest, kw); i >= 0 && (cut < 0 || i < cut) {
+			cut = i
+		}
+	}
+	if cut < 0 {
+		return rest, ""
+	}
+	return rest[:cut], rest[cut:]
+}
+
+// pagingWindowArgs 从绑定值尾巴读出（offset, limit）。PG 的 `LIMIT $n OFFSET $m` 绑的是
+// (limit, offset)，其余三家是 (offset, limit)——这一家之内的顺序由 TestPageClausePerDialect
+// 钉，这里只把两种读法归一，好让"两窗接着数"那条断言写得下去。
+func pagingWindowArgs(typ config.ProfileType, args []driver.Value) (int64, int64, bool) {
+	if len(args) < 2 {
+		return 0, 0, false
+	}
+	first, ok1 := args[len(args)-2].(int64)
+	second, ok2 := args[len(args)-1].(int64)
+	if !ok1 || !ok2 {
+		return 0, 0, false
+	}
+	if typ == config.ProfilePostgres {
+		return second, first, true
+	}
+	return first, second, true
+}
+
+// nameConditionColumn 把名字条件那一列从语句里**读出来**，而不是在闸门里手抄一份期望表：
+// 四家的形状是 `LOWER(col) LIKE LOWER(…)`／`col ILIKE $n …`，列名就在 LIKE/ILIKE 的左半边。
+//
+// 左半边是**整条前缀**（`… WHERE n.nspname = $1 AND c.relname`），不是孤零零的列名：
+// 套了 `LOWER(…)` 的那三家取括号里的原式，PG 这一家要往回扫出最后一个标识符段。
+func nameConditionColumn(t *testing.T, label, query string) string {
+	t.Helper()
+	idx := strings.Index(query, " LIKE ")
+	if idx < 0 {
+		idx = strings.Index(query, " ILIKE ")
+	}
+	if idx < 0 {
+		t.Fatalf("%s 的搜索档语句里没有名字条件：\n%s", label, query)
+	}
+	left := strings.TrimRight(query[:idx], " ")
+	if strings.HasSuffix(left, ")") {
+		open := strings.LastIndexByte(left, '(')
+		if open < 0 {
+			t.Fatalf("%s 的名字条件左半边不成形状：%q", label, left)
+		}
+		return strings.TrimSpace(left[open+1 : len(left)-1])
+	}
+	end := len(left)
+	for end > 0 && isColumnNameByte(left[end-1]) {
+		end--
+	}
+	if end == len(left) {
+		t.Fatalf("%s 读不出名字条件那一列：%q", label, left)
+	}
+	return left[end:]
+}
+
+func isColumnNameByte(b byte) bool {
+	return b == '.' || b == '_' || b == '$' ||
+		(b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+// TestEveryPagedCategoryQuerySortsItsWindow 是这一笔的主闸：23 档分类各自跑**真**装载器，
+// 窗口是活的（Limit>0）时发出去的语句就必须有 `ORDER BY`，并且
+//  1. 排序片段在窗口片段**之前**（拼反了真库上是语法错，界面上是"这一档打不开"）；
+//  2. 搜索档还要多一句：排序键落在**名字条件那一列**上（否则逐页翻与搜索翻是两套序）；
+//  3. 排序键不许躺在取数出处 `src.from` 里（那一段与总数查询共用，带上 ORDER BY 就把 COUNT 写坏了）。
+//
+// §6.28 那 14 道对账看不见这一格：对账允许出处之后直接跟 `OFFSET`／`LIMIT`，而"没有排序的
+// 窗口"恰恰就是那个形状（五颗装载器正是这么漏的）。
+func TestEveryPagedCategoryQuerySortsItsWindow(t *testing.T) {
+	closeLoggersForTest(t)
+	ctx := context.Background()
+	for _, pair := range countGatePairs(t) {
+		for _, pattern := range []string{"", "%abc%"} {
+			label := fmt.Sprintf("%s/%s/搜索=%t", pair.typ, pair.node.NodeType, pattern != "")
+			profile := &config.ConnectionProfile{Name: "分页排序库", Type: pair.typ}
+			v := newTestView()
+			v.serverInfos = map[string]ServerInfo{serverInfoCacheKey(profile): {Family: pair.typ, Major: 15}}
+			drv, db := openMetadataDB(t, []string{"name"})
+			node := pair.node
+
+			src, ok := v.categorySource(node, profile)
+			if !ok {
+				t.Fatalf("%s 在 categorySource 里没有出处", label)
+			}
+			if strings.Contains(src.from, "ORDER BY") {
+				t.Fatalf("%s 把排序键写进了取数出处——总数查询是 `\"SELECT COUNT(*) \"+from`，这会一起带上：\n%s", label, src.from)
+			}
+			if _, _, err := v.loadCategoryPageFor(ctx, db, node, profile, schemaPage{Limit: 2, NamePattern: pattern}); err != nil {
+				t.Fatalf("%s 页查询失败：%v", label, err)
+			}
+			call := lastCall(t, drv)
+			sortFrag, windowFrag := sortAndWindowFragments(t, label, call.query)
+			if windowFrag == "" {
+				t.Fatalf("%s 要了一页却没发出分页片段：\n%s", label, call.query)
+			}
+			if pattern != "" {
+				if column := nameConditionColumn(t, label, call.query); !strings.Contains(sortFrag, column) {
+					t.Errorf("%s 的排序键 %q 里不含名字条件那一列 %q：搜索翻页与逐页翻会是两套序", label, sortFrag, column)
+				}
+			}
+			assertPlaceholderArity(t, label, pair.typ, call.query, len(call.args))
+		}
+	}
+}
+
+// TestAdjacentPagingWindowsSortIdenticallyAndAdvance 钉「相邻两窗不重叠、不漏行」里
+// **离屏能证**的那两半：同一个文件夹连着翻两页（第二次点「加载更多」），
+//  1. 两次发出的排序片段必须**逐字节相同**——两套序之下"第一页末尾"根本不是"第二页开头"；
+//  2. 窗口必须接着数：第二页的 offset 正好前进**整页**（是页大小、不是 +1 探测的那个数），
+//     limit 两边相同。探测那一行要是被算进 offset，每一页都会跳过一条。
+//
+// 第三半（同一套序之下库会不会把并列行分到两窗之间）靠的是排序键得是**全序**，
+// 那一条由 TestTriggerAndSequenceWindowsSortOnTotalKeys 与 §6.28.1 的逐家论证钉；
+// "真库上翻两页不重不漏"仍在 §10.3 实机项里等验。
+func TestAdjacentPagingWindowsSortIdenticallyAndAdvance(t *testing.T) {
+	closeLoggersForTest(t)
+	ctx := context.Background()
+	const pageSize = 2
+	for _, pair := range countGatePairs(t) {
+		label := fmt.Sprintf("%s/%s", pair.typ, pair.node.NodeType)
+		profile := &config.ConnectionProfile{Name: "分页排序库", Type: pair.typ}
+		v := newTestView()
+		v.serverInfos = map[string]ServerInfo{serverInfoCacheKey(profile): {Family: pair.typ, Major: 15}}
+		drv, db := openMetadataDB(t, []string{"name"})
+		node := pair.node
+
+		if _, _, err := v.loadCategoryPageFor(ctx, db, node, profile, schemaPage{Offset: 0, Limit: pageSize}); err != nil {
+			t.Fatalf("%s 第一页失败：%v", label, err)
+		}
+		if _, _, err := v.loadCategoryPageFor(ctx, db, node, profile, schemaPage{Offset: pageSize, Limit: pageSize}); err != nil {
+			t.Fatalf("%s 第二页失败：%v", label, err)
+		}
+		calls := drv.recorded()
+		if len(calls) != 2 {
+			t.Fatalf("%s 应当恰好发两条（第一页 + 第二页），得到 %d 条：%s", label, len(calls), dumpRecorded(calls))
+		}
+		firstSort, firstWindow := sortAndWindowFragments(t, label+" 第一页", calls[0].query)
+		secondSort, secondWindow := sortAndWindowFragments(t, label+" 第二页", calls[1].query)
+		if firstSort != secondSort {
+			t.Errorf("%s 两页的排序片段不是同一段字节（%q / %q）：第二页不是从第一页末尾接着排的", label, firstSort, secondSort)
+		}
+		if firstWindow == "" || secondWindow == "" {
+			t.Fatalf("%s 有一页没发出窗口：第一页 %q / 第二页 %q", label, firstWindow, secondWindow)
+		}
+		off1, lim1, ok1 := pagingWindowArgs(pair.typ, calls[0].args)
+		off2, lim2, ok2 := pagingWindowArgs(pair.typ, calls[1].args)
+		if !ok1 || !ok2 {
+			t.Fatalf("%s 读不出窗口绑定值：%v / %v", label, calls[0].args, calls[1].args)
+		}
+		if off1 != 0 || lim1 != int64(pageSize+1) {
+			t.Errorf("%s 第一页窗口 = (offset %d, limit %d), want (0, %d)（limit 是 +1 探测）", label, off1, lim1, pageSize+1)
+		}
+		if off2 != int64(pageSize) || lim2 != int64(pageSize+1) {
+			t.Errorf("%s 第二页窗口 = (offset %d, limit %d), want (%d, %d)：offset 要按整页前进，多取那一行不算", label, off2, lim2, pageSize, pageSize+1)
+		}
+	}
+}
+
+// TestTriggerAndSequenceWindowsSortOnTotalKeys 是那七颗触发器／序列装载器的**全序**期望表。
+// 排序键只有名字一列时，"并列行"照样会在两窗之间乱跳，所以这一格要钉的是
+// **名字之外还得有能定序的那一列**——逐家的理由写在 schema_triggers_sequences.go 文件头。
+//
+// 表里的期望值是从**发出去的语句**里切出来的（不是从源码读），所以改投影/改方言写法都会
+// 在这里现形；表本身漏一档由最后那条"名单对不上就红"兜住。
+func TestTriggerAndSequenceWindowsSortOnTotalKeys(t *testing.T) {
+	closeLoggersForTest(t)
+	ctx := context.Background()
+	wants := map[string]string{
+		"mssql/triggers":       "ORDER BY t.name, t.object_id",
+		"mssql/sequences":      "ORDER BY q.name, q.object_id",
+		"oracle/triggers":      "ORDER BY TRIGGER_NAME, TABLE_NAME",
+		"oracle/sequences":     "ORDER BY SEQUENCE_NAME",
+		"mysql/triggers":       "ORDER BY TRIGGER_NAME",
+		"postgresql/triggers":  "ORDER BY c.relname, t.tgname, t.oid",
+		"postgresql/sequences": "ORDER BY c.relname",
+	}
+	seen := map[string]bool{}
+	for _, pair := range countGatePairs(t) {
+		label := fmt.Sprintf("%s/%s", pair.typ, pair.node.NodeType)
+		want, hit := wants[label]
+		if !hit {
+			continue
+		}
+		seen[label] = true
+		profile := &config.ConnectionProfile{Name: "分页排序库", Type: pair.typ}
+		v := newTestView()
+		v.serverInfos = map[string]ServerInfo{serverInfoCacheKey(profile): {Family: pair.typ, Major: 15}}
+		drv, db := openMetadataDB(t, []string{"name"})
+		if _, _, err := v.loadCategoryPageFor(ctx, db, pair.node, profile, schemaPage{Limit: 2}); err != nil {
+			t.Fatalf("%s 页查询失败：%v", label, err)
+		}
+		call := lastCall(t, drv)
+		sortFrag, _ := sortAndWindowFragments(t, label, call.query)
+		// 逐字节比期望值：并列行被谁定死就写在这串里（只有名字一列时，同名两行在两窗之间的
+		// 先后由执行计划决定），期望值改了、代码没跟着改，这里就红。
+		if sortFrag != want {
+			t.Errorf("%s 的排序片段 = %q, want %q\n整条语句：%s", label, sortFrag, want, call.query)
+		}
+	}
+	if len(seen) != len(wants) {
+		var missing []string
+		for label := range wants {
+			if !seen[label] {
+				missing = append(missing, label)
+			}
+		}
+		t.Fatalf("全序期望表里有 %d 档没跑到（分类名单与期望表分叉了）：%v", len(wants)-len(seen), missing)
+	}
+}

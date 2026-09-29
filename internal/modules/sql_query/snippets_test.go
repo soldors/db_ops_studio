@@ -22,7 +22,7 @@ import (
 )
 
 // §6.19.5 闸门：模板匹配真值、展开落点、跨帧按键与鼠标、三条负对照、
-// Esc 抑制仍然有效、窄窗第 5 颗按钮可见。
+// Esc 抑制仍然有效、窄窗下那一排工具栏按钮逐颗可见（现在七颗，§6.26 加了第 7 颗）。
 
 // snippetFixture 是这些闸门共用的模板集：两条 MSSQL 能用的、一条只给 Oracle 的、
 // 一条只给 MySQL 的中文缩写。
@@ -693,16 +693,16 @@ func (h *completionPopupHarness) firstHits(clicks []*widget.Clickable, width int
 	return hits
 }
 
-// TestSQLToolbarStaysOneRowWhenNarrow 「查询历史」是这条工具栏上的第 6 颗
-// （第 5 颗是「快捷输入模板」，§6.19；第 6 颗见 §6.20 第 10 行的接线）。
+// TestSQLToolbarStaysOneRowWhenNarrow 「查询收藏」是这条工具栏上的第 7 颗
+// （第 5 颗是「快捷输入模板」，§6.19；第 6 颗见 §6.20 第 10 行的接线；第 7 颗见 §6.26 待拍 ②）。
 // Band 不折行、溢出直接被窗口裁掉，所以加一颗的代价要在这儿量出来：
-// 窄档取 `cmd/studio/main.go:115` 的 app.MinSize（960dp），六颗都必须还有命中点，
-// 且**六颗的坐标在两档宽度下逐点相同**——左组是 Rigid 左排，任何一次折行、挤位或
+// 窄档取 `cmd/studio/main.go:115` 的 app.MinSize（960dp），七颗都必须还有命中点，
+// 且**七颗的坐标在两档宽度下逐点相同**——左组是 Rigid 左排，任何一次折行、挤位或
 // 把执行条撑高（VCenterLeft 居中 ⇒ 带一高 y 就动）都会先撞这条。
 // 实测过 720：那一档整条工具栏下移 4px（上面的页签带先折了），低于程序允许的最小
 // 窗口宽，不在支持范围内，不作为闸门。
 func TestSQLToolbarStaysOneRowWhenNarrow(t *testing.T) {
-	names := []string{"执行", "执行计划", "停止", "美化", "快捷输入", "查询历史"}
+	names := []string{"执行", "执行计划", "停止", "美化", "快捷输入", "查询历史", "查询收藏"}
 	var reference []f32.Point
 	for _, width := range []int{1180, 960} {
 		h := newToolbarHarness(t, width)
@@ -713,6 +713,7 @@ func TestSQLToolbarStaysOneRowWhenNarrow(t *testing.T) {
 			h.v.Format.Clicked(),
 			h.v.Snippets.Clicked(),
 			h.v.History.Clicked(),
+			h.v.Favorites.Clicked(),
 		}
 		hits := h.firstHits(clicks, width)
 		for i := 1; i < len(hits); i++ {

@@ -298,26 +298,6 @@ func TestExportDefaultNameAndSuffixRoundTrip(t *testing.T) {
 	}
 }
 
-func TestExportProgressText(t *testing.T) {
-	cases := []struct {
-		done, total int
-		want        string
-	}{
-		{0, 0, "正在导出…"},
-		{0, 3, "正在导出… 0%（0/3 行）"},
-		{1, 3, "正在导出… 33%（1/3 行）"},
-		// 口径 ④：行写完之后不再挂 100%——zip＋改名那一段停不下来，挂着百分比看着像卡死。
-		{3, 3, "正在写入磁盘…"},
-		{9, 3, "正在写入磁盘…"}, // 越界的读数按写完算，不画 300%
-		{-1, 3, "正在导出… 0%（0/3 行）"},
-	}
-	for _, tc := range cases {
-		if got := exportProgressText(tc.done, tc.total); got != tc.want {
-			t.Fatalf("exportProgressText(%d,%d) = %q，期望 %q", tc.done, tc.total, got, tc.want)
-		}
-	}
-}
-
 // TestExportWritersReportEveryRow：三种格式都要逐行回调（进度条才不是摆设）。
 func TestExportWritersReportEveryRow(t *testing.T) {
 	page := &QueryPage{Grid: components.NewDataGrid(nil, nil)}

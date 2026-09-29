@@ -189,14 +189,22 @@ func postgresRelationBadge(relkind string) string {
 	}
 }
 
+// postgresRelationsSource 是「表」／「视图」两档共用的取数出处（`relkind` 白名单是它们
+// 唯一的差别，见 postgresRelationKindsTable/View）。
+func postgresRelationsSource(node *SchemaNode, relKinds []string) schemaSource {
+	return schemaSource{
+		from: fmt.Sprintf(`FROM pg_class c
+INNER JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1 AND c.relkind IN (%s)`, strings.Join(relKinds, ", ")),
+		args:     []interface{}{postgresNodeSchema(node)},
+		hasWhere: true,
+	}
+}
+
 func loadPostgresRelations(ctx context.Context, db *sql.DB, node *SchemaNode, relKinds []string,
 	kind SchemaKind, nodeType string, page schemaPage) ([]*SchemaNode, error) {
-	query := fmt.Sprintf(`SELECT c.relname, c.relkind
-FROM pg_class c
-INNER JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = $1 AND c.relkind IN (%s)`, strings.Join(relKinds, ", "))
-	args := []interface{}{postgresNodeSchema(node)}
-	query, args = appendNameSearch(config.ProfilePostgres, query, "c.relname", page.NamePattern, args)
+	query, args := postgresRelationsSource(node, relKinds).named(config.ProfilePostgres, "c.relname", page.NamePattern)
+	query = "SELECT c.relname, c.relkind\n" + query
 	query += "\nORDER BY c.relname"
 	clause, pageArgs := pageClause(config.ProfilePostgres, page.probe(), len(args)+1)
 	query += clause
@@ -232,6 +240,41 @@ func loadPostgresRoutines(ctx context.Context, db *sql.DB, node *SchemaNode, pro
 	return loadPostgresRoutinesFor(ctx, db, node, procedures, 0, schemaPage{})
 }
 
+// postgresRoutineLegacy 是「这台服务器有没有 prokind」那一档（只问能力表，
+// 不在装载器与出处两处各写一个 `major < 11`）。
+func postgresRoutineLegacy(major int) bool {
+	return !capabilityFor(ServerInfo{Family: config.ProfilePostgres, Major: major}, capRoutineCategories)
+}
+
+// postgresRoutinesSource 是「函数」／「存储过程」两档的取数出处，两档只差 `kindExpr`。
+//
+// 交回 false 只有一种情况：**低版本的「存储过程」**。PG 11 以前没有 `prokind`，那一路压根
+// 没有这种对象（不是读不到），连查询都不发、总数也不数——否则服务器会回 42703，
+// 而界面上多一个"过程这一档打不开"的错误。
+func postgresRoutinesSource(node *SchemaNode, procedures bool, major int) (schemaSource, bool) {
+	legacy := postgresRoutineLegacy(major)
+	if procedures && legacy {
+		return schemaSource{}, false
+	}
+	var kindExpr string
+	switch {
+	case legacy:
+		// PG ≤10：proisagg/proiswindow 还在，prokind 不存在。
+		kindExpr = `(NOT p.proisagg AND NOT p.proiswindow)`
+	case procedures:
+		kindExpr = `p.prokind = 'p'`
+	default:
+		kindExpr = `p.prokind IN ('f','a','w')`
+	}
+	return schemaSource{
+		from: fmt.Sprintf(`FROM pg_proc p
+INNER JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = $1 AND %s`, kindExpr),
+		args:     []interface{}{postgresNodeSchema(node)},
+		hasWhere: true,
+	}, true
+}
+
 // loadPostgresRoutinesFor 是带版本档的那一版（§6.21.15 ②的能力表接线）。
 //
 // PG 10 及以前**没有 prokind 列**（§6.20.18 那条版本事实的反面）：拿 11+ 的写法去查
@@ -241,47 +284,28 @@ func loadPostgresRoutines(ctx context.Context, db *sql.DB, node *SchemaNode, pro
 //
 // major<=0（未知）走现代写法：现状优先，探测不到不该让正常的服务器少东西。
 func loadPostgresRoutinesFor(ctx context.Context, db *sql.DB, node *SchemaNode, procedures bool, major int, page schemaPage) ([]*SchemaNode, error) {
-	// 档位**只问能力表**（不在装载器里另写一个 `major < 11`）：两张嘴说同一件事，
-	// 迟早在改一处时对不上。
-	legacy := !capabilityFor(ServerInfo{Family: config.ProfilePostgres, Major: major}, capRoutineCategories)
-	if procedures && legacy {
+	src, ok := postgresRoutinesSource(node, procedures, major)
+	if !ok {
 		return []*SchemaNode{}, nil
 	}
-	kind := SchemaFunction
-	nodeType := "function"
-	var kindExpr string
-	switch {
-	case legacy:
-		// PG ≤10：proisagg/proiswindow 还在，prokind 不存在。
-		kindExpr = `(NOT p.proisagg AND NOT p.proiswindow)`
-	case procedures:
-		kindExpr = `p.prokind = 'p'`
-		kind = SchemaProcedure
-		nodeType = "procedure"
-	default:
-		kindExpr = `p.prokind IN ('f','a','w')`
+	kind, nodeType := SchemaFunction, "function"
+	if procedures {
+		kind, nodeType = SchemaProcedure, "procedure"
 	}
-	if legacy {
+	projection := "SELECT p.oid, p.proname, pg_get_function_identity_arguments(p.oid), p.prokind\n"
+	if postgresRoutineLegacy(major) {
 		// 低版本那条查询**不选 prokind**（选了会 42703），RoutineKind 交回空串。
-		query := fmt.Sprintf(`SELECT p.oid, p.proname, pg_get_function_identity_arguments(p.oid), ''
-FROM pg_proc p
-INNER JOIN pg_namespace n ON n.oid = p.pronamespace
-WHERE n.nspname = $1 AND %s`, kindExpr)
-		return loadPostgresRoutineRows(ctx, db, node, query, kind, nodeType, page)
+		projection = "SELECT p.oid, p.proname, pg_get_function_identity_arguments(p.oid), ''\n"
 	}
-	query := fmt.Sprintf(`SELECT p.oid, p.proname, pg_get_function_identity_arguments(p.oid), p.prokind
-FROM pg_proc p
-INNER JOIN pg_namespace n ON n.oid = p.pronamespace
-WHERE n.nspname = $1 AND %s`, kindExpr)
-	return loadPostgresRoutineRows(ctx, db, node, query, kind, nodeType, page)
+	return loadPostgresRoutineRows(ctx, db, node, src, projection, kind, nodeType, page)
 }
 
 // loadPostgresRoutineRows 是两条例程查询（现代档／低版本档）的共同尾巴：名字条件、
 // 排序与分页窗口都只在这一处拼，两档不会各拼一份。
-func loadPostgresRoutineRows(ctx context.Context, db *sql.DB, node *SchemaNode, query string,
-	kind SchemaKind, nodeType string, page schemaPage) ([]*SchemaNode, error) {
-	args := []interface{}{postgresNodeSchema(node)}
-	query, args = appendNameSearch(config.ProfilePostgres, query, "p.proname", page.NamePattern, args)
+func loadPostgresRoutineRows(ctx context.Context, db *sql.DB, node *SchemaNode, src schemaSource,
+	projection string, kind SchemaKind, nodeType string, page schemaPage) ([]*SchemaNode, error) {
+	query, args := src.named(config.ProfilePostgres, "p.proname", page.NamePattern)
+	query = projection + query
 	query += "\nORDER BY p.proname, p.oid"
 	clause, pageArgs := pageClause(config.ProfilePostgres, page.probe(), len(args)+1)
 	query += clause

@@ -240,6 +240,42 @@ type execProcedureCall struct {
 	Profile *config.ConnectionProfile
 	Object  string // 已按方言加好引号的限定名
 	Params  []*execProcParam
+	// hideValues 只由 masked() 打开：**只给历史库看**的那一份脚本，把实参值换成 ?。
+	// 它是这份结构体里唯一一个"改文案不改形状"的开关——脚本的骨架（DECLARE／EXEC／CALL／
+	// 回读那几句、形参名与顺序、类型 cast）一字不动，值一律不出现。参数值按 §6.20.19
+	// 口径 1 一次都不落盘，而 history.db 是明文 SQLite，不是加密的。
+	hideValues bool
+}
+
+// procedureHistoryMask 是历史脚本里替掉实参值的那一枚占位符。
+//
+// 刻意选一个**四家库里都跑不通**的记号：这一行是账本，不是一份能直接重跑的脚本。
+// 用 NULL 或空串当占位会把"忘了填值"变成"带着错值执行"——而对有写操作的过程，
+// 那是一次改了数据的误执行。`?` 让盲目点执行的人立刻收到一句语法错误。
+const procedureHistoryMask = "?"
+
+// masked 交回一份「只写进历史」的调用副本（值接收者 ⇒ 原对象一字不改）。
+//
+// **必须在 UI 线程上调**：它读的是 param.Value 这些界面上的活对象，协程里读既可能读到
+// 用户已经改过的值，也与「把输入拍成快照再带进协程」那条纪律冲突（同 startQueryRun）。
+func (call execProcedureCall) masked() execProcedureCall {
+	call.hideValues = true
+	return call
+}
+
+// procedureLiteral 是脚本生成那四条路径上唯一的取字面量入口：hideValues 打开就交回 ?，
+// 否则交回与「复制脚本／在查询页签中打开」完全相同的那一份字面量。
+//
+// 走同一个入口而不是另写一个"抹值函数"，为的是让"历史里的那句"和"当时跑出去的那句"
+// 只剩"值"这一处差别；执行那几条路径（runProcedureCall / runProcedureMySQL /
+// oracleBlock）不经过这里，永远拿到真值。
+func (call execProcedureCall) procedureLiteral(param *execProcParam) (string, error) {
+	if call.hideValues {
+		return procedureHistoryMask, nil
+	}
+	// 预览／复制／送进页签／历史那四份按默认档，与切分器共用同一套字符串边界的假设
+	// （§6.20.13 口径 2）；真执行那一条才按会话自己的 @@sql_mode 分档。
+	return execProcLiteral(call.profileType(), param, false)
 }
 
 func (call execProcedureCall) profileType() config.ProfileType {
@@ -305,7 +341,7 @@ func (call execProcedureCall) mssqlScript() (string, error) {
 	var declares []string
 	var arguments []string
 	for _, param := range call.Params {
-		literal, err := execProcLiteral(call.profileType(), param, false)
+		literal, err := call.procedureLiteral(param)
 		if err != nil {
 			return "", err
 		}
@@ -359,7 +395,7 @@ func (call execProcedureCall) oracleBody(useBind bool) (decls []string, statemen
 	var arguments []string
 	slot := 0
 	for _, param := range call.Params {
-		literal, valueErr := execProcLiteral(call.profileType(), param, false)
+		literal, valueErr := call.procedureLiteral(param)
 		if valueErr != nil {
 			return nil, "", nil, valueErr
 		}
@@ -451,9 +487,7 @@ func (call execProcedureCall) mysqlScript() (string, error) {
 	var lines []string
 	var arguments []string
 	for index, param := range call.Params {
-		// 预览／复制／送进页签那一份按默认档，与切分器共用同一套字符串边界的假设（§6.20.13 口径 2）；
-		// 真执行那一条（runProcedureMySQL）才按会话自己的 @@sql_mode 分档。
-		literal, err := execProcLiteral(call.profileType(), param, false)
+		literal, err := call.procedureLiteral(param)
 		if err != nil {
 			return "", err
 		}

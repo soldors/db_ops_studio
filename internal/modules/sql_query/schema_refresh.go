@@ -215,6 +215,7 @@ func (v *View) startNodeRefresh(node *SchemaNode, path string) {
 	node.Loaded = false
 	node.HasMore = false
 	node.Count = 0
+	node.Total = 0
 	node.Children = nil
 	node.Online = false
 	node.Desc = ""

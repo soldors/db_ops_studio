@@ -110,14 +110,98 @@ func TestQueryHistoryConnectionAndStatus(t *testing.T) {
 	}
 }
 
+// TestQueryHistoryScopeForSnapshotsThreeCells 是 #207 的作用域快照闸门。
+//
+// 连接那一格有兜底（没资产时退回执行作用域），库与 Schema **刻意不兜底**：那两格空
+// 代表「用户当时没选，按资产默认」，拿执行作用域去填它就是凭空造一个选择，开回来的
+// 页签会显示一条用户从没选过的库名。
+func TestQueryHistoryScopeForSnapshotsThreeCells(t *testing.T) {
+	got := queryHistoryScopeFor(&config.ConnectionProfile{Name: "HIS 主库"}, "sales", " 门库 ", " 门Schema ")
+	if got.connection != "HIS 主库" || got.database != "门库" || got.schema != "门Schema" {
+		t.Fatalf("快照 = %+v，want 资产名／去空白的两格", got)
+	}
+	got = queryHistoryScopeFor(nil, "sales", "", "")
+	if got.connection != "sales" || got.database != "" || got.schema != "" {
+		t.Fatalf("没资产时 = %+v，want 连接退回作用域、另两格保持空", got)
+	}
+	// 库里填的默认库**不该**被当成页签作用域落库：那是这条连接的常量，每条历史都写它
+	// 就等于把「用户选了哪一格」这个信息淹死在一堆重复值里。
+	got = queryHistoryScopeFor(&config.ConnectionProfile{Name: " ", Database: "资产默认库"}, "", "", "")
+	if got.connection != "" || got.database != "" || got.schema != "" {
+		t.Fatalf("空白资产名／未选两格 = %+v，want 三格全空（不编假名字、不填默认库）", got)
+	}
+}
+
+// TestHistoryScopeSuffixLabels 钉的是状态格那句作用域尾巴。老记录两格全空 ⇒ 空串：
+// 留下「（作用域：）」这种话，界面看着像坏了。
+func TestHistoryScopeSuffixLabels(t *testing.T) {
+	if got := historyScopeSuffix(db.HistoryEntry{}); got != "" {
+		t.Fatalf("老记录（两格全空）= %q，want 空串", got)
+	}
+	if got := historyScopeSuffix(db.HistoryEntry{DatabaseName: "  "}); got != "" {
+		t.Fatalf("只有空白 = %q，want 空串", got)
+	}
+	if got := historyScopeSuffix(db.HistoryEntry{DatabaseName: "sales"}); got != "（作用域：sales）" {
+		t.Fatalf("只带库 = %q", got)
+	}
+	if got := historyScopeSuffix(db.HistoryEntry{SchemaName: "ops"}); got != "（作用域：ops）" {
+		t.Fatalf("只带 Schema = %q", got)
+	}
+	if got := historyScopeSuffix(db.HistoryEntry{DatabaseName: "sales", SchemaName: "ops"}); got != "（作用域：sales · ops）" {
+		t.Fatalf("两格都带 = %q", got)
+	}
+}
+
+// TestLoadHistoryEntryDoesNotBlankInheritedScope 是老记录那一档：一条**没有作用域**的
+// 历史开成新页签时，不许把页签从 newPage 继承来的那一格抹成显式的空选择。
+//
+// 直接调生产那颗 `loadHistoryEntry` 而不是跨帧点行：「谁来调它」已由
+// TestHistoryToolbarOpensDialogAndLoadsEntry 钉住，这里量的是它内部那两道空值守卫。
+func TestLoadHistoryEntryDoesNotBlankInheritedScope(t *testing.T) {
+	v := newTestView()
+	// newPage 把 `v.Schema.Current()` 抄进 page.Database（view.go:3297）——这一格非空
+	// 才让「无条件写空串」这种实现变得看得见：写之前它是继承值，写之后就没了。
+	v.Schema.Options = []string{"继承库"}
+	v.Schema.Selected = 0
+	if got := v.Schema.Current(); got != "继承库" {
+		t.Fatalf("前置：夹具没把工具栏那一格立起来（Current = %q）", got)
+	}
+
+	before := len(v.pages)
+	v.loadHistoryEntry(db.HistoryEntry{
+		ID:        7,
+		Kind:      db.KindSQLQuery,
+		Statement: "SELECT 1",
+		CreatedAt: time.Now(),
+	})
+	if len(v.pages) != before+1 {
+		t.Fatalf("页签数 = %d，want %d", len(v.pages), before+1)
+	}
+	loaded := v.pages[0]
+	if loaded.Database != "继承库" {
+		t.Fatalf("老记录开出来的页签库 = %q，want 保留继承值（空串不该覆盖它）", loaded.Database)
+	}
+	if loaded.Schema != "" {
+		t.Fatalf("老记录开出来的页签 Schema = %q，want 空", loaded.Schema)
+	}
+	if strings.Contains(loaded.Status, "作用域") {
+		t.Fatalf("老记录的状态格出现了作用域字样：%q（看着像界面坏掉）", loaded.Status)
+	}
+}
+
 // TestHistoryStoreRoundTrip 走真 SQLite：写进去的字段读回来一字不差，
 // 清空真的清掉（两段式确认的第二步调的就是它）。
 func TestHistoryStoreRoundTrip(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	resetQueryHistory(t)
 
-	recordQueryHistory("HIS 主库", "SELECT * FROM orders WHERE id = $1", "成功", 7, 12*time.Millisecond)
-	recordQueryHistory("", "BROKEN", "失败: 语法错误", 0, 0)
+	// 两格的夹具**刻意不对称**：一条只填库、另一条只填 Schema。两格同形（都空或都填
+	// 同名值）时「把这两列写反／扫反」的变异是恒绿的——写侧与读侧共用那份列序常量，
+	// 两边一起错就自洽，只有值本身能指出哪一格是哪一格（§6.20.19 那条同一口径）。
+	recordSQLHistory(db.KindSQLQuery, queryHistoryScope{connection: "HIS 主库", database: "sales"},
+		"SELECT * FROM orders WHERE id = $1", "成功", 7, 12*time.Millisecond)
+	recordSQLHistory(db.KindSQLQuery, queryHistoryScope{schema: "archive"},
+		"BROKEN", "失败: 语法错误", 0, 0)
 
 	entries, err := queryHistoryEntries(queryHistoryLimit)
 	if err != nil {
@@ -130,9 +214,17 @@ func TestHistoryStoreRoundTrip(t *testing.T) {
 	if entries[0].Statement != "BROKEN" || entries[0].Status != "失败: 语法错误" {
 		t.Fatalf("最新一条 = %+v", entries[0])
 	}
+	if entries[0].DatabaseName != "" || entries[0].SchemaName != "archive" {
+		t.Fatalf("只填 Schema 那条往返 = 库 %q Schema %q，want 空/archive",
+			entries[0].DatabaseName, entries[0].SchemaName)
+	}
 	latest := entries[1]
 	if latest.ConnectionID != "HIS 主库" || latest.RowsAffected != 7 || latest.DurationMs != 12 {
 		t.Fatalf("字段往返 = %+v", latest)
+	}
+	if latest.DatabaseName != "sales" || latest.SchemaName != "" {
+		t.Fatalf("只填库那条往返 = 库 %q Schema %q，want sales/空",
+			latest.DatabaseName, latest.SchemaName)
 	}
 	if latest.CreatedAt.IsZero() {
 		t.Fatal("时间戳没落库")
@@ -161,6 +253,104 @@ func TestHistoryStoreRoundTrip(t *testing.T) {
 	}
 }
 
+// TestHistoryStoreMigratesLegacySchema 是「补列那一步跑得通」的唯一经验证据：用户机器
+// 上那份 history.db 是 §6.20.19 那一版建的，只有七列，而 `CREATE TABLE IF NOT EXISTS`
+// 对**存在**的表是空操作、不会补列。这里先手写一张旧形状的真表灌一行，再交给
+// OpenHistoryStore 打开——它必须补上两列、老行读得回来、新行写得进去、再开一次不炸。
+//
+// 顺带证伪两件「注释里写着对」的事：
+//   - `pragma_table_info` 在当前这颗纯 Go SQLite 驱动里**真的可用**（不可用时补列直接
+//     报错，症状是历史从此不再记账，而界面只顶着一句读不懂的话）；
+//   - ALTER 给已存在的行填的是 DEFAULT 空串而不是 NULL（NULL 扫进 Go 的 string 会报错，
+//     症状是"升级之后历史列表整片打不开"）。
+func TestHistoryStoreMigratesLegacySchema(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, historyFileName)
+	const legacyDDL = `
+CREATE TABLE history (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind          TEXT    NOT NULL,
+    connection_id TEXT    NOT NULL DEFAULT '',
+    statement     TEXT    NOT NULL DEFAULT '',
+    status        TEXT    NOT NULL DEFAULT '',
+    rows_affected INTEGER NOT NULL DEFAULT 0,
+    duration_ms   INTEGER NOT NULL DEFAULT 0,
+    created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO history (kind, connection_id, statement, status, rows_affected, duration_ms, created_at)
+VALUES ('sql_query', '老库留下的那条', 'SELECT 1', '成功', 1, 3, '2026-09-20 08:00:00');
+`
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(legacyDDL); err != nil {
+		_ = raw.Close()
+		t.Fatalf("造旧库失败: %v", err)
+	}
+	// 负对照：夹具确实是**没有那两列**的旧形状。少了这一句，表本来就有两列时这条
+	// 迁移闸门照样全绿——那等于什么都没测。
+	if _, err := raw.Exec(
+		`INSERT INTO history (kind, database_name, statement) VALUES ('sql_query', 'x', 'SELECT 2')`); err == nil {
+		_ = raw.Close()
+		t.Fatal("夹具造出来的旧库已经有 database_name 列（负对照失效，测不到迁移）")
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("关掉造库句柄: %v", err)
+	}
+
+	store, err := db.OpenHistoryStore(path)
+	if err != nil {
+		t.Fatalf("打开旧库失败（补列那一步没跑通）: %v", err)
+	}
+	entries, err := store.QueryKinds([]db.HistoryKind{db.KindSQLQuery}, 10)
+	if err != nil {
+		_ = store.Close()
+		t.Fatalf("老库读不回来: %v", err)
+	}
+	if len(entries) != 1 {
+		_ = store.Close()
+		t.Fatalf("读到 %d 条，want 1：%+v", len(entries), entries)
+	}
+	if entries[0].Statement != "SELECT 1" || entries[0].ConnectionID != "老库留下的那条" {
+		_ = store.Close()
+		t.Fatalf("老行读回来 = %+v", entries[0])
+	}
+	if entries[0].DatabaseName != "" || entries[0].SchemaName != "" {
+		_ = store.Close()
+		t.Fatalf("老行的两格 = %q / %q，want 空串（ALTER 补的默认值）",
+			entries[0].DatabaseName, entries[0].SchemaName)
+	}
+	// 写侧：缺列时这一句必报 `no such column: database_name`。
+	if err := store.Insert(db.HistoryEntry{Kind: db.KindSQLQuery, ConnectionID: "新的一条",
+		DatabaseName: "sales", SchemaName: "ops", Statement: "SELECT 2",
+		Status: "成功", RowsAffected: 2, DurationMs: 4}); err != nil {
+		_ = store.Close()
+		t.Fatalf("补列之后仍然写不进去: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("关掉第一次的句柄: %v", err)
+	}
+
+	// 幂等：SQLite 没有 ADD COLUMN IF NOT EXISTS，全靠那枚列名探针。探针失效时
+	// 的症状是"这一次能用、重启之后历史彻底读不出来"，所以第二次打开必须独立验。
+	again, err := db.OpenHistoryStore(path)
+	if err != nil {
+		t.Fatalf("第二次打开失败（补列不幂等）: %v", err)
+	}
+	defer again.Close()
+	entries, err = again.QueryKinds([]db.HistoryKind{db.KindSQLQuery}, 10)
+	if err != nil {
+		t.Fatalf("重开之后读不回来: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("重开读到 %d 条，want 2：%+v", len(entries), entries)
+	}
+	if entries[0].DatabaseName != "sales" || entries[0].SchemaName != "ops" {
+		t.Fatalf("新写的两格 = %q / %q，want sales / ops", entries[0].DatabaseName, entries[0].SchemaName)
+	}
+}
+
 // TestQueryHistoryRecordsParametersNotValues 是本项的隐私口径闸门（§6.20.14）：
 // 参数化的值只活在页签内存里，**历史库落的是编辑器里那段脚本原文**。
 // 这里直接断言"库里存的是带占位符的那一段、且值一个字都没有"。
@@ -171,7 +361,7 @@ func TestQueryHistoryRecordsParametersNotValues(t *testing.T) {
 	// 编辑器里那段脚本（用户在页签里看到的就是它），值只在弹窗里存在过。
 	const editorText = "SELECT * FROM patients WHERE mrn = $1"
 	const secret = "住院号-000123"
-	recordQueryHistory("HIS 主库", editorText, "成功", 1, time.Millisecond)
+	recordSQLHistory(db.KindSQLQuery, queryHistoryScope{connection: "HIS 主库"}, editorText, "成功", 1, time.Millisecond)
 
 	entries, err := queryHistoryEntries(queryHistoryLimit)
 	if err != nil {
@@ -198,7 +388,7 @@ func TestQueryHistoryWriteFailureDoesNotAbortRun(t *testing.T) {
 	t.Setenv("APPDATA", blocker)
 	resetQueryHistory(t)
 
-	recordQueryHistory("HIS 主库", "SELECT 1", "成功", 0, time.Millisecond)
+	recordSQLHistory(db.KindSQLQuery, queryHistoryScope{connection: "HIS 主库"}, "SELECT 1", "成功", 0, time.Millisecond)
 	if message := queryHistoryLastError(); message == "" {
 		t.Fatal("库打不开时没有留下任何说明（静默失败）")
 	}
@@ -217,7 +407,10 @@ func TestHistoryToolbarOpensDialogAndLoadsEntry(t *testing.T) {
 	// APPDATA 重新开一个空库，症状是"弹窗里读到 0 条"。
 	h := newToolbarHarness(t, 1180)
 	resetQueryHistory(t)
-	recordQueryHistory("HIS 主库", "SELECT * FROM orders", "成功", 2, 5*time.Millisecond)
+	// 三格都填、且填成互不相同的名字：只断「连接回来了」会让「库与 Schema 写反」
+	// 这种实现照样通过（同一条理由见上面往返用例的夹具口径）。
+	recordSQLHistory(db.KindSQLQuery, queryHistoryScope{connection: "HIS 主库", database: "sales", schema: "archive"},
+		"SELECT * FROM orders", "成功", 2, 5*time.Millisecond)
 	page := h.page
 	page.Editor.SetText("SELECT 现在写的这一条")
 	h.frame()
@@ -257,6 +450,14 @@ func TestHistoryToolbarOpensDialogAndLoadsEntry(t *testing.T) {
 	if loaded.Connection != "HIS 主库" {
 		t.Fatalf("新页签的连接 = %q，want 历史里那条", loaded.Connection)
 	}
+	// #207 的那一格：PG 的 search_path 落在 page.Schema 上，回填漏了这一格的症状是
+	// 「换了个库之后所有非限定名都查不到」，而界面看着一切正常（§6.14.1 ③）。
+	if loaded.Database != "sales" {
+		t.Fatalf("新页签的库 = %q，want 历史里那条", loaded.Database)
+	}
+	if loaded.Schema != "archive" {
+		t.Fatalf("新页签的 Schema = %q，want 历史里那条（这一格漏填＝PG 丢 search_path）", loaded.Schema)
+	}
 	if page.Editor.Text() != "SELECT 现在写的这一条" {
 		t.Fatalf("当前页签被改动了：%q", page.Editor.Text())
 	}
@@ -284,7 +485,7 @@ func TestHistoryDialogEscapeAndClear(t *testing.T) {
 		t.Fatal("Esc 没关掉查询历史弹窗")
 	}
 
-	recordQueryHistory("HIS 主库", "SELECT 1", "成功", 0, time.Millisecond)
+	recordSQLHistory(db.KindSQLQuery, queryHistoryScope{connection: "HIS 主库"}, "SELECT 1", "成功", 0, time.Millisecond)
 	h.v.openHistoryDialog()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && len(h.v.historyEntries) == 0 {
@@ -302,7 +503,7 @@ func TestHistoryDialogEscapeAndClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(entries) != 1 {
-		t.Fatalf("第一下就把历史删了（应当只改口）：%d 条", len(entries))
+		t.Fatalf("第一下就把历史删了（应当只改口）：%d 条 %+v", len(entries), entries)
 	}
 	h.clickToolbar(clearBtn)
 	if h.v.historyClearArmed {
@@ -338,16 +539,10 @@ func (h *completionPopupHarness) revealButton(click *widget.Clickable) f32.Point
 	return f32.Point{}
 }
 
-// clickToolbar 在给定坐标上走一次按下/松开（两帧之间必须各落一帧，见 §6.8 夹具规则）。
+// clickToolbar 在给定坐标上走一次按下/松开。时序与 clickAt 完全一致（工具栏与弹窗
+// 里的控件对帧的要求没有区别），所以这里只做别名，不再抄第二遍那段排队代码。
 func (h *completionPopupHarness) clickToolbar(p f32.Point) {
-	h.t.Helper()
-	h.r.Queue(pointer.Event{Kind: pointer.Move, Position: p, Source: pointer.Mouse})
-	h.frame()
-	h.r.Queue(pointer.Event{Kind: pointer.Press, Position: p, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary})
-	h.frame()
-	h.r.Queue(pointer.Event{Kind: pointer.Release, Position: p, Source: pointer.Mouse})
-	h.frame()
-	h.frame()
+	h.clickAt(p)
 }
 
 // revealInDialog 在弹窗矩形里扫出一颗控件的命中点。弹窗 760×460 居中于 1180×760，
@@ -369,28 +564,16 @@ func (h *completionPopupHarness) revealInDialog(click *widget.Clickable) f32.Poi
 }
 
 // revealHistoryRow 扫出弹窗列表里第一行的可点坐标（弹窗居中，行在列表顶端）。
+// 行号那一档在 #208 里泛化成了 `revealHistoryRowAt`（history_kinds_test.go），这里只做别名，
+// 不再抄第二遍那段扫描范围——两遍抄出来的矩形会各自漂。
 func (h *completionPopupHarness) revealHistoryRow() f32.Point {
 	h.t.Helper()
-	// 弹窗宽 760、高 460，居中于 1180×760 的窗口；列表体在标题带（约 44dp）之下、
-	// 内衬 12dp 之后，再往下 40dp 是表头带，第一行在表头之下。
-	const cx, cy = 1180 / 2, 760 / 2
-	for y := cy - 460/2 + 90; y < cy+460/2-40; y += 4 {
-		for x := cx - 760/2 + 40; x < cx+760/2-40; x += 8 {
-			p := f32.Pt(float32(x), float32(y))
-			h.r.Queue(pointer.Event{Kind: pointer.Move, Position: p, Source: pointer.Mouse})
-			h.frame()
-			if len(h.v.historyRows) > 0 && h.v.historyRows[0].click.Hovered() {
-				return p
-			}
-		}
-	}
-	h.t.Fatal("弹窗列表里扫不到第一行的命中点")
-	return f32.Point{}
+	return h.revealHistoryRowAt(0)
 }
 
 // TestQueryRunRecordsHistoryRow 是这一批的**接线闸门**：走一次真的 startQueryRun
 // （页签、会话、执行协程、回投全都在），断言历史库里落下的正是编辑器那段脚本原文
-// 与页签连的那个资产名。只测 recordQueryHistory 本体是不够的——"谁在什么时候调它"
+// 与页签连的那个资产名。只测 recordSQLHistory 本体是不够的——"谁在什么时候调它"
 // 才是接线，而 `req.script.Text` 是编辑器原文（不是把参数值填进去之后的 SQL）。
 func TestQueryRunRecordsHistoryRow(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
@@ -411,6 +594,10 @@ func TestQueryRunRecordsHistoryRow(t *testing.T) {
 	t.Cleanup(func() { h.v.dropSession(h.page.sess, "test_end") })
 	profile := &config.ConnectionProfile{Name: "历史闸门库", Type: config.ProfileMySQL}
 	const script = "SELECT n FROM patients WHERE mrn = ?"
+	// 页签上那两格填成**两个不同的名字**：这一条钉的是「谁把哪一格交给谁」，
+	// 两格同值时「实参写反」这种变异读回来照样对得上。
+	h.page.Database = "门库"
+	h.page.Schema = "门Schema"
 
 	h.v.startQueryRun(queryRunRequest{
 		page:    h.page,
@@ -443,6 +630,10 @@ func TestQueryRunRecordsHistoryRow(t *testing.T) {
 	if entry.ConnectionID != "历史闸门库" {
 		t.Fatalf("落库连接 = %q，want 页签连的资产名", entry.ConnectionID)
 	}
+	if entry.DatabaseName != "门库" || entry.SchemaName != "门Schema" {
+		t.Fatalf("落库作用域 = 库 %q Schema %q，want 页签上那两格门库／门Schema",
+			entry.DatabaseName, entry.SchemaName)
+	}
 	if strings.Contains(entry.Statement, "gate-not-a-secret") {
 		t.Fatalf("连接串或参数值进了历史：%q", entry.Statement)
 	}
@@ -455,7 +646,7 @@ func TestShutdownClosesHistoryDB(t *testing.T) {
 	// 再往它的目录里写"——反过来写进的是另一个目录，重开后读到的是空库。
 	h := newQueryHarness(t, 1)
 	resetQueryHistory(t)
-	recordQueryHistory("HIS 主库", "SELECT 1", "成功", 0, time.Millisecond)
+	recordSQLHistory(db.KindSQLQuery, queryHistoryScope{connection: "HIS 主库"}, "SELECT 1", "成功", 0, time.Millisecond)
 	if _, err := queryHistoryEntries(1); err != nil {
 		t.Fatalf("前置：库没打开: %v", err)
 	}

@@ -20,6 +20,7 @@ import (
 	"gioui.org/widget/material"
 
 	"db_ops_studio/internal/config"
+	"db_ops_studio/internal/db"
 	"db_ops_studio/internal/ui/components"
 	"db_ops_studio/internal/ui/icons"
 	"db_ops_studio/internal/ui/theme"
@@ -288,7 +289,19 @@ func (v *View) openExecProcInTab() {
 	v.setStatus("已在查询页签中打开 " + page.Title)
 }
 
+// procedureCaller 是「把这一次弹窗调用跑出去」那一步的注入点，只为闸门而设。
+//
+// 有了它，测试就能整条走真实接线（UI 线程拍快照 → 执行 → 落历史），而不是在测试里
+// 另抄一遍参数拼装：§6.20.14 变异 ⑨ 那一条教训——闸门在自己家里重抄生产接线，
+// 生产坏了闸门照绿。签名与 runProcedureCall 逐字相同，所以真函数直接当值传进来。
+type procedureCaller func(ctx context.Context, driver, dsn string, profile *config.ConnectionProfile,
+	databaseName string, call execProcedureCall, limit int) (execProcedureOutcome, error)
+
 func (v *View) runExecProcedure() {
+	v.runExecProcedureWith(runProcedureCall)
+}
+
+func (v *View) runExecProcedureWith(run procedureCaller) {
 	if v.execProcBusy || v.execProcProfile == nil {
 		return
 	}
@@ -306,6 +319,12 @@ func (v *View) runExecProcedure() {
 	call := execProcedureCall{Profile: v.execProcProfile, Object: v.execProcObject, Params: params}
 	objectName := schemaObjectLeafName(v.execProcNode)
 	databaseName := v.execProcDatabase
+	// 历史那一行的两个输入也在 UI 线程拍成快照：masked() 读的是 param.Value 这些活对象，
+	// 协程里回头再读就成了"执行完之后又去看界面"——这会儿用户已经把参数改过了。
+	// 建不出脚本（只有"不支持的方言"这一种可能）时**宁可少一行账，也不写一句假脚本**，
+	// 所以错误留着往下判，不去挤 execProcError：那一句是给人看的执行报错，账本坏了不该拦执行。
+	historyScript, historyScriptErr := call.masked().script()
+	historyScope := procedureHistoryScope(v.execProcNode, v.execProcProfile)
 	v.execProcBusy = true
 	v.execProcError = ""
 	v.execProcMessages = ""
@@ -316,9 +335,15 @@ func (v *View) runExecProcedure() {
 	v.execProcCancel = cancel
 	go func() {
 		started := time.Now()
-		outcome, runErr := runProcedureCall(ctx, driver, dsn, call.Profile, databaseName, call, v.queryRowLimit)
+		outcome, runErr := run(ctx, driver, dsn, call.Profile, databaseName, call, v.queryRowLimit)
 		elapsed := time.Since(started)
 		canceled := ctx.Err() == context.Canceled
+		if historyScriptErr == nil {
+			// 取消与失败都照记一行，状态格沿用 queryHistoryRunStatus 那一档：页签被取消的
+			// 那次也留下一行"context canceled"，两类动作在这一点上口径必须一致。
+			recordSQLHistory(db.KindSQLProcedure, historyScope, historyScript,
+				queryHistoryRunStatus(runErr), int64(len(outcome.Result.Rows)), elapsed)
+		}
 		v.enqueueLoadResult(func() {
 			v.execProcBusy = false
 			v.execProcCancel = nil

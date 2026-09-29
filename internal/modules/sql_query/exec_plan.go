@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"db_ops_studio/internal/config"
+	"db_ops_studio/internal/db"
 )
 
 // 本文件是 §6.20 第 5 项「执行计划（文本版）」的接入口（第一批④）。
@@ -284,8 +285,11 @@ func (v *View) startPlanRun(req queryRunRequest) {
 	// 「执行」与「执行计划」共用同一条页签会话，否则点一下计划就换一条连接，
 	// 而这一页刚 SET 过的会话状态（临时表、NLS_*）会莫名其妙地丢掉。
 	sess := v.sessionFor(page, req.driver, req.dsn, req.profile, req.scope)
+	// 作用域三格同样在 UI 线程拍下（与 startQueryRun 一条纪律）：这一页的库/Schema 就是
+	// 计划里那些非限定名的解析地，不记就等于「从历史开出来的页签跑到别的 Schema」。
+	historyScope := queryHistoryScopeFor(req.profile, req.scope, page.Database, page.Schema)
 
-	go func(page *QueryPage, profile *config.ConnectionProfile, scope string, epoch uint64, sess *pageSession) {
+	go func(page *QueryPage, profile *config.ConnectionProfile, scope string, epoch uint64, sess *pageSession, historyScope queryHistoryScope) {
 		// 谁创建谁释放，与 runQuery 同一条纪律（子 ctx 挂在 lifecycleContext 的
 		// children 表上，只有取消、超时看门狗与 Shutdown 会调这个 cancel）。
 		// 超时档也共用 beginTabRun：只给「执行」挂看门狗的话，这条路径就是
@@ -293,6 +297,11 @@ func (v *View) startPlanRun(req queryRunRequest) {
 		defer run.finish()
 		results, err := v.executePlan(run.ctx, sess, req.driver, req.dsn, plan, profile, scope, rowLimit)
 		duration := time.Since(start)
+		// 查询历史（§6.20.19 未闭合 ③）：取计划也是一次动作，得留下一行。落的是**用户写的那段脚本**
+		// 而不是 EXPLAIN/SHOWPLAN 那份加工品——这一行的用途是"把那条脚本开回来"，
+		// 至于它是被"执行"点的还是被"执行计划"点的，由 kind 说，不由改写语句说。
+		recordSQLHistory(db.KindSQLPlan, historyScope, req.script.Text,
+			queryHistoryRunStatus(err), planResultRows(results), duration)
 		v.enqueueLoadResult(func() {
 			if epoch != page.Epoch {
 				return
@@ -315,7 +324,7 @@ func (v *View) startPlanRun(req queryRunRequest) {
 			}
 			page.Status = v.status
 		})
-	}(page, req.profile, req.scope, run.epoch, sess)
+	}(page, req.profile, req.scope, run.epoch, sess, historyScope)
 }
 
 // executePlan 在这一页的连接上按 req 的顺序把计划取回来。sess 传 nil 时退回一次性连接

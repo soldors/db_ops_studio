@@ -239,9 +239,16 @@ func (call execProcedureCall) pgScript() (string, error) {
 			arguments = append(arguments, "NULL::"+cast)
 			continue
 		}
-		literal, err := pgProcLiteral(param)
-		if err != nil {
-			return "", err
+		// 历史那一份（hideValues）连字面量都不生成：抹值只要一个 ?，不必先按值算一遍
+		// 再丢掉，也不必因为"某个值在 PG 那边算不出合法字面量"就整行记不上账。
+		// `?::text` 与另外三家一样是跑不通的——这一行是账本，不是可重跑的脚本。
+		literal := procedureHistoryMask
+		if !call.hideValues {
+			value, err := pgProcLiteral(param)
+			if err != nil {
+				return "", err
+			}
+			literal = value
 		}
 		arguments = append(arguments, literal+"::"+cast)
 	}

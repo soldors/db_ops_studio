@@ -76,6 +76,14 @@ func (v *View) layoutSQLToolbarContent(gtx gio.Context, th *theme.Theme, page *Q
 					// 打开它不碰数据库，也不该跟着执行状态置灰。
 					return v.History.Layout(gtx, th)
 				}),
+				gio.Rigid(gio.Spacer{Width: unit.Dp(4)}.Layout),
+				gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+					// 「查询收藏」（§6.26）：第七颗，与模板／历史同一族——读的是本地密文件，
+					// 打开它不碰数据库，所以执行中照样可点（口径同 `snippets.go` 那颗）。
+					// 代价写在闸门里：这条 Band 不折行，多一颗就多 30dp，窄档要逐颗量命中点
+					// （`TestSQLToolbarStaysOneRowWhenNarrow`）。
+					return v.Favorites.Layout(gtx, th)
+				}),
 			)
 		}),
 		gio.Rigid(func(gtx gio.Context) gio.Dimensions {

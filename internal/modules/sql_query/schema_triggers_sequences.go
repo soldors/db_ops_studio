@@ -26,21 +26,36 @@ import (
 // （object_id 重建即变，要用得再去 ALL_OBJECTS 捞一条，本批不捞）；**MySQL 给不出**（0）。
 // 本文件把四家的装载器放在一处（而不是像表下子层那样按方言分文件）：它们是同一批
 // 计划里的两条目录，合在一起才看得出"四家各自怎么分流"。
+//
+// 带窗口的查询必须有**全序**（§6.28.1 报出来的那一格，本笔补）：没有 `ORDER BY` 的
+// `OFFSET … FETCH/NEXT`／`LIMIT ?, ?` 在四家都是未定义顺序，同一台库上连点两次「加载更多」
+// 可能重复拿到同一条、也可能永远漏掉另一条。排序键取**名字条件那一列**（搜索翻页才是同一套序），
+// 它在当前查询钉住的范围里不唯一时再补一格 tie-breaker：
+//   - PG 触发器的 `tgname` 只在**一张表**上唯一（同库两个 schema、或同 schema 两张表可以同名）
+//     ⇒ 排 `c.relname, t.tgname, t.oid`；
+//   - MSSQL 的触发器／序列名只在**一个 schema** 里唯一，而数据库级那档跨 schema ⇒ 补 `object_id`；
+//   - PG 序列的 `relname`、MySQL 触发器的 `TRIGGER_NAME`、Oracle 序列名在各自属主范围里本来就唯一；
+//     Oracle 触发器同名只会出现在不同表上 ⇒ 补 `TABLE_NAME`。
+
+// mssqlTriggersSource 是「触发器」的取数出处。`parent_class = 1` 是**固定过滤**，
+// 属于出处的一部分（总数必须数同一件事，§6.28 口径 ①）。
+func mssqlTriggersSource(node *SchemaNode) schemaSource {
+	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
+	src := schemaSource{from: fmt.Sprintf(`FROM %s.sys.triggers t
+INNER JOIN %s.sys.schemas s ON s.schema_id = t.schema_id
+WHERE t.parent_class = 1`, quoted, quoted), hasWhere: true}
+	if node.Schema != "" {
+		src.from += ` AND s.name = @p1`
+		src.args = append(src.args, node.Schema)
+	}
+	return src
+}
 
 // loadMSSQLTriggersPage 列一个 schema 下的表触发器。
 func loadMSSQLTriggersPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 32)
-	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
-	query := fmt.Sprintf(`SELECT s.name + '.' + t.name, t.object_id
-FROM %s.sys.triggers t
-INNER JOIN %s.sys.schemas s ON s.schema_id = t.schema_id
-WHERE t.parent_class = 1`, quoted, quoted)
-	args := make([]interface{}, 0, 4)
-	if node.Schema != "" {
-		query += ` AND s.name = @p1`
-		args = append(args, node.Schema)
-	}
-	query += ` ORDER BY t.name`
+	query, args := mssqlTriggersSource(node).named(config.ProfileMSSQL, "t.name", page.NamePattern)
+	query = "SELECT s.name + '.' + t.name, t.object_id\n" + query + " ORDER BY t.name, t.object_id"
 	clause, pageArgs := pageClause(config.ProfileMSSQL, page.probe(), len(args)+1)
 	query += clause
 	args = append(args, pageArgs...)
@@ -65,19 +80,25 @@ WHERE t.parent_class = 1`, quoted, quoted)
 	return children, rows.Err()
 }
 
+// mssqlSequencesSource 是「序列」的取数出处：schema 过滤是**可选**的（数据库级展开时
+// 没有 schema），WHERE/AND 由 `hasWhere` 判，不再在装载器里手写第二遍。
+func mssqlSequencesSource(node *SchemaNode) schemaSource {
+	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
+	src := schemaSource{from: fmt.Sprintf(`FROM %s.sys.sequences q
+INNER JOIN %s.sys.schemas s ON s.schema_id = q.schema_id`, quoted, quoted)}
+	if node.Schema != "" {
+		src.from += ` WHERE s.name = @p1`
+		src.args = append(src.args, node.Schema)
+		src.hasWhere = true
+	}
+	return src
+}
+
 // loadMSSQLSequencesPage 列一个 schema 下的序列。
 func loadMSSQLSequencesPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 32)
-	quoted := "[" + strings.ReplaceAll(node.Payload, "]", "]]") + "]"
-	query := fmt.Sprintf(`SELECT s.name + '.' + q.name, q.object_id
-FROM %s.sys.sequences q
-INNER JOIN %s.sys.schemas s ON s.schema_id = q.schema_id`, quoted, quoted)
-	args := make([]interface{}, 0, 4)
-	if node.Schema != "" {
-		query += ` WHERE s.name = @p1`
-		args = append(args, node.Schema)
-	}
-	query += ` ORDER BY q.name`
+	query, args := mssqlSequencesSource(node).named(config.ProfileMSSQL, "q.name", page.NamePattern)
+	query = "SELECT s.name + '.' + q.name, q.object_id\n" + query + " ORDER BY q.name, q.object_id"
 	clause, pageArgs := pageClause(config.ProfileMSSQL, page.probe(), len(args)+1)
 	query += clause
 	args = append(args, pageArgs...)
@@ -102,12 +123,16 @@ INNER JOIN %s.sys.schemas s ON s.schema_id = q.schema_id`, quoted, quoted)
 	return children, rows.Err()
 }
 
+func oracleTriggersSource(node *SchemaNode) schemaSource {
+	return schemaSource{from: `FROM ALL_TRIGGERS WHERE OWNER = :1`, args: []interface{}{node.Payload}, hasWhere: true}
+}
+
 // loadOracleTriggersPage 列一个模式下的触发器。`TABLE_NAME` 为空的是模式级／包体级触发器，
 // 照列但标「非表」（见文件头）。
 func loadOracleTriggersPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 32)
-	args := []interface{}{node.Payload}
-	query := `SELECT TRIGGER_NAME, TABLE_NAME FROM ALL_TRIGGERS WHERE OWNER = :1`
+	query, args := oracleTriggersSource(node).named(config.ProfileOracle, "TRIGGER_NAME", page.NamePattern)
+	query = "SELECT TRIGGER_NAME, TABLE_NAME " + query + " ORDER BY TRIGGER_NAME, TABLE_NAME"
 	clause, pageArgs := pageClause(config.ProfileOracle, page.probe(), len(args)+1)
 	query += clause
 	args = append(args, pageArgs...)
@@ -142,10 +167,14 @@ func loadOracleTriggersPage(ctx context.Context, db *sql.DB, node *SchemaNode, p
 //
 // 注意列名：`ALL_SEQUENCES` 的属主列叫 **`SEQUENCE_OWNER`**，不是别的视图那样的 `OWNER`
 // （写成 OWNER 会直接 ORA-00904，而这条查询平时只在真机上跑，只有实机能撞出来）。
+func oracleSequencesSource(node *SchemaNode) schemaSource {
+	return schemaSource{from: `FROM ALL_SEQUENCES WHERE SEQUENCE_OWNER = :1`, args: []interface{}{node.Payload}, hasWhere: true}
+}
+
 func loadOracleSequencesPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	children := make([]*SchemaNode, 0, 32)
-	args := []interface{}{node.Payload}
-	query := `SELECT SEQUENCE_NAME FROM ALL_SEQUENCES WHERE SEQUENCE_OWNER = :1`
+	query, args := oracleSequencesSource(node).named(config.ProfileOracle, "SEQUENCE_NAME", page.NamePattern)
+	query = "SELECT SEQUENCE_NAME " + query + " ORDER BY SEQUENCE_NAME"
 	clause, pageArgs := pageClause(config.ProfileOracle, page.probe(), len(args)+1)
 	query += clause
 	args = append(args, pageArgs...)
@@ -167,14 +196,21 @@ func loadOracleSequencesPage(ctx context.Context, db *sql.DB, node *SchemaNode, 
 	return children, rows.Err()
 }
 
+func mysqlTriggersSource(node *SchemaNode) schemaSource {
+	return schemaSource{
+		from: `FROM information_schema.TRIGGERS
+WHERE TRIGGER_SCHEMA = ?`,
+		args:     []interface{}{mysqlObjectDatabase(node)},
+		hasWhere: true,
+	}
+}
+
 // loadMySQLTriggersPage 列一个库下的触发器。MySQL 给不出数值对象 ID（§6.21.2），ObjectID 留 0。
 // 行右端带上「何时·事件·表」三段，这是这一家目录里现成最有用的一列。
 func loadMySQLTriggersPage(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
 	database := mysqlObjectDatabase(node)
-	query := `SELECT TRIGGER_NAME, ACTION_TIMING, EVENT_MANIPULATION, EVENT_OBJECT_TABLE
-FROM information_schema.TRIGGERS
-WHERE TRIGGER_SCHEMA = ?`
-	args := []interface{}{database}
+	query, args := mysqlTriggersSource(node).named(config.ProfileMySQL, "TRIGGER_NAME", page.NamePattern)
+	query = "SELECT TRIGGER_NAME, ACTION_TIMING, EVENT_MANIPULATION, EVENT_OBJECT_TABLE\n" + query + " ORDER BY TRIGGER_NAME"
 	clause, pageArgs := pageClause(config.ProfileMySQL, page.probe(), len(args)+1)
 	query += clause
 	args = append(args, pageArgs...)
@@ -203,14 +239,21 @@ WHERE TRIGGER_SCHEMA = ?`
 	return children, rows.Err()
 }
 
-// loadPostgresTriggersFor 列一个 Schema 下的触发器（排掉内部触发器）。
-func loadPostgresTriggersFor(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
-	query := `SELECT c.relname || '.' || t.tgname, t.oid, pg_get_triggerdef(t.oid)
-FROM pg_trigger t
+func postgresTriggersSource(node *SchemaNode) schemaSource {
+	return schemaSource{
+		from: `FROM pg_trigger t
 INNER JOIN pg_class c ON c.oid = t.tgrelid
 INNER JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = $1 AND NOT t.tgisinternal`
-	args := []interface{}{postgresNodeSchema(node)}
+WHERE n.nspname = $1 AND NOT t.tgisinternal`,
+		args:     []interface{}{postgresNodeSchema(node)},
+		hasWhere: true,
+	}
+}
+
+// loadPostgresTriggersFor 列一个 Schema 下的触发器（排掉内部触发器）。
+func loadPostgresTriggersFor(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
+	query, args := postgresTriggersSource(node).named(config.ProfilePostgres, "t.tgname", page.NamePattern)
+	query = "SELECT c.relname || '.' || t.tgname, t.oid, pg_get_triggerdef(t.oid)\n" + query + " ORDER BY c.relname, t.tgname, t.oid"
 	clause, pageArgs := pageClause(config.ProfilePostgres, page.probe(), len(args)+1)
 	query += clause
 	args = append(args, pageArgs...)
@@ -222,13 +265,20 @@ WHERE n.nspname = $1 AND NOT t.tgisinternal`
 	return scanPostgresNamedObjects(rows, node, SchemaTrigger, "trigger")
 }
 
+func postgresSequencesSource(node *SchemaNode) schemaSource {
+	return schemaSource{
+		from: `FROM pg_class c
+INNER JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1 AND c.relkind = 'S'`,
+		args:     []interface{}{postgresNodeSchema(node)},
+		hasWhere: true,
+	}
+}
+
 // loadPostgresSequencesFor 列一个 Schema 下的序列（`relkind = 'S'`）。
 func loadPostgresSequencesFor(ctx context.Context, db *sql.DB, node *SchemaNode, page schemaPage) ([]*SchemaNode, error) {
-	query := `SELECT c.relname, c.oid, ''
-FROM pg_class c
-INNER JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = $1 AND c.relkind = 'S'`
-	args := []interface{}{postgresNodeSchema(node)}
+	query, args := postgresSequencesSource(node).named(config.ProfilePostgres, "c.relname", page.NamePattern)
+	query = "SELECT c.relname, c.oid, ''\n" + query + " ORDER BY c.relname"
 	clause, pageArgs := pageClause(config.ProfilePostgres, page.probe(), len(args)+1)
 	query += clause
 	args = append(args, pageArgs...)

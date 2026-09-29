@@ -27,8 +27,13 @@ import (
 
 // historyRow 是历史列表一行的控件。行内动作按**下标**定位是安全的：
 // 这份列表在弹窗打开期间只会被"清空"整体换掉（那时行控件也一起重建）。
+//
+// star 是 §6.26 那一颗「收进收藏」。它是行内动作，所以判定收没收过按**语句原文**
+// （`sqlFavoriteBodyIndex`）而不是按下标或按行控件：下标在清空、重读、翻页之后会换人，
+// 而行控件本来就跟着 entries 复用。
 type historyRow struct {
 	click widget.Clickable
+	star  widget.Clickable
 }
 
 // 列表的定宽列；弹性列是语句预览，它吃掉剩下的一切。
@@ -37,6 +42,7 @@ const (
 	historyStatusColumn   = unit.Dp(120)
 	historyRowsColumn     = unit.Dp(64)
 	historyDurationColumn = unit.Dp(72)
+	historyStarColumn     = unit.Dp(28)
 )
 
 // historyLoadResult 是后台读历史的结果（读盘在协程里做，回收在 Layout 里做）。
@@ -134,9 +140,19 @@ func (v *View) loadHistoryEntry(entry db.HistoryEntry) {
 	if entry.ConnectionID != "" {
 		page.Connection = entry.ConnectionID
 	}
+	// 库与 Schema 也照那条历史回填（§6.26.1 未闭合 ② 点名的就是这一格）：PG 的
+	// search_path 住在 `page.Schema` 上，只回填连接等于把「这段脚本里的非限定名当时
+	// 解析到哪个 Schema」丢掉——数据对、执行对，但开出来的页签跑的是另一个库里的同名表。
+	// 空串刻意**不写**：那是「用户当时没选，按资产默认」，写进去会把页签钉成一个显式的空选择。
+	if entry.DatabaseName != "" {
+		page.Database = entry.DatabaseName
+	}
+	if entry.SchemaName != "" {
+		page.Schema = entry.SchemaName
+	}
 	v.syncDatabaseOptions()
 	v.syncEnvironmentSelection()
-	page.Status = "来自查询历史：" + historyTimeLabel(entry)
+	page.Status = "来自查询历史：" + historyTimeLabel(entry) + historyScopeSuffix(entry) + historyOpenHint(entry)
 	v.closeHistoryDialog()
 	v.setStatus("已在查询页签中打开 " + page.Title)
 }
@@ -229,7 +245,7 @@ func (v *View) layoutHistoryModal(gtx gio.Context, th *theme.Theme) gio.Dimensio
 }
 
 func (v *View) layoutHistoryHeader(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	hint := "最近 " + strconv.Itoa(len(v.historyEntries)) + " 条（最多 " + strconv.Itoa(queryHistoryLimit) + " 条）：点一行把那段脚本开成新页签"
+	hint := "最近 " + strconv.Itoa(len(v.historyEntries)) + " 条（最多 " + strconv.Itoa(queryHistoryLimit) + " 条）：点一行把那段脚本开成新页签，行末 ☆ 收进收藏"
 	if v.historyLoading {
 		hint = "正在读取历史…"
 	}
@@ -279,7 +295,7 @@ func (v *View) layoutHistoryList(gtx gio.Context, th *theme.Theme) gio.Dimension
 }
 
 func (v *View) layoutHistoryEmptyList(gtx gio.Context, th *theme.Theme) gio.Dimensions {
-	message := "还没有查询历史。\n\n在查询页签里执行一条脚本，这里就会出现一行：\n点它能把那段脚本重新开成一个新页签。"
+	message := "还没有查询历史。\n\n执行一条脚本、查看执行计划或调用一次存储过程，这里就会出现一行：\n点它能把那段脚本重新开成一个新页签。"
 	if v.historyLoading {
 		message = "正在读取历史…"
 	}
@@ -306,6 +322,9 @@ func (v *View) layoutHistoryListHead(gtx gio.Context, th *theme.Theme) gio.Dimen
 				lbl.MaxLines = 1
 				return gio.Inset{Left: unit.Dp(8)}.Layout(gtx, lbl.Layout)
 			}),
+			// 表头那一格是空的，但宽度必须与行末那颗星同档（historyStarColumn）：
+			// 少这一格，弹性列会把星挤出弹窗右边界，而它读起来像"历史不能收收藏"。
+			gio.Rigid(historyHeadCell(th, "", historyStarColumn)),
 		)
 	})
 }
@@ -328,7 +347,16 @@ func (v *View) layoutHistoryRow(gtx gio.Context, th *theme.Theme, entry db.Histo
 	// Clicked 必须在 Layout **之前**读：Clickable.Layout 内部第一件事就是把本帧的
 	// 点击事件排空（它忽略返回值），写在闭包里读到的永远是 false
 	// ——与快捷输入模板列表那一行同一个写法（snippet_dialog.go:335）。
-	if row.click.Clicked(gtx) {
+	//
+	// 星那颗排在整行那颗**之前**判，且整行那颗走 `else if`：一条按下会**同时**进
+	// 父子两块的 Clickable（Gio 的消歧规则只在一个设了 Grab 时才独占，见
+	// `io/pointer/doc.go` 的 Disambiguation 一节），所以「点星不算点行」不是命中区
+	// 自己保证的，是这里用 if/else 排出来的先后——与页签浮层那一行同一形状
+	// （`view.go:4596`）。写成两条独立 if 的症状是「收完收藏还顺手开了个页签」，
+	// 由 `TestHistoryStarCollectsThatRowOnly` 钉住。
+	if row.star.Clicked(gtx) {
+		v.collectHistoryFavorite(entry)
+	} else if row.click.Clicked(gtx) {
 		v.loadHistoryEntry(entry)
 	}
 	return row.click.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
@@ -346,9 +374,31 @@ func (v *View) layoutHistoryRow(gtx gio.Context, th *theme.Theme, entry db.Histo
 					gio.Rigid(historyBodyCell(th, historyDurationLabel(entry), theme.ColorOnSurfaceVariant, historyDurationColumn)),
 					gio.Flexed(1, func(gtx gio.Context) gio.Dimensions {
 						return gio.Inset{Left: unit.Dp(8)}.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
-							lbl := historyLabel(th, historyStatementPreview(entry.Statement, queryHistoryPreviewRunes), theme.ColorOnSurface, theme.FontSmall, font.Normal)
+							lbl := historyLabel(th, historyStatementCell(entry, queryHistoryPreviewRunes), theme.ColorOnSurface, theme.FontSmall, font.Normal)
 							lbl.MaxLines = 1
 							return lbl.Layout(gtx)
+						})
+					}),
+					gio.Rigid(func(gtx gio.Context) gio.Dimensions {
+						// 这颗星画在 `row.click` 的命中区**里面**（一列一格，跟着行走）。
+						// 光靠命中区分不开父子——按下会同时进两块的 Clickable，互斥是
+						// 排版前那条 `if star / else if row` 排的（见本函数开头）。
+						// 闸门是 `TestHistoryStarCollectsThatRowOnly`：点星之后页签数不许动。
+						width := gtx.Dp(historyStarColumn)
+						gtx.Constraints.Min.X = width
+						gtx.Constraints.Max.X = width
+						return row.star.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+							// 悬停与收藏两档都在闭包里读：Clickable.layout 先排空本帧事件
+							// 再调闭包，闭包外读到的是上一帧的真值，悬停底色会慢一帧
+							// （`home/view.go:613-620` 那条同一口径）。
+							bg, ink := favoriteStarTier(row.star.Hovered(), sqlFavoriteBodyIndex(v.favoriteItemsForStars(), entry.Statement) >= 0)
+							return components.RoundedBordered(gtx, bg, color.NRGBA{}, gtx.Dp(theme.RadiusSm), func(gtx gio.Context) gio.Dimensions {
+								return gio.UniformInset(unit.Dp(5)).Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+									return gio.Center.Layout(gtx, func(gtx gio.Context) gio.Dimensions {
+										return icons.Draw(gtx, icons.IconStar, ink, unit.Dp(13))
+									})
+								})
+							})
 						})
 					}),
 				)

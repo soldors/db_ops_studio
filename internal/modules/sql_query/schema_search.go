@@ -77,18 +77,6 @@ func schemaSearchPage(query string) schemaPage {
 	return schemaPage{NamePattern: schemaSearchPattern(query), Limit: schemaSearchHitLimit}
 }
 
-// appendNameSearch 把名字条件追加进**已经有 WHERE 的**装载器语句，并返回新的 SQL 与绑定值。
-// 那些装载器的 WHERE 一定存在（`OWNER = :1`、`TABLE_SCHEMA = ?` 这类），所以只追加 ` AND …`。
-// 两个 MSSQL 装载器（表／视图）的 WHERE 是可选的（schema 为空时没有），它们自己判 WHERE/AND，
-// 不套这颗 helper。
-func appendNameSearch(typ config.ProfileType, query, column, pattern string, args []interface{}) (string, []interface{}) {
-	cond, nameArgs := nameSearchCondition(typ, column, pattern, len(args)+1)
-	if cond == "" {
-		return query, args
-	}
-	return query + " AND " + cond, append(args, nameArgs...)
-}
-
 // clipSearchUpdates 把一批命中按**总数**上限再裁一次，并交回"是否发生过截断"。
 //
 // 为什么单条查询的上限不够：树是按 schema 分叉的，四个分类 × 很多个 schema，每一路都能
@@ -136,7 +124,8 @@ func markSchemaSearchMatches(children []*SchemaNode) {
 // load, scope.allows)` 那一句在别人手里——注入替不掉范围（§6.21.24 的闸门口径）。
 func (v *View) searchRoundLoader(page schemaPage, truncated *bool) schemaSearchLoader {
 	return func(ctx context.Context, node *SchemaNode, profile *config.ConnectionProfile) ([]*SchemaNode, bool) {
-		children, hasMore, err := v.loadNodeChildrenData(ctx, node, profile, page)
+		// 搜索档**不数总数**（口径 ②：命中上限另算），那个返回值直接丢掉。
+		children, hasMore, _, err := v.loadNodeChildrenData(ctx, node, profile, page)
 		if err != nil {
 			return nil, false
 		}

@@ -3,6 +3,7 @@ package sql_query
 import (
 	"image"
 	"testing"
+	"time"
 
 	"gioui.org/f32"
 	"gioui.org/io/input"
@@ -63,7 +64,42 @@ func newQueryHarness(t *testing.T, pages int) *resultPanelHarness {
 	// 两帧：第一帧让 newPage 挂起的 pendingEditorFocus 落地，第二帧进稳定态。
 	h.frame()
 	h.frame()
+	t.Cleanup(h.settleOpenRuns)
 	return h
+}
+
+// settleOpenRuns 在收尾处掐掉本用例里还在跑的执行，并等它们把历史那一行落完。
+//
+// 为什么这一句非做不可：一次执行的那一行账写在**执行协程**里，而这一族用例的前提
+// 常常就是"回来时用例已经结束了"——`TestPlanButtonStaysClickableWhileQueryRuns` 点完
+// 执行立刻断状态栏就返回，两秒后拨号失败才落下那一行。用例一结束 `t.Setenv` 把
+// APPDATA 换成**下一条**用例的临时目录 ⇒ 迟到的那一行落进别人的账本，把后面按条数
+// 断言的用例读成 2 条（实测：`-run 'TestPlanButtonStays…|TestHistoryDialogEscapeAndClear$'`
+// 这一对稳定撞）。与 §6.20.19「端口计数不可归因」是同一个形状。
+//
+// 等的是取消而不是 8 秒超时：黑洞端口上取消几百毫秒内到账（见 settleQuiet 那句实测）。
+// 收尾里只许 Errorf——`t.Fatalf` 在用例结束之后调用会伪装成 panic。
+func (h *resultPanelHarness) settleOpenRuns() {
+	for _, page := range h.v.pages {
+		if page.Running && page.Cancel != nil {
+			page.Cancel()
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		running := false
+		for _, page := range h.v.pages {
+			if page.Running {
+				running = true
+			}
+		}
+		if !running {
+			return
+		}
+		h.frame()
+		time.Sleep(5 * time.Millisecond)
+	}
+	h.t.Error("收尾 5 秒内没等完在跑的执行：迟到的那一行历史会落进下一条用例的账本")
 }
 
 // runQuery 走一遍「查询完成」真正留下的痕迹：结果集 + 页内状态。

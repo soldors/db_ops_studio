@@ -265,6 +265,7 @@ func (v *View) dropPartialPagedBranches() {
 				child.Loaded = false
 				child.Expanded = false
 				child.Count = 0
+				child.Total = 0
 				child.HasMore = false
 				dropped++
 				continue
@@ -304,11 +305,17 @@ func withSchemaMoreRow(folder *SchemaNode, children []*SchemaNode, hasMore bool)
 	if !hasMore || folder == nil {
 		return out
 	}
+	// 「还有 N 条未加载」只有数出总数时才写（口径 ⑤）：数不到就维持原来那一句，
+	// 不写"还有若干条"这种没有数字的话——用户据此判断值不值得翻页，数字才是内容。
+	desc := fmt.Sprintf("已加载 %d 条", len(out))
+	if folder.Total > len(out) {
+		desc += fmt.Sprintf("，还有 %d 条未加载", folder.Total-len(out))
+	}
 	return append(out, &SchemaNode{
 		Name: schemaNodeMoreName, Kind: SchemaFolder, NodeType: schemaNodeMore,
 		Payload: folder.Payload, Database: folder.Database, Schema: folder.Schema,
 		Connection: folder.Connection,
-		Desc:       fmt.Sprintf("已加载 %d 条", len(out)),
+		Desc:       desc,
 	})
 }
 
@@ -378,6 +385,7 @@ func (v *View) startSchemaLoadMore(folder *SchemaNode, folderPath string) {
 		// 能力表说这台服务器不能分页（或探测成"未知"）：那就没有下一页可翻，
 		// 把那一行收掉，别让用户点了没反应。
 		folder.HasMore = false
+		folder.Total = 0
 		folder.Children = withSchemaMoreRow(folder, folder.Children, false)
 		v.invalidateSchemaRows()
 		v.setStatus("该服务器不支持分页加载")
@@ -421,6 +429,11 @@ func (v *View) startSchemaLoadMore(folder *SchemaNode, folderPath string) {
 			assignSchemaConnection(children, folder.Connection)
 			merged := append(append([]*SchemaNode(nil), folder.Children...), children...)
 			folder.HasMore = hasMore
+			if !hasMore {
+				// 翻到头了就把总数收回：这一档的不变量是「Total 只在还有更多时才有意义」。
+				// 留着不清，渲染那两层现在虽然读不到它，改天加一句"共 N 条"就会读到过期值。
+				folder.Total = 0
+			}
 			folder.Children = withSchemaMoreRow(folder, merged, hasMore)
 			folder.Loaded = true
 			folder.Count = countSchemaObjects(folder)
