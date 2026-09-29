@@ -253,6 +253,9 @@ func TestOracleExportMenuRowBelowToolbarExports(t *testing.T) {
 		t.Fatalf("在 x=%.0f、y∈[%d,%d] 内点不到导出菜单的任何一行——弹层又被裁回工具栏里了",
 			export.X, int(theme.ToolbarHeight)+6, int(theme.ToolbarHeight)+110)
 	}
+	// §6.27 之后这一页的写手在协程里，所以「落定了」不等于「点着了那一行」：等排版把回执排空。
+	// 这一条顺带就是「Layout 每帧排空」的接线判据（settleByFrames 一次都不碰 drainExportResults）。
+	settleByFrames(t, h)
 	want := exportFormats[recorded].ext
 	name := h.exportedFile()
 	if !strings.HasPrefix(name, "oracle-trace-") || !strings.HasSuffix(name, "."+want) {

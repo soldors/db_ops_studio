@@ -39,8 +39,9 @@ import (
 // 所以"行写完之后的那一段"（XLSX 的整本 zip）也一笔一笔受 ctx 管；闭包顺利返回之后
 // 还有一道检查排在 Sync 之前，那是改名之前能拦住的最后一格。
 //
-// 没有取消入口的调用方（两个跟踪页）传 `context.Background()`：这一格借的是原子落盘，
-// ctx 那一半恒不触发，不是"取消功能没做完"。
+// 调用方负责决定「谁能掐这颗 ctx」：SQL 那三家掐在保存框那一轮，两个跟踪页从 §6.27 起掐在
+// 界面那颗按钮上（忙时「导出」换成「取消导出」）。这一颗只管「ctx 停了就别再往下写、也别改名」，
+// 所以它拿到的每一颗 ctx 都必须真的有人能掐——传 `context.Background()` 等于把这一格关掉。
 func WriteAtomic(ctx context.Context, path string, write func(w *Sink) error) (err error) {
 	if err = probeTarget(path); err != nil {
 		return err

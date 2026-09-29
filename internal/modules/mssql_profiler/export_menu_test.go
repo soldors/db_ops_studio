@@ -263,6 +263,9 @@ func TestMSSQLExportMenuRowBelowToolbarExports(t *testing.T) {
 		t.Fatalf("在 x=%.0f、y∈[%d,%d] 内点不到导出菜单的任何一行——弹层又被裁回工具栏里了",
 			x, int(theme.ToolbarHeight)+6, int(theme.ToolbarHeight)+110)
 	}
+	// §6.27 之后这一页的写手在协程里，所以「落定了」不等于「点着了那一行」：等排版把回执排空。
+	// 这一条顺带就是「Layout 每帧排空」的接线判据（settleByFrames 一次都不碰 drainExportResults）。
+	settleByFrames(t, h)
 	want := exportFormats[recorded].ext
 	if !strings.HasPrefix(h.exportedFile(), "trace-") || !strings.HasSuffix(h.exportedFile(), "."+want) {
 		t.Fatalf("第 %d 行落定了，导出文件却不是 .%s: %q", recorded, want, filepath.Base(h.exportedFile()))

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/io/clipboard"
@@ -81,6 +82,20 @@ type View struct {
 	lastMode        bool
 	lastFilterKey   string
 	rowsDirty       bool
+
+	// 导出那几格（§6.27）：写出在协程里，UI 线程只读原子量与排空回执。
+	// exportRunning／exportCancel 只在 UI 线程动；两个计数是原子量——写它的是协程、读它的是排版那一帧。
+	// 刻意**不借**上面那条 v.ctx：那是捕获会话的（startCapture 建、stopCapture 停），共用的话点
+	// 「停止」会顺带取消导出，而会话已停时导出拿到的是已取消的 ctx ⇒ 每一次都误报「已取消」。
+	exportRunning bool
+	exportCancel  context.CancelFunc
+	exportWritten atomic.Int64
+	exportTotal   atomic.Int64
+	// exportResults 容量 1：这一页同一时刻最多一轮导出在飞（startExport 按 exportRunning 挡）。
+	// 形状照本页既有的 statusCh（非阻塞送出＋Layout 排空），不是新发明的机制。
+	exportResults chan exportReceipt
+	// exportWriteOverride 是闸门的失败注入件，生产恒为 nil（见 exportWriteFunc）。
+	exportWriteOverride exportWriteFunc
 
 	// 本机别名缓存：localMachineAliases 涉及 DNS 解析与网卡枚举，
 	// 不能在每帧 filter() 里重复执行（网络异常时会拖住 UI 帧）。
@@ -183,6 +198,8 @@ func NewView() *View {
 		status:    "就绪 | 代理未启动",
 		previous:  make(map[SessionKey]SessionRow),
 		rowsDirty: true,
+		// 容量 1 的用义见字段注释：这一页同一时刻最多一轮导出在飞。
+		exportResults: make(chan exportReceipt, 1),
 	}
 	v.Mode.Options = []string{modeProxy, modePoll, modeSniff}
 	v.monitorIntervalMS = config.LoadAppSettings().WithDefaults().EffectiveMonitorIntervalMS()
@@ -244,11 +261,19 @@ func NewView() *View {
 	}
 	// 导出菜单与 SQL 跟踪共用 components.ActionMenu：两处以前各写一份，两份都坏过
 	// （Oracle 那份被工具栏 Band 裁掉所以整块看不见），成因见 action_menu.go。
-	v.Export.OnClick = func() { v.exportMenu.Toggle() }
+	v.Export.OnClick = func() {
+		// 忙时这一颗说的就是「取消导出」（§6.27 口径 ⑤），所以它的动作也跟着换：
+		// 按钮上写的是什么，点的就是什么——不再让在飞的那一轮被第二次点开菜单。
+		if v.exportRunning {
+			v.cancelExport()
+			return
+		}
+		v.exportMenu.Toggle()
+	}
 	for _, f := range exportFormats {
 		v.exportMenu.Items = append(v.exportMenu.Items, f.label)
 	}
-	v.exportMenu.OnSelect = func(i int) { v.export(context.Background(), exportFormats[i].ext) }
+	v.exportMenu.OnSelect = func(i int) { v.startExport(exportFormats[i].ext) }
 	v.detailCopy.OnClickContext = func(gtx gio.Context) {
 		if ev := v.selectedEvent(); ev != nil {
 			gtx.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(v.detailText(*ev)))})
@@ -280,6 +305,15 @@ func (v *View) SetMonitorInterval(ms int) { v.monitorIntervalMS = ms }
 func (v *View) MonitorIntervalMS() int { return v.monitorIntervalMS }
 
 func (v *View) Shutdown(ctx context.Context) error {
+	// 在飞的导出也要掐（§6.27 口径 ②）：留着它，进程退出那一段会一路写完、一路改名，
+	// 而界面上那颗「取消导出」早就没了。掐掉之后 WriteAtomic 的失败侧自己把临时件删干净。
+	// 刻意**不等**那条协程跑完：退出预算只有几秒，而它下一笔 Sink.Write 就会自己退出。
+	if v.exportCancel != nil {
+		v.exportCancel()
+		v.exportCancel = nil
+	}
+	v.exportRunning = false
+	v.setExportBusy(false)
 	if v.cancel != nil {
 		v.cancel()
 	}
@@ -324,6 +358,7 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 	v.drainEvents()
 	v.drainRows()
 	v.flushPending()
+	v.drainExportResults()
 	if v.rowsDirty {
 		v.refreshRows()
 	}
@@ -336,6 +371,18 @@ func (v *View) Layout(gtx gio.Context, th *theme.Theme) gio.Dimensions {
 		}
 	}
 statusDrained:
+	// 导出进行中的那一行读数：协程只写原子量，这里（UI 线程）读出来刷那一行（§6.27 口径 ⑦）。
+	// 排在 statusCh 之后：捕获状态那一串是事件推出来的，而导出在飞时页脚说的就是进度。
+	if v.exportRunning {
+		text := exportio.ProgressText(int(v.exportWritten.Load()), int(v.exportTotal.Load()))
+		if v.status != text {
+			v.status = text
+		}
+		// 忙时自己排下一次唤醒。这一页今天没有任何自排唤醒：推帧的一直是引擎/代理回调，
+		// 而**停止捕获之后没有任何人推帧**——那时导出正在写一万行，这一行百分比会停在
+		// 按下那一刻不动，界面整体也不重绘。缺这一句，前六条在界面上读不出来。
+		gtx.Execute(op.InvalidateCmd{At: time.Now().Add(100 * time.Millisecond)})
+	}
 	for i := range v.detailTabs {
 		if v.detailTabs[i].Clicked(gtx) {
 			v.detailTab = i
@@ -888,36 +935,146 @@ var exportFormats = []struct {
 	{"JSON", "json"}, {"CSV", "csv"}, {"TRC", "trc"},
 }
 
-// export 把当前事件写进应用数据目录（Oracle 这一家不过滤，导出的就是界面上那一串）。
+// exportReceipt 是一次导出写完之后回投给 UI 线程的那一句（§6.27 口径 ⑥）。
 //
-// 落盘用的是与 SQL 结果导出同一颗 `exportio.WriteAtomic`（§6.22.5 ①：同一条纪律不许有两份实现，
-// 那正是"导出改两次"的形状）。改动前这里是就地 `os.Create`：写出半途失败（磁盘满、共享盘掉线、
-// 取消）留在目标位的是一份残骸，而它的文件名与成功那一份长得一模一样。
+// cancelled 在**协程里、defer cancel() 之前**判好：分类只看这一颗 ctx 与这一次交回的错。
+// 等回执被排空时 ctx 早被 defer 掐掉了，那时再判会把每一次成功都读成「已取消」。
+type exportReceipt struct {
+	path      string
+	err       error
+	cancelled bool
+}
+
+// exportWrite 是「把这一份事件写到这个路径」那一步：协程与真盘闸门同调它（§6.27 口径 ①③）。
 //
-// ctx 这一格没有取消入口——跟踪页的导出是同步的，界面不转圈。把它做成参数是为了让闸门能走
-// **真生产路**验"失败碰不到目标"：掐掉 ctx 就是失败那一路；生产调用传的是 context.Background。
-func (v *View) export(ctx context.Context, ext string) {
+// 单开这一颗而不是把这段留在方法里，是为了让闸门能拿着**生产函数**去指定路径、掐 ctx，
+// 而不必为了可测性把 UI 线程那一半在测试里重抄一遍（§6.22.7 记过的形状：闸门在自己家里
+// 重抄生产接线 ⇒ 生产坏了它照绿）。落盘纪律本身一个字没动——仍是 §6.22.7 那颗
+// `exportio.WriteAtomic`：同目录临时件、成功才改名、失败先关句柄再删。
+func exportWrite(ctx context.Context, path, ext string, events []TraceEvent, progress exportio.ProgressFunc) error {
+	return exportio.WriteAtomic(ctx, path, func(w *exportio.Sink) error {
+		switch ext {
+		case "json":
+			return ExportJSON(w, events, progress)
+		case "csv":
+			return ExportCSV(w, events, progress)
+		default:
+			return ExportTRC(w, events, progress)
+		}
+	})
+}
+
+// exportWriteOverride 只给闸门用：替掉「真去写文件」那一段，好在**不借 ctx** 的情况下注入失败。
+// 改动前这一页拿一颗已取消的 ctx 当失败注入件；现在取消是有界面含义的一条真路，
+// 两者必须分开，否则「导出失败」与「已取消导出」是同一个接缝，谁坏了都读得出。
+type exportWriteFunc func(ctx context.Context, path, ext string, events []TraceEvent, progress exportio.ProgressFunc) error
+
+// snapshotEvents 交出当前事件表一份能独立读完的副本，并且**保住 nil 这一格**：
+// 从没捕获过时 `v.Events` 是 nil（落盘是 `null`），点过「清空」之后是 `v.Events[:0]`
+// （非 nil 零长，落盘是 `[]`）。顺手用 `append([]TraceEvent(nil), …)` 拷一份会把这两格合并成
+// nil——那是改文件内容，而本件只改「什么时候不再往下写」（§6.27 口径 ③）。
+func snapshotEvents(events []TraceEvent) []TraceEvent {
+	if events == nil {
+		return nil
+	}
+	out := make([]TraceEvent, len(events))
+	copy(out, events)
+	return out
+}
+
+// startExport 在 UI 线程把快照与路径定下来，写交给协程（§6.27 口径 ①②⑤）。
+//
+// Oracle 这一家不过滤——导出的就是界面上那一串（改动前那句注释就是口径，本件不动它）。
+// 快照为什么仍然必须拍：`flushPending` 满一万条时整体换掉底层数组，而导出协程读到一半时
+// 「清空」那一颗就在同一个线程上改 `v.Events`。`TraceEvent` 是纯值类型，拷出来就能独立读。
+//
+// 改之前这里是同步调用（`OnSelect` 直接 `v.export(...)`）：整帧排版被这一次写占住，
+// 进度没人读、取消没人接、点第二下也进不来。
+func (v *View) startExport(ext string) {
+	if v.exportRunning {
+		// 正常走不到这一句：忙时那一颗按钮已经换成「取消导出」，它的 OnClick 是 cancelExport。
+		// 留着这道闸是防第二条来路同时起两轮写（两笔写会各自开一只临时件）。
+		return
+	}
 	dir, err := config.EnsureAppDataDir()
 	if err != nil {
 		v.status = "导出失败: " + err.Error()
 		return
 	}
 	path := filepath.Join(dir, "oracle-trace-"+time.Now().Format("20060102-150405")+"."+ext)
-	err = exportio.WriteAtomic(ctx, path, func(w *exportio.Sink) error {
-		switch ext {
-		case "json":
-			return ExportJSON(w, v.Events)
-		case "csv":
-			return ExportCSV(w, v.Events)
+	events := snapshotEvents(v.Events)
+	write := exportWriteFunc(v.exportWriteOverride)
+	if write == nil {
+		write = exportWrite
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	v.exportCancel = cancel
+	v.exportRunning = true
+	v.exportWritten.Store(0)
+	v.exportTotal.Store(int64(len(events)))
+	v.setExportBusy(true)
+	v.status = exportio.ProgressText(0, len(events))
+	go func() {
+		defer cancel()
+		progress := func(rowsDone int) { v.exportWritten.Store(int64(rowsDone)) }
+		err := write(ctx, path, ext, events, progress)
+		receipt := exportReceipt{path: path, err: err, cancelled: err != nil && ctx.Err() != nil}
+		select {
+		case v.exportResults <- receipt:
 		default:
-			return ExportTRC(w, v.Events)
+			// 回执没人收 ⇒ 这一页已经不再排版（程序正在退出）。丢掉它比让协程堵在这里对，
+			// 而界面已经不在了，没有一句话需要说。
 		}
-	})
-	if err != nil {
-		v.status = "导出失败: " + err.Error()
+		v.invalidateFrame()
+	}()
+}
+
+// cancelExport 掐掉在飞的那一轮（「取消导出」那一颗的 OnClick）。
+//
+// 这里不改状态栏：页脚每帧按原子读数刷那一行（见 Layout 里 exportRunning 那一段），
+// 在这里 setStatus 下一帧就被覆盖掉。真要说的那一句是完成回执那句「已取消导出」，
+// 它来自 drainExportResults——与 SQL 页同一口径。
+func (v *View) cancelExport() {
+	if v.exportCancel != nil {
+		v.exportCancel()
+	}
+}
+
+// setExportBusy 把「导出」那一颗换成「取消导出」、再换回来（§6.27 口径 ⑤：这一格是**换**标签，
+// 不是并排长出第二颗）。形状照本页 `v.Start` 在启动／停止之间那一换（`setModeUI` 与 stopCapture）。
+func (v *View) setExportBusy(busy bool) {
+	if busy {
+		v.Export.Label, v.Export.Icon = "取消导出", icons.IconStop
 		return
 	}
-	v.status = "已导出: " + path
+	v.Export.Label, v.Export.Icon = "导出", icons.IconExport
+}
+
+// drainExportResults 每帧排空回执，三条终态走同一处还原（§6.27 口径 ②⑤⑥）。
+//
+// 排法照本页既有的 statusCh 那一段：非阻塞取空为止。成功／失败／已取消若各记一份，
+// 漏掉哪一条都会让那颗按钮永久停在「取消导出」上——那比原来那句「点导出没反应」更难解释。
+func (v *View) drainExportResults() {
+	for {
+		select {
+		case receipt := <-v.exportResults:
+			v.exportRunning = false
+			// ctx 本体由那条协程的 `defer cancel()` 释放，这里清的是 UI 侧那半只引用：
+			// 一轮已经结束，留着它就是一只可以随时掐向空气的把手。
+			v.exportCancel = nil
+			v.setExportBusy(false)
+			switch {
+			case receipt.cancelled:
+				v.status = "已取消导出"
+			case receipt.err != nil:
+				v.status = "导出失败: " + receipt.err.Error()
+			default:
+				v.status = "已导出: " + receipt.path
+			}
+		default:
+			return
+		}
+	}
 }
 
 func (v *View) layoutStatus(gtx gio.Context, th *theme.Theme) gio.Dimensions {
